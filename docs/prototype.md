@@ -12,10 +12,12 @@ compositor? **Yes.** Kept as the record of what was tried; not a foundation.
 - `prototype/`: a nested compositor (Smithay 0.7, `wayland_frontend` and
   `desktop` only; none of its renderers). Its screen is a window; every frame
   is one Genoma scene: background, windows, a cell, a glass pill.
-- `genoma/`: a worktree of Genoma, branch `protoma-prototype`, about 270 lines:
-  `external.rs` (dmabufs and pixels brought in by key, the formats and
-  modifiers sampled, drawing into a dmabuf), an opaque picture, an image node
-  that shows an external key. Genoma's main branch is untouched.
+- Genoma's part (about 270 lines: `external.rs`, dmabufs and pixels brought in
+  by key, the formats and modifiers sampled, drawing into a dmabuf; an opaque
+  picture; an image node that shows an external key) was written on a
+  worktree branch and landed in Genoma's main branch on 2026-11-30 (8d95247,
+  with tests). The prototype now builds against the Genoma checkout beside
+  this repository (`../Genoma`).
 - `prototype/src/bin/scanout.rs`: drawing into a buffer a screen can show.
 
 ```

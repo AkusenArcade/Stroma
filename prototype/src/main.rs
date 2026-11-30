@@ -422,7 +422,7 @@ impl App {
         self.scene.layout(Some(w as f32), Some(h as f32));
         let list = self.scene.draw_list(1.0);
         self.host.ask_frame();
-        self.renderer.draw(SCREEN, w, h, list);
+        self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
         // Buffers the GPU is done with are heard of between frames too.
         self.renderer.when_done(|| {});
         let time = self.start.elapsed();
