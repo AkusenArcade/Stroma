@@ -7,6 +7,7 @@
 
 mod app;
 mod backend;
+mod feed;
 mod ipc;
 mod server;
 mod surfaces;
@@ -101,8 +102,12 @@ fn run(o: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let socket_path = stroma_ipc::socket_path(&server.socket);
     let startup = config.config().startup.clone();
-    let mut app = App::new(server, backend, renderer, Scene::new(fonts), surfaces::Surfaces::new(done), config, socket_path.clone(), size);
+    let feed_path = socket_path.with_file_name(format!("stroma-scene.{}.sock", server.socket));
+    let feed = feed::Feed::new(fonts.clone());
+    let mut app = App::new(server, backend, renderer, Scene::new(fonts), surfaces::Surfaces::new(done), config, socket_path.clone(), feed, size);
     ipc::listen(&events.handle(), &socket_path)?;
+    feed::listen(&events.handle(), &feed_path)?;
+    log::info!("scene feed: {}", feed_path.display());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
     for cmd in startup {
         app.spawn(&cmd);
@@ -123,6 +128,7 @@ fn run(o: Options) -> Result<(), String> {
         app.backend.flush();
     }
     let _ = std::fs::remove_file(&socket_path);
+    let _ = std::fs::remove_file(&feed_path);
     log::info!("{} frames", app.frames);
     Ok(())
 }

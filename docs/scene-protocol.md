@@ -77,7 +77,21 @@ shaped again in Stroma, with the same font files.
    and a few tenths of a millisecond a second: the boundary costs nothing
    worth measuring against a frame.
 2. **Stroma draws a list** from a socket of a test program: one cell over a
-   live window, its glass blurring the window, in one frame.
+   live window, its glass blurring the window, in one frame. **Done
+   2026-11-30**: `examples/cell.rs` builds a cell with Genoma (thin fill, lit
+   rim, `blur`, a text that changes every second) and sends its list, its
+   blur shapes and its place; Stroma (`feed.rs`) lays its windows' frost
+   under each shape, as Genoma's own backdrop does, then the list over it.
+   Six lists in six seconds were 5 KB in all.
+
+   ![The cell's glass over vkcube, nested](media/step2-glass-over-a-live-window.png)
+
+   Two things learnt. Bioma's glass is the compositor's: its cells sit on
+   transparent surfaces and ask for blur by shape (`Prop::Blur`,
+   `blur_shapes`, sent today as an `ext-background-effect` region), so the
+   lists carry no frost of their own; Stroma makes it from what it draws
+   under them. And `DrawList::shifted` takes the offset away (it brings a
+   corner to the origin): a list is placed with the offset negated.
 3. **The protocol**: Genoma sends lists for its surfaces when the global is
    there; Stroma maps them to layer surfaces and draws them where those are.
 4. **Bioma on it**, nested: every cell drawn by Stroma; measured against

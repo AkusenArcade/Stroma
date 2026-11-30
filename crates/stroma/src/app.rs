@@ -27,7 +27,7 @@ use stroma_config::{Action, Bind, Keeper, mods};
 use stroma_ipc::{Answer, Reply, Request};
 use stroma_space::{MonitorId, Point, Rect, Size, Space, WindowId};
 
-use crate::{SCREEN, backend::Backend, server::Server, surfaces::Surfaces};
+use crate::{SCREEN, backend::Backend, feed::Feed, server::Server, surfaces::Surfaces};
 
 struct Win {
     toplevel: ToplevelSurface,
@@ -54,6 +54,8 @@ pub struct App {
     pub space: Space,
     pub config: Keeper,
     pub socket_path: std::path::PathBuf,
+    /// A draw list another program sends (the scene protocol's trial).
+    pub feed: Feed,
     keys: Vec<Key>,
     modes: HashMap<String, Vec<Key>>,
     mode: Option<String>,
@@ -92,10 +94,22 @@ fn overlay(s: &mut Scene, n: NodeId) {
 const RIM: [f32; 4] = [0.44, 0.49, 0.66, 1.0];
 const LINE: [f32; 4] = [0.24, 0.27, 0.40, 1.0];
 const CLEAR: [f32; 4] = [0.0; 4];
+/// The frost's Gaussian, physical pixels. A setting, later.
+const GLASS: f32 = 18.0;
 
 impl App {
     #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
-    pub fn new(server: Server, backend: Backend, renderer: Renderer, mut scene: Scene, surfaces: Surfaces, config: Keeper, socket_path: std::path::PathBuf, size: (u32, u32)) -> App {
+    pub fn new(
+        server: Server,
+        backend: Backend,
+        renderer: Renderer,
+        mut scene: Scene,
+        surfaces: Surfaces,
+        config: Keeper,
+        socket_path: std::path::PathBuf,
+        feed: Feed,
+        size: (u32, u32),
+    ) -> App {
         let c = config.config();
         let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
         let axis = c.monitors.first().map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
@@ -122,6 +136,7 @@ impl App {
             space,
             config,
             socket_path,
+            feed,
             keys: Vec::new(),
             modes: HashMap::new(),
             mode: None,
@@ -542,11 +557,31 @@ impl App {
         }
     }
 
-    /// The scene as it stands, drawn into a picture of its own.
-    fn screenshot(&mut self, path: &str) -> Result<(), String> {
+    /// Stroma's own scene, then what the feed sends over it: under each of
+    /// its glass shapes Stroma's windows frosted, in this same frame.
+    fn composed(&mut self) -> genoma_render::DrawList {
         let (w, h) = self.size;
         self.scene.layout(Some(w as f32), Some(h as f32));
-        let rgba = self.renderer.snapshot(w, h, self.scene.draw_list(1.0))?;
+        let mut list = self.scene.draw_list(1.0);
+        if let Some(fed) = &self.feed.list {
+            let [x, y] = self.feed.at;
+            for b in &self.feed.blurs {
+                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS);
+            }
+            list.split();
+            log::debug!("fed: {} rects, {} texts, {} images, {} fields, {} breaks", fed.rects.len(), fed.texts.len(), fed.images.len(), fed.fields.len(), fed.breaks.len());
+            // `shifted` takes away: the list's corner goes to (x, y).
+            list.append(fed.clone().shifted(-x, -y));
+            log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
+        }
+        list
+    }
+
+    /// The screen as it stands, drawn into a picture of its own.
+    fn screenshot(&mut self, path: &str) -> Result<(), String> {
+        let (w, h) = self.size;
+        let list = self.composed();
+        let rgba = self.renderer.snapshot(w, h, list)?;
         image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
     }
 
@@ -558,15 +593,14 @@ impl App {
     pub fn frame(&mut self) {
         let now = Instant::now();
         let motion = self.scene.advance(now, 1.0);
-        let dirty = self.scene.take_dirty();
+        let dirty = std::mem::take(&mut self.feed.changed) | self.scene.take_dirty();
         log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
         if !dirty && !motion.moving {
             self.backend.idle();
             return;
         }
         let (w, h) = self.size;
-        self.scene.layout(Some(w as f32), Some(h as f32));
-        let list = self.scene.draw_list(1.0);
+        let list = self.composed();
         if let Backend::Nested(_) = self.backend {
             self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
             // Buffers the GPU is done with are heard of between frames too.
