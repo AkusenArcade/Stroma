@@ -1,0 +1,9 @@
+[package]
+name = "stroma-space"
+description = "Where Stroma's windows are: the plane, its rooms and zones, the cameras on it, and the log of every change"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,487 @@
+//! Where Stroma's windows are, and nothing about how they are drawn.
+//!
+//! One plane. Each monitor has a line of **rooms** on it (workspaces), laid
+//! across the monitor's scrolling axis, and is a **camera** on the plane,
+//! resting on its active room. A room holds **zones**, each with a layout
+//! and an axis; today one zone of scrolling. Every placement change is a
+//! **transaction** in a log, so it can be undone; what an action applies to
+//! is a **selection**, usually the focused window alone.
+//!
+//! The map, zones side by side, undo and tissues are all shown later; the
+//! model has them from the start so that showing them changes nothing here.
+
+mod geometry;
+mod log;
+pub mod scrolling;
+
+use std::collections::HashMap;
+
+pub use geometry::{Axis, Point, Rect, Size};
+pub use log::{Change, Log, Place};
+use scrolling::Strip;
+
+pub type WindowId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RoomId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MonitorId(pub u64);
+
+/// What the user sets, read from the config.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// Between windows, and between a window and its room's edge.
+    pub gap: f64,
+    /// A new column's width, as a share of its zone.
+    pub column: f64,
+    /// Between rooms on the plane: seen only when the camera draws back.
+    pub room_gap: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { gap: 12.0, column: 0.5, room_gap: 64.0 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Zone {
+    /// Its share of the room along the room's axis.
+    pub share: f64,
+    pub axis: Axis,
+    strip: Strip,
+}
+
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub id: RoomId,
+    /// Declared rooms keep their name and stay when empty.
+    pub name: Option<String>,
+    zones: Vec<Zone>,
+    focused_zone: usize,
+}
+
+impl Room {
+    fn new(id: RoomId, axis: Axis) -> Room {
+        Room { id, name: None, zones: vec![Zone { share: 1.0, axis, strip: Strip::default() }], focused_zone: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.zones.iter().all(|z| z.strip.is_empty())
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.zones.iter().flat_map(|z| z.strip.windows())
+    }
+
+    fn find(&self, w: WindowId) -> Option<(usize, scrolling::Spot)> {
+        self.zones.iter().enumerate().find_map(|(i, z)| Some((i, z.strip.find(w)?)))
+    }
+
+    /// The zones' areas inside `area`, along the first zone's axis.
+    fn zone_areas(&self, area: Rect, axis: Axis) -> Vec<Rect> {
+        let (length, across) = axis.along(area);
+        let mut at = 0.0;
+        self.zones
+            .iter()
+            .map(|z| {
+                let len = z.share * length;
+                let r = axis.rect(area, at, len, 0.0, across);
+                at += len;
+                r
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    pub id: MonitorId,
+    pub name: String,
+    /// Its size in logical units: every room on it has this size.
+    pub size: Size,
+    /// The axis its rooms scroll along; they line up across it.
+    pub axis: Axis,
+    rooms: Vec<RoomId>,
+    active: usize,
+}
+
+/// Where a monitor looks on the plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub centre: Point,
+    /// 1 shows a room as big as the monitor; less draws back towards the map.
+    pub zoom: f64,
+}
+
+/// A window's place on the plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub window: WindowId,
+    pub rect: Rect,
+    pub room: RoomId,
+}
+
+#[derive(Debug, Default)]
+pub struct Space {
+    pub settings: Settings,
+    monitors: Vec<Monitor>,
+    rooms: HashMap<RoomId, Room>,
+    /// The monitor new windows open on: the one under the pointer.
+    active: Option<MonitorId>,
+    focused: Option<WindowId>,
+    selection: Vec<WindowId>,
+    log: Log,
+    next: u64,
+}
+
+impl Space {
+    pub fn new(settings: Settings) -> Space {
+        Space { settings, ..Space::default() }
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    // Monitors.
+
+    pub fn add_monitor(&mut self, name: &str, size: Size, axis: Axis) -> MonitorId {
+        let id = MonitorId(self.id());
+        let room = RoomId(self.id());
+        self.rooms.insert(room, Room::new(room, axis));
+        self.monitors.push(Monitor { id, name: name.to_owned(), size, axis, rooms: vec![room], active: 0 });
+        self.active.get_or_insert(id);
+        id
+    }
+
+    /// A monitor gone: its rooms join the first one left, where they wait.
+    pub fn remove_monitor(&mut self, id: MonitorId) {
+        let Some(i) = self.monitors.iter().position(|m| m.id == id) else { return };
+        let gone = self.monitors.remove(i);
+        if let Some(first) = self.monitors.first_mut() {
+            let keep: Vec<RoomId> = gone.rooms.into_iter().filter(|r| !self.rooms[r].is_empty() || self.rooms[r].name.is_some()).collect();
+            let at = first.rooms.len().saturating_sub(1);
+            first.rooms.splice(at..at, keep);
+        }
+        if self.active == Some(id) {
+            self.active = self.monitors.first().map(|m| m.id);
+        }
+        self.tidy();
+    }
+
+    pub fn monitors(&self) -> &[Monitor] {
+        &self.monitors
+    }
+
+    fn monitor(&self, id: MonitorId) -> Option<&Monitor> {
+        self.monitors.iter().find(|m| m.id == id)
+    }
+
+    fn monitor_mut(&mut self, id: MonitorId) -> Option<&mut Monitor> {
+        self.monitors.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn set_active_monitor(&mut self, id: MonitorId) {
+        if self.monitor(id).is_some() {
+            self.active = Some(id);
+        }
+    }
+
+    pub fn active_monitor(&self) -> Option<MonitorId> {
+        self.active
+    }
+
+    pub fn active_room(&self, monitor: MonitorId) -> Option<RoomId> {
+        let m = self.monitor(monitor)?;
+        m.rooms.get(m.active).copied()
+    }
+
+    /// Which monitor a room is on, and its place in that monitor's line.
+    fn room_home(&self, room: RoomId) -> Option<(usize, usize)> {
+        self.monitors.iter().enumerate().find_map(|(m, mon)| Some((m, mon.rooms.iter().position(|r| *r == room)?)))
+    }
+
+    // The plane.
+
+    /// A room's rectangle on the plane. Monitors' lines sit side by side,
+    /// left to right; a line runs down when its rooms scroll sideways, and
+    /// sideways when they scroll down.
+    pub fn room_rect(&self, room: RoomId) -> Option<Rect> {
+        let (m, i) = self.room_home(room)?;
+        let g = self.settings.room_gap;
+        let mut x = 0.0;
+        for mon in &self.monitors[..m] {
+            x += self.line_width(mon) + g;
+        }
+        let mon = &self.monitors[m];
+        let (w, h) = (mon.size.w, mon.size.h);
+        Some(match mon.axis.across() {
+            Axis::Vertical => Rect::new(x, i as f64 * (h + g), w, h),
+            Axis::Horizontal => Rect::new(x + i as f64 * (w + g), 0.0, w, h),
+        })
+    }
+
+    fn line_width(&self, m: &Monitor) -> f64 {
+        match m.axis.across() {
+            Axis::Vertical => m.size.w,
+            Axis::Horizontal => m.rooms.len() as f64 * (m.size.w + self.settings.room_gap) - self.settings.room_gap,
+        }
+    }
+
+    /// Where a monitor's camera rests: on its active room, whole.
+    pub fn camera(&self, monitor: MonitorId) -> Option<Camera> {
+        let rect = self.room_rect(self.active_room(monitor)?)?;
+        Some(Camera { centre: rect.centre(), zoom: 1.0 })
+    }
+
+    /// Every window's place on the plane.
+    pub fn arrange(&self) -> Vec<Placed> {
+        let gap = self.settings.gap;
+        let mut out = Vec::new();
+        for m in &self.monitors {
+            for id in &m.rooms {
+                let (Some(room), Some(rect)) = (self.rooms.get(id), self.room_rect(*id)) else { continue };
+                let axis = room.zones[0].axis;
+                for (zone, area) in room.zones.iter().zip(room.zone_areas(rect, axis)) {
+                    out.extend(zone.strip.arrange(area, zone.axis, gap).into_iter().map(|(window, rect)| Placed { window, rect, room: *id }));
+                }
+            }
+        }
+        out
+    }
+
+    /// The window at a point of the plane.
+    pub fn window_at(&self, p: Point) -> Option<WindowId> {
+        self.arrange().into_iter().find(|w| w.rect.contains(p)).map(|w| w.window)
+    }
+
+    // Windows.
+
+    pub fn focused(&self) -> Option<WindowId> {
+        self.focused
+    }
+
+    /// What an action applies to: the selection, or else the focused window.
+    pub fn targets(&self) -> Vec<WindowId> {
+        if self.selection.is_empty() { self.focused.into_iter().collect() } else { self.selection.clone() }
+    }
+
+    pub fn select(&mut self, w: WindowId, on: bool) {
+        self.selection.retain(|x| *x != w);
+        if on && self.place(w).is_some() {
+            self.selection.push(w);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    pub fn selection(&self) -> &[WindowId] {
+        &self.selection
+    }
+
+    /// Where a window is.
+    pub fn place(&self, w: WindowId) -> Option<Place> {
+        self.rooms.values().find_map(|r| {
+            let (zone, spot) = r.find(w)?;
+            Some(Place { room: r.id, zone, spot })
+        })
+    }
+
+    pub fn room_of(&self, w: WindowId) -> Option<RoomId> {
+        self.place(w).map(|p| p.room)
+    }
+
+    /// A new window, on the active monitor's active room, focused.
+    pub fn open(&mut self, w: WindowId) -> Option<Place> {
+        let room = self.active_room(self.active?)?;
+        let width = self.settings.column;
+        let r = self.rooms.get_mut(&room)?;
+        let zone = r.focused_zone;
+        let spot = r.zones[zone].strip.open(w, width);
+        let place = Place { room, zone, spot };
+        self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
+        self.focus(w);
+        self.tidy();
+        Some(place)
+    }
+
+    /// A window gone; the one beside it takes the focus.
+    pub fn close(&mut self, w: WindowId) {
+        let Some(from) = self.take(w) else { return };
+        self.selection.retain(|x| *x != w);
+        self.log.record(vec![Change::Moved { window: w, from: Some(from), to: None }]);
+        if self.focused == Some(w) {
+            self.focused = self.rooms.get(&from.room).and_then(|r| r.zones[from.zone].strip.focused());
+        }
+        self.tidy();
+    }
+
+    fn take(&mut self, w: WindowId) -> Option<Place> {
+        let place = self.place(w)?;
+        self.rooms.get_mut(&place.room)?.zones[place.zone].strip.take(w);
+        Some(place)
+    }
+
+    fn put(&mut self, w: WindowId, place: Place) {
+        let width = self.settings.column;
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            let zone = place.zone.min(r.zones.len() - 1);
+            r.zones[zone].strip.put(w, place.spot, width);
+        }
+    }
+
+    pub fn focus(&mut self, w: WindowId) {
+        let Some(place) = self.place(w) else { return };
+        self.focused = Some(w);
+        let gap = self.settings.gap;
+        let size = self.room_home(place.room).map(|(m, _)| self.monitors[m].size);
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        r.focused_zone = place.zone;
+        let zone = &mut r.zones[place.zone];
+        zone.strip.focus(w);
+        if let Some(size) = size {
+            let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
+            zone.strip.keep_in_view(length, gap);
+        }
+        // The room it is in becomes its monitor's active one.
+        if let Some((m, i)) = self.room_home(place.room) {
+            self.monitors[m].active = i;
+        }
+    }
+
+    /// The column `by` places away, in the focused window's zone, focused.
+    pub fn focus_column(&mut self, by: isize) {
+        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
+        let next = self.rooms.get_mut(&place.room).and_then(|r| r.zones[place.zone].strip.focus_column(by));
+        if let Some(w) = next {
+            self.focus(w);
+        }
+    }
+
+    /// The focused column moved `by` places.
+    pub fn move_column(&mut self, by: isize) {
+        let Some(w) = self.focused else { return };
+        let Some(place) = self.place(w) else { return };
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        let strip = &mut r.zones[place.zone].strip;
+        let before: Vec<_> = strip.windows().map(|x| (x, strip.find(x).unwrap())).collect();
+        strip.move_column(by);
+        let changes = before
+            .into_iter()
+            .filter_map(|(x, spot)| {
+                let now = strip.find(x)?;
+                (now != spot).then(|| Change::Moved {
+                    window: x,
+                    from: Some(Place { spot, ..place }),
+                    to: Some(Place { spot: now, ..place }),
+                })
+            })
+            .collect();
+        self.log.record(changes);
+        self.focus(w);
+    }
+
+    /// The targets sent to the room `by` places along their monitor's line,
+    /// and the focus with them.
+    pub fn send_to_room(&mut self, by: isize) {
+        let targets = self.targets();
+        let Some(first) = targets.first().and_then(|w| self.place(*w)) else { return };
+        let Some((m, i)) = self.room_home(first.room) else { return };
+        let line = &self.monitors[m].rooms;
+        let to = (i as isize + by).clamp(0, line.len() as isize - 1) as usize;
+        let room = line[to];
+        if room == first.room {
+            return;
+        }
+        let width = self.settings.column;
+        let mut changes = Vec::new();
+        for w in &targets {
+            let Some(from) = self.take(*w) else { continue };
+            let r = self.rooms.get_mut(&room).unwrap();
+            let zone = r.focused_zone;
+            let spot = r.zones[zone].strip.open(*w, width);
+            changes.push(Change::Moved { window: *w, from: Some(from), to: Some(Place { room, zone, spot }) });
+        }
+        self.log.record(changes);
+        if let Some(w) = targets.last() {
+            self.focus(*w);
+        }
+        self.tidy();
+    }
+
+    /// The monitor's camera moved to the room `by` places along its line.
+    pub fn switch_room(&mut self, monitor: MonitorId, by: isize) {
+        let Some(m) = self.monitor_mut(monitor) else { return };
+        let to = (m.active as isize + by).clamp(0, m.rooms.len() as isize - 1) as usize;
+        m.active = to;
+        let room = m.rooms[to];
+        self.focused = self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused());
+        self.tidy();
+    }
+
+    /// The last change that can be undone, undone. Windows opened or closed
+    /// are never undone (that would close or need an application); they are
+    /// passed over.
+    pub fn undo(&mut self) -> bool {
+        while let Some(changes) = self.log.pop() {
+            let mut any = false;
+            for c in changes.into_iter().rev() {
+                let Change::Moved { window, from: Some(from), to: Some(_) } = c else { continue };
+                if self.take(window).is_some() {
+                    self.put(window, from);
+                    any = true;
+                }
+            }
+            if any {
+                if let Some(w) = self.focused {
+                    self.focus(w);
+                }
+                self.tidy();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn log(&self) -> &Log {
+        &self.log
+    }
+
+    /// Rooms as niri keeps them: every line ends in one empty room, and an
+    /// empty room nobody named and nobody is looking at goes.
+    fn tidy(&mut self) {
+        for m in 0..self.monitors.len() {
+            let axis = self.monitors[m].axis;
+            let active = self.monitors[m].rooms.get(self.monitors[m].active).copied();
+            let rooms = &self.rooms;
+            let line = &mut self.monitors[m].rooms;
+            let last = line.len().saturating_sub(1);
+            let mut i = 0;
+            line.retain(|r| {
+                let keep = i == last || Some(*r) == active || !rooms[r].is_empty() || rooms[r].name.is_some();
+                i += 1;
+                keep
+            });
+            if line.last().is_none_or(|r| !rooms[r].is_empty() || rooms[r].name.is_some()) {
+                let id = RoomId({
+                    self.next += 1;
+                    self.next
+                });
+                self.rooms.insert(id, Room::new(id, axis));
+                self.monitors[m].rooms.push(id);
+            }
+            let mon = &mut self.monitors[m];
+            mon.active = active.and_then(|a| mon.rooms.iter().position(|r| *r == a)).unwrap_or(0);
+        }
+        let used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
+        self.rooms.retain(|id, _| used.contains(id));
+    }
+}
+
+#[cfg(test)]
+mod tests;

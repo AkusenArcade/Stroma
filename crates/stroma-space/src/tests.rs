@@ -1,0 +1,150 @@
+use super::*;
+
+const WIDE: Size = Size { w: 3440.0, h: 1440.0 };
+const SMALL: Size = Size { w: 1920.0, h: 1080.0 };
+
+fn space() -> (Space, MonitorId) {
+    let mut s = Space::new(Settings::default());
+    let m = s.add_monitor("DP-1", WIDE, Axis::Horizontal);
+    (s, m)
+}
+
+fn order(s: &Space, room: RoomId) -> Vec<WindowId> {
+    s.rooms[&room].windows().collect()
+}
+
+#[test]
+fn every_line_ends_in_one_empty_room() {
+    let (mut s, m) = space();
+    assert_eq!(s.monitors()[0].rooms.len(), 1);
+    s.open(1);
+    assert_eq!(s.monitors()[0].rooms.len(), 2);
+    s.close(1);
+    // The active room, now empty, and the empty one after it: one goes.
+    s.switch_room(m, 1);
+    assert_eq!(s.monitors()[0].rooms.len(), 1);
+}
+
+#[test]
+fn rooms_line_up_across_the_scrolling_axis() {
+    let (mut s, m) = space();
+    s.open(1);
+    let line = s.monitors()[0].rooms.clone();
+    let a = s.room_rect(line[0]).unwrap();
+    let b = s.room_rect(line[1]).unwrap();
+    // Scrolling sideways: rooms one under the other, as in niri.
+    assert_eq!((a.x, b.x), (0.0, 0.0));
+    assert!(b.y >= a.y + a.h);
+    // Switching room moves the camera, nothing else.
+    let before = s.camera(m).unwrap();
+    s.switch_room(m, 1);
+    assert_eq!(s.camera(m).unwrap().centre.y - before.centre.y, b.y - a.y);
+}
+
+#[test]
+fn a_vertical_monitor_lines_its_rooms_sideways_beside_the_others() {
+    let (mut s, _) = space();
+    let v = s.add_monitor("HDMI-A-1", Size { w: 1080.0, h: 1920.0 }, Axis::Vertical);
+    s.set_active_monitor(v);
+    s.open(1);
+    let line = s.monitors()[1].rooms.clone();
+    let a = s.room_rect(line[0]).unwrap();
+    let b = s.room_rect(line[1]).unwrap();
+    assert!(a.x >= WIDE.w, "beside the first monitor's line");
+    assert_eq!(a.y, b.y);
+    assert!(b.x >= a.x + a.w);
+}
+
+#[test]
+fn windows_are_placed_inside_their_room_on_the_plane() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.switch_room(m, 1);
+    s.open(2);
+    for p in s.arrange() {
+        let room = s.room_rect(p.room).unwrap();
+        assert!(p.rect.x >= room.x && p.rect.y >= room.y && p.rect.y + p.rect.h <= room.y + room.h, "{p:?} in {room:?}");
+    }
+    assert_ne!(s.room_of(1), s.room_of(2));
+}
+
+#[test]
+fn a_moved_column_is_undone() {
+    let (mut s, _) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    let room = s.room_of(1).unwrap();
+    s.focus(1);
+    s.move_column(1);
+    assert_eq!(order(&s, room), [2, 1, 3]);
+    assert!(s.undo());
+    assert_eq!(order(&s, room), [1, 2, 3]);
+}
+
+#[test]
+fn undo_passes_over_opening_and_closing() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    s.focus(1);
+    s.move_column(1);
+    s.open(3);
+    s.close(3);
+    let room = s.room_of(1).unwrap();
+    // The move is what comes back; 3 stays closed, 1 and 2 stay open.
+    assert!(s.undo());
+    assert_eq!(order(&s, room), [1, 2]);
+    assert!(!s.undo());
+}
+
+#[test]
+fn the_selection_moves_together_and_comes_back_together() {
+    let (mut s, _) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    let home = s.room_of(1).unwrap();
+    s.select(1, true);
+    s.select(3, true);
+    s.send_to_room(1);
+    let there = s.room_of(1).unwrap();
+    assert_ne!(there, home);
+    assert_eq!(s.room_of(3), Some(there));
+    assert_eq!(s.room_of(2), Some(home));
+    assert!(s.undo());
+    assert_eq!(order(&s, home), [1, 2, 3]);
+}
+
+#[test]
+fn without_a_selection_the_focused_window_is_the_target() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    assert_eq!(s.targets(), [2]);
+    s.select(1, true);
+    assert_eq!(s.targets(), [1]);
+}
+
+#[test]
+fn a_monitor_unplugged_leaves_its_windows_on_another() {
+    let (mut s, _) = space();
+    let other = s.add_monitor("HDMI-A-1", SMALL, Axis::Horizontal);
+    s.set_active_monitor(other);
+    s.open(7);
+    s.remove_monitor(other);
+    assert!(s.room_of(7).is_some());
+    assert_eq!(s.monitors().len(), 1);
+    // Still ends in one empty room.
+    let line = &s.monitors()[0].rooms;
+    assert!(s.rooms[line.last().unwrap()].is_empty());
+}
+
+#[test]
+fn the_window_at_a_point_is_found_on_the_plane() {
+    let (mut s, _) = space();
+    s.open(1);
+    let p = s.arrange()[0].rect.centre();
+    assert_eq!(s.window_at(p), Some(1));
+    assert_eq!(s.window_at(Point { x: -10.0, y: -10.0 }), None);
+}

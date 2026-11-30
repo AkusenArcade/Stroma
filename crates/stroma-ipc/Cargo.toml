@@ -1,0 +1,11 @@
+[package]
+name = "stroma-ipc"
+description = "What Stroma is asked over its socket, and what it answers: JSON, one request a line, as niri's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

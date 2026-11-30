@@ -1,0 +1,21 @@
+[package]
+name = "stroma"
+description = "A Wayland compositor for gaming, streaming and content creation, drawn by Genoma"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+stroma-space = { path = "../stroma-space" }
+stroma-config = { path = "../stroma-config" }
+stroma-ipc = { path = "../stroma-ipc" }
+genoma-core.workspace = true
+genoma-scene.workspace = true
+genoma-render.workspace = true
+smithay.workspace = true
+smithay-client-toolkit.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+log.workspace = true
+rustix.workspace = true

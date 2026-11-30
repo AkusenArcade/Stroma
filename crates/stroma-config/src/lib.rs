@@ -1,0 +1,300 @@
+//! Stroma's configuration.
+//!
+//! One TOML file, `$XDG_CONFIG_HOME/stroma/config.toml`, which may `include`
+//! others (Bioma's Settings write theirs and the user includes it). What a
+//! file says wins over what it includes, key by key. A file that cannot be
+//! read as a whole changes nothing: the last good configuration stays and
+//! the problem is said, so a mistake never costs the session.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+pub use stroma_ipc::Action;
+use toml::{Table, Value};
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Config {
+    pub layout: Layout,
+    pub input: Input,
+    #[serde(rename = "monitor")]
+    pub monitors: Vec<MonitorConfig>,
+    /// Command lines run once, when Stroma starts.
+    pub startup: Vec<String>,
+    #[serde(deserialize_with = "binds")]
+    pub keybinds: Vec<Bind>,
+    /// Named sets of keys, entered by `enter-mode <name>`; Escape leaves.
+    #[serde(deserialize_with = "modes")]
+    pub modes: BTreeMap<String, Vec<Bind>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Layout {
+    pub gap: f64,
+    /// A new column's width, as a share of the screen.
+    pub column: f64,
+    pub room_gap: f64,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout { gap: 12.0, column: 0.5, room_gap: 64.0 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Input {
+    pub keyboard: Keyboard,
+    pub focus_follows_mouse: bool,
+    /// The pointer moved onto a window focused from the keyboard.
+    pub warp: bool,
+}
+
+impl Default for Input {
+    fn default() -> Input {
+        Input { keyboard: Keyboard::default(), focus_follows_mouse: true, warp: true }
+    }
+}
+
+/// As xkb has it: `layout = "us,it"`, `variant = "intl,"`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Keyboard {
+    pub layout: String,
+    pub variant: String,
+    pub options: String,
+    pub model: String,
+    pub numlock: bool,
+}
+
+impl Default for Keyboard {
+    fn default() -> Keyboard {
+        Keyboard { layout: "us".into(), variant: String::new(), options: String::new(), model: String::new(), numlock: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Axis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct MonitorConfig {
+    pub name: String,
+    pub scale: Option<f64>,
+    /// Whether the screen stands upright: independent of `axis`.
+    #[serde(default)]
+    pub vertical: bool,
+    /// The axis its rooms scroll along.
+    #[serde(default)]
+    pub axis: Axis,
+}
+
+/// Modifier bits of a chord.
+pub mod mods {
+    pub const SHIFT: u8 = 1;
+    pub const CTRL: u8 = 2;
+    pub const ALT: u8 = 4;
+    pub const SUPER: u8 = 8;
+    /// Super on a session of its own, Alt when nested (the host keeps Super).
+    pub const MOD: u8 = 16;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chord {
+    pub mods: u8,
+    /// An xkb keysym name, as written (`Return`, `h`, `XF86AudioMute`).
+    pub key: String,
+}
+
+impl std::str::FromStr for Chord {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Chord, String> {
+        let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+        let (key, held) = parts.split_last().ok_or("an empty key")?;
+        if key.is_empty() {
+            return Err(format!("`{s}` names no key"));
+        }
+        let mut m = 0;
+        for h in held {
+            m |= match h.to_ascii_lowercase().as_str() {
+                "mod" => mods::MOD,
+                "super" | "logo" | "win" => mods::SUPER,
+                "ctrl" | "control" => mods::CTRL,
+                "alt" => mods::ALT,
+                "shift" => mods::SHIFT,
+                _ => return Err(format!("`{h}` in `{s}` is not a modifier (Mod, Super, Ctrl, Alt, Shift)")),
+            };
+        }
+        Ok(Chord { mods: m, key: (*key).to_owned() })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bind {
+    pub chord: Chord,
+    pub action: Action,
+}
+
+fn parse_binds(table: BTreeMap<String, String>) -> Result<Vec<Bind>, String> {
+    let mut out = Vec::new();
+    let mut wrong = Vec::new();
+    for (chord, action) in table {
+        match (chord.parse::<Chord>(), action.parse::<Action>()) {
+            (Ok(chord), Ok(action)) => out.push(Bind { chord, action }),
+            (Err(e), _) | (_, Err(e)) => wrong.push(format!("\"{chord}\": {e}")),
+        }
+    }
+    if wrong.is_empty() { Ok(out) } else { Err(wrong.join("; ")) }
+}
+
+fn binds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Bind>, D::Error> {
+    parse_binds(BTreeMap::deserialize(d)?).map_err(serde::de::Error::custom)
+}
+
+fn modes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<Bind>>, D::Error> {
+    BTreeMap::<String, BTreeMap<String, String>>::deserialize(d)?
+        .into_iter()
+        .map(|(name, t)| Ok((name.clone(), parse_binds(t).map_err(|e| serde::de::Error::custom(format!("mode {name}: {e}")))?)))
+        .collect()
+}
+
+/// What Stroma binds when no file binds anything: enough to start a
+/// terminal, move about and leave.
+pub const DEFAULT_KEYBINDS: &str = r#"
+"Mod+Return" = "spawn xdg-terminal-exec"
+"Mod+Q" = "close-window"
+"Mod+Shift+E" = "quit"
+"Mod+Left" = "focus-column -1"
+"Mod+Right" = "focus-column 1"
+"Mod+Shift+Left" = "move-column -1"
+"Mod+Shift+Right" = "move-column 1"
+"Mod+Up" = "switch-room -1"
+"Mod+Down" = "switch-room 1"
+"Mod+Shift+Up" = "send-to-room -1"
+"Mod+Shift+Down" = "send-to-room 1"
+"Mod+Z" = "undo"
+"Mod+S" = "toggle-selected"
+"Mod+Shift+S" = "clear-selection"
+"Mod+Shift+C" = "reload-config"
+"#;
+
+/// The file Stroma reads, unless told another.
+pub fn default_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    base.join("stroma/config.toml")
+}
+
+/// A configuration and the files it was read from (to be watched).
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub files: Vec<PathBuf>,
+}
+
+/// `path` and what it includes, read as one. No file is no problem: the
+/// defaults are a configuration.
+pub fn load(path: &Path) -> Result<Loaded, String> {
+    let mut files = Vec::new();
+    let mut table = read(path, 0, &mut files)?;
+    if !table.contains_key("keybinds") {
+        let defaults: Table = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
+        table.insert("keybinds".into(), Value::Table(defaults));
+    }
+    let config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
+    Ok(Loaded { config, files })
+}
+
+/// Deep enough for Bioma's file and one of the user's own; a loop stops here.
+const DEEPEST: usize = 4;
+
+fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<Table, String> {
+    if depth > DEEPEST {
+        return Err(format!("{}: included too deep (a file including itself?)", path.display()));
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            files.push(path.to_owned());
+            return Ok(Table::new());
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    files.push(path.to_owned());
+    let mut own: Table = text.parse().map_err(|e: toml::de::Error| format!("{}: {}", path.display(), e.to_string().trim()))?;
+    let mut merged = Table::new();
+    if let Some(include) = own.remove("include") {
+        let Value::Array(list) = include else {
+            return Err(format!("{}: `include` is a list of files", path.display()));
+        };
+        let dir = path.parent().unwrap_or(Path::new("."));
+        for item in list {
+            let Value::String(name) = item else {
+                return Err(format!("{}: `include` is a list of files", path.display()));
+            };
+            merge(&mut merged, read(&dir.join(name), depth + 1, files)?);
+        }
+    }
+    merge(&mut merged, own);
+    Ok(merged)
+}
+
+/// `over` laid on `base`: tables key by key, everything else replaced.
+fn merge(base: &mut Table, over: Table) {
+    for (k, v) in over {
+        match (base.get_mut(&k), v) {
+            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(k, v);
+            }
+        }
+    }
+}
+
+/// The configuration in use, and the file it comes from.
+pub struct Keeper {
+    path: PathBuf,
+    loaded: Loaded,
+}
+
+impl Keeper {
+    /// The file read, or the defaults with the reason it could not be.
+    pub fn open(path: PathBuf) -> (Keeper, Option<String>) {
+        match load(&path) {
+            Ok(loaded) => (Keeper { path, loaded }, None),
+            Err(e) => {
+                let loaded = load(Path::new("/dev/null/none")).expect("the defaults load");
+                (Keeper { path, loaded }, Some(e))
+            }
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.loaded.config
+    }
+
+    pub fn files(&self) -> &[PathBuf] {
+        &self.loaded.files
+    }
+
+    /// Read again; on a mistake the last good configuration stays.
+    pub fn reload(&mut self) -> Result<(), String> {
+        self.loaded = load(&self.path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

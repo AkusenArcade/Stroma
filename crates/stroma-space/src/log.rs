@@ -1,0 +1,51 @@
+//! Every placement change, recorded so it can be walked back.
+
+use crate::{RoomId, WindowId, scrolling::Spot};
+
+/// Where a window is: its room, its zone, its spot in the zone's layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub room: RoomId,
+    pub zone: usize,
+    pub spot: Spot,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// From nowhere is opened, to nowhere is closed.
+    Moved { window: WindowId, from: Option<Place>, to: Option<Place> },
+}
+
+/// The transactions, oldest first. One action is one transaction, however
+/// many windows it moved.
+#[derive(Debug, Default)]
+pub struct Log {
+    done: Vec<Vec<Change>>,
+}
+
+impl Log {
+    /// How many transactions are kept: an evening's work, a few kilobytes.
+    const KEPT: usize = 512;
+
+    pub(crate) fn record(&mut self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        if self.done.len() == Self::KEPT {
+            self.done.remove(0);
+        }
+        self.done.push(changes);
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<Vec<Change>> {
+        self.done.pop()
+    }
+
+    pub fn len(&self) -> usize {
+        self.done.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.done.is_empty()
+    }
+}

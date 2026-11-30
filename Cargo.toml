@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The prototype is a record with its own lock file, built alone.
+exclude = ["prototype"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+# Genoma is the checkout beside this repository until Stroma is packaged.
+genoma-core = { path = "../Genoma/crates/genoma-core" }
+genoma-scene = { path = "../Genoma/crates/genoma-scene" }
+genoma-render = { path = "../Genoma/crates/genoma-render" }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop"] }
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+env_logger = "0.11"
+log = "0.4"
+rustix = { version = "1", features = ["event", "fs"] }
+
+[profile.release]
+debug = "line-tables-only"
+
+# Genoma's vendored fixes, which its crates need wherever they are built.
+[patch.crates-io]
+taffy = { path = "../Genoma/vendor/taffy" }
+alacritty_terminal = { path = "../Genoma/vendor/alacritty_terminal" }

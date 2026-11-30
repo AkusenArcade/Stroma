@@ -1,0 +1,214 @@
+//! The scrolling layout: columns side by side along the zone's axis, windows
+//! stacked inside each column, the strip scrolled so the focused column is
+//! seen whole.
+
+use crate::{Axis, Rect, WindowId};
+
+/// Where a window sits in a strip; enough to put it back there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub column: usize,
+    pub row: usize,
+    /// It was alone in its column: it goes back as a column of its own.
+    pub alone: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Column {
+    windows: Vec<WindowId>,
+    /// Its length along the axis, as a share of the zone's.
+    width: f64,
+    focused: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Strip {
+    columns: Vec<Column>,
+    focused: usize,
+    /// How far along the axis the strip is scrolled, in logical units.
+    scroll: f64,
+}
+
+impl Strip {
+    pub fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.columns.iter().flat_map(|c| c.windows.iter().copied())
+    }
+
+    pub fn contains(&self, w: WindowId) -> bool {
+        self.find(w).is_some()
+    }
+
+    pub fn find(&self, w: WindowId) -> Option<Spot> {
+        self.columns.iter().enumerate().find_map(|(c, col)| {
+            let row = col.windows.iter().position(|x| *x == w)?;
+            Some(Spot { column: c, row, alone: col.windows.len() == 1 })
+        })
+    }
+
+    pub fn focused(&self) -> Option<WindowId> {
+        let c = self.columns.get(self.focused)?;
+        c.windows.get(c.focused).copied()
+    }
+
+    pub fn focus(&mut self, w: WindowId) -> bool {
+        let Some(s) = self.find(w) else { return false };
+        self.focused = s.column;
+        self.columns[s.column].focused = s.row;
+        true
+    }
+
+    /// A new column right after the focused one, holding `w`, focused.
+    pub fn open(&mut self, w: WindowId, width: f64) -> Spot {
+        let column = if self.columns.is_empty() { 0 } else { self.focused + 1 };
+        let spot = Spot { column, row: 0, alone: true };
+        self.put(w, spot, width);
+        spot
+    }
+
+    /// `w` put at `spot`, as it was; places that no longer exist are taken
+    /// as the nearest that do.
+    pub fn put(&mut self, w: WindowId, spot: Spot, width: f64) {
+        if spot.alone || self.columns.is_empty() {
+            let at = spot.column.min(self.columns.len());
+            self.columns.insert(at, Column { windows: vec![w], width, focused: 0 });
+            self.focused = at;
+        } else {
+            let at = spot.column.min(self.columns.len() - 1);
+            let col = &mut self.columns[at];
+            let row = spot.row.min(col.windows.len());
+            col.windows.insert(row, w);
+            col.focused = row;
+            self.focused = at;
+        }
+    }
+
+    /// `w` taken out; its column goes with it when it was alone there.
+    pub fn take(&mut self, w: WindowId) -> Option<Spot> {
+        let spot = self.find(w)?;
+        let col = &mut self.columns[spot.column];
+        col.windows.remove(spot.row);
+        if col.windows.is_empty() {
+            self.columns.remove(spot.column);
+            if self.focused > spot.column || self.focused >= self.columns.len() {
+                self.focused = self.focused.saturating_sub(1);
+            }
+        } else {
+            col.focused = col.focused.min(col.windows.len() - 1);
+        }
+        Some(spot)
+    }
+
+    /// The window `by` columns away from the focused one, focused.
+    pub fn focus_column(&mut self, by: isize) -> Option<WindowId> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let to = (self.focused as isize + by).clamp(0, self.columns.len() as isize - 1) as usize;
+        self.focused = to;
+        self.focused()
+    }
+
+    /// The focused column moved `by` places; where it was, and where it is.
+    pub fn move_column(&mut self, by: isize) -> Option<(usize, usize)> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let from = self.focused;
+        let to = (from as isize + by).clamp(0, self.columns.len() as isize - 1) as usize;
+        let c = self.columns.remove(from);
+        self.columns.insert(to, c);
+        self.focused = to;
+        Some((from, to))
+    }
+
+    /// Scrolled the least that shows the focused column whole.
+    pub fn keep_in_view(&mut self, length: f64, gap: f64) {
+        let Some(c) = self.columns.get(self.focused) else {
+            self.scroll = 0.0;
+            return;
+        };
+        let start = self.start_of(self.focused, length, gap);
+        let len = c.width * length - gap;
+        if start < self.scroll + gap {
+            self.scroll = start - gap;
+        } else if start + len > self.scroll + length - gap {
+            self.scroll = start + len - length + gap;
+        }
+    }
+
+    fn start_of(&self, column: usize, length: f64, gap: f64) -> f64 {
+        gap + self.columns[..column].iter().map(|c| c.width * length).sum::<f64>()
+    }
+
+    /// Every window's rectangle inside `area`, the strip scrolled.
+    pub fn arrange(&self, area: Rect, axis: Axis, gap: f64) -> Vec<(WindowId, Rect)> {
+        let (length, across) = axis.along(area);
+        let mut out = Vec::new();
+        for (i, col) in self.columns.iter().enumerate() {
+            let at = self.start_of(i, length, gap) - self.scroll;
+            let len = col.width * length - gap;
+            let n = col.windows.len() as f64;
+            let each = (across - gap * (n + 1.0)) / n;
+            for (row, w) in col.windows.iter().enumerate() {
+                let across_at = gap + row as f64 * (each + gap);
+                out.push((*w, axis.rect(area, at, len, across_at, each)));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strip(n: u64) -> Strip {
+        let mut s = Strip::default();
+        for w in 1..=n {
+            s.open(w, 0.5);
+        }
+        s
+    }
+
+    #[test]
+    fn a_window_opens_right_of_the_focused_one() {
+        let mut s = strip(2);
+        s.focus(1);
+        s.open(3, 0.5);
+        assert_eq!(s.windows().collect::<Vec<_>>(), [1, 3, 2]);
+        assert_eq!(s.focused(), Some(3));
+    }
+
+    #[test]
+    fn taken_and_put_back_it_is_where_it_was() {
+        let mut s = strip(3);
+        let spot = s.take(2).unwrap();
+        assert_eq!(s.windows().collect::<Vec<_>>(), [1, 3]);
+        s.put(2, spot, 0.5);
+        assert_eq!(s.windows().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_focused_column_is_scrolled_into_view() {
+        let mut s = strip(4);
+        s.keep_in_view(1000.0, 10.0);
+        let all = s.arrange(Rect::new(0.0, 0.0, 1000.0, 600.0), Axis::Horizontal, 10.0);
+        let last = all.iter().find(|(w, _)| *w == 4).unwrap().1;
+        assert!(last.x >= 0.0 && last.x + last.w <= 1000.0, "{last:?}");
+        s.focus_column(-3);
+        s.keep_in_view(1000.0, 10.0);
+        let all = s.arrange(Rect::new(0.0, 0.0, 1000.0, 600.0), Axis::Horizontal, 10.0);
+        assert_eq!(all[0].1.x, 10.0);
+    }
+
+    #[test]
+    fn a_vertical_strip_runs_downwards() {
+        let s = strip(2);
+        let all = s.arrange(Rect::new(0.0, 0.0, 600.0, 1000.0), Axis::Vertical, 10.0);
+        assert!(all[1].1.y > all[0].1.y && all[1].1.x == all[0].1.x);
+    }
+}
