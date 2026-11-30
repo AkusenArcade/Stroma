@@ -1,0 +1,84 @@
+# How Bioma's scene reaches Stroma
+
+2026-11-30. Phase 0's experiment (plan.md): Bioma sends Stroma its scene,
+not its pixels (questions.md, round 1, question 5), and Stroma draws cells
+and windows in one frame. This file says what crosses the boundary, and why.
+
+## What crosses: the draw list, not the node tree
+
+Genoma has two levels a shell could hand over.
+
+- **The node tree** (`genoma_scene::Scene`): nodes, properties, timings,
+  layout. Handing it over would let Stroma run Bioma's animations by itself,
+  as Core Animation's render server does. But the tree is where Genoma is
+  interactive: text fields and their editing, grids fed by Luau data
+  sources, drag and drop, scroll, hit-testing, focus. Mirroring it would
+  move half of Genoma into the compositor and put a round trip under every
+  keystroke.
+- **The draw list** (`genoma_render::DrawList`): what one frame of a surface
+  paints, already laid out and animated: rectangles with their distance
+  fields, paths, images, shaders, texts, particle emitters, blurred groups.
+  It is data. Bioma keeps its tree, its Luau, its input, its timing; it
+  sends what it would have drawn.
+
+**The draw list crosses.** Everything Bioma does stays where it is, and on
+any other compositor it keeps drawing into its surfaces as today: the
+protocol is never the only way in (question 2).
+
+What it buys, once Stroma draws the lists in its own frame:
+
+- glass over live windows, blurred from what is under it in the same frame,
+  without `ext-background-effect` or a layer rule;
+- one render pass and no buffer between Bioma and the screen: Bioma's
+  surfaces carry a 1×1 transparent buffer, stretched by the viewporter;
+- cells and windows in one frame, so a window can grow from a cell: Bioma
+  says where the cell is (the rectangle comes with the list), Stroma
+  animates the window from there.
+
+What it does not buy: Bioma's animations still run in Bioma, paced by its
+frame callbacks, as now. A Bioma that stalls stalls its own cells, never the
+windows.
+
+## The wire
+
+A private Wayland protocol, `stroma-scene-v1`, so a list is tied to its
+surface and applied atomically with the surface's commit:
+
+- global `stroma_scene_manager_v1` → `get_scene(wl_surface)` →
+  `stroma_scene_v1`;
+- `stroma_scene_v1.set_list(fd, size)`: a sealed memfd holding the encoded
+  list; double-buffered, applied on `wl_surface.commit`;
+- `stroma_scene_v1.resource(key, kind, fd, size)`: a payload too big to send
+  each frame (an image's pixels, a distance field, a path's mesh, a shader's
+  source, an emitter's births, a font file), sent once per key and
+  connection; lists refer to it by key;
+- `stroma_scene_v1.forget(key)`.
+
+Texts are sent as what they say (lines, attributes, metrics, width) and
+shaped again in Stroma, with the same font files.
+
+## Steps
+
+1. **Codec** in `genoma-render`: a list encoded and decoded, payloads split
+   out by key; round-trip tests, sizes measured on Bioma's real lists.
+   **Done 2026-11-30** (`genoma_render::wire`, Genoma 20a9f14, five tests:
+   the same bytes after a round trip, resources once, texts shaped once,
+   errors instead of panics). Measured on his own Bioma configuration,
+   isolated in a headless Umbriel, by a probe at Genoma's one draw call
+   (removed after):
+
+   | Bioma | Lists a second | A list | To encode | Resources |
+   |---|---|---|---|---|
+   | at rest (organisms moving) | about 120 | 8–13 KB | 6–8 µs | 3.7 MB at the start, then none |
+   | clock cell opening | about 145 | 18 KB | 12 µs | 4 KB |
+   | system cell open | about 140 | 24–27 KB | 15–20 µs | 39 KB |
+
+   At 165 Hz on two surfaces that is under 10 MB/s through shared memory
+   and a few tenths of a millisecond a second: the boundary costs nothing
+   worth measuring against a frame.
+2. **Stroma draws a list** from a socket of a test program: one cell over a
+   live window, its glass blurring the window, in one frame.
+3. **The protocol**: Genoma sends lists for its surfaces when the global is
+   there; Stroma maps them to layer surfaces and draws them where those are.
+4. **Bioma on it**, nested: every cell drawn by Stroma; measured against
+   Bioma drawing its own surfaces (frame time, memory, CPU).
