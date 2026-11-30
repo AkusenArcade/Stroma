@@ -41,6 +41,9 @@ pub struct Shown {
     /// Glass shapes, logical units from the surface's corner: x, y, w, h,
     /// radius.
     pub blurs: Vec<[f32; 5]>,
+    /// The glass the shell asks for (`g.glass`): blur (logical, 0 for
+    /// Stroma's own), saturation, contrast, brightness, grain.
+    pub glass: [f32; 5],
 }
 
 pub struct SceneState {
@@ -91,8 +94,10 @@ fn parse(decoder: &mut Decoder, b: &[u8]) -> Result<Shown, String> {
     let shapes = b.get(4..list_at).ok_or("shapes cut short")?;
     let f = |i: usize| f32::from_le_bytes(shapes[i..i + 4].try_into().expect("four bytes"));
     let blurs = (0..n).map(|i| [0, 1, 2, 3, 4].map(|k| f(i * 20 + k * 4))).collect();
-    let list = decoder.decode(&b[list_at..])?;
-    Ok(Shown { fingerprint: list.fingerprint(), list, blurs, still: 0 })
+    let g = b.get(list_at..list_at + 20).ok_or("the glass cut short")?;
+    let glass = [0, 1, 2, 3, 4].map(|k| f32::from_le_bytes(g[k * 4..k * 4 + 4].try_into().expect("four bytes")));
+    let list = decoder.decode(&b[list_at + 20..])?;
+    Ok(Shown { fingerprint: list.fingerprint(), list, blurs, glass, still: 0 })
 }
 
 /// A sealed memfd's bytes, read from its start whatever its offset.

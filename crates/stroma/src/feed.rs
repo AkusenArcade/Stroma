@@ -134,7 +134,7 @@ pub fn listen(events: &LoopHandle<'static, App>, path: &Path) -> Result<(), Stri
 /// tells this glass from the others (its surface and its place there): the
 /// renderer keeps its frost by it and makes it again only where what is
 /// drawn under it changed.
-pub fn backdrop(list: &mut DrawList, viewport: [f32; 2], rect: [f32; 4], radius: f32, sigma: f32, name: u64) {
+pub fn backdrop(list: &mut DrawList, viewport: [f32; 2], rect: [f32; 4], radius: f32, sigma: f32, filter: [f32; 8], name: u64) {
     let margin = (sigma * 3.0).ceil();
     let area = [
         (rect[0] - margin).max(0.0).floor(),
@@ -168,7 +168,7 @@ pub fn backdrop(list: &mut DrawList, viewport: [f32; 2], rect: [f32; 4], radius:
         clip: Rect::NO_CLIP,
         fade: [0.0; 4],
         transform: Rect::IDENTITY,
-        filter: Image::NO_FILTER,
+        filter,
         mask: None,
         blend: 0,
     });

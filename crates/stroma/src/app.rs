@@ -622,7 +622,7 @@ impl App {
         if let Some(fed) = &self.feed.list {
             let [x, y] = self.feed.at;
             for (n, b) in self.feed.blurs.iter().enumerate() {
-                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, 0xfeed_0000 | n as u64);
+                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, genoma_render::Image::NO_FILTER, 0xfeed_0000 | n as u64);
             }
             list.split();
             log::debug!("fed: {} rects, {} texts, {} images, {} fields, {} breaks", fed.rects.len(), fed.texts.len(), fed.images.len(), fed.fields.len(), fed.breaks.len());

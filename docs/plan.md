@@ -163,6 +163,15 @@ Stroma instead of niri/Umbriel, and the first public test package.
 - Windows grow from the pointer and leave toward it; content leaves before
   its shape.
 - One timing source shared with Bioma; settable in Stroma's config alone.
+- **The glass is Bioma's** (done 2026-12-01): its strength and tone come with
+  each list (`g.glass`: Bioma's blur slider, `--glass-saturation`,
+  `--glass-grain`), frosted over the whole shape, the very transparent
+  cells included (his choice: frosted, not see-through as Umbriel's
+  `blur_ignore_alpha` leaves them).
+- **To do: grain in Genoma's frost.** Bioma already sends it (0.02, as niri
+  has it); Genoma's blur has none yet. Without it a wide soft gradient shows
+  bands on an 8-bit screen; Umbriel and niri add it for that reason. A hash
+  per pixel in the last pass of the frost chain, its amount from the glass.
 - **Resize trials (question 24)**: stretched old frame, crossfade, hold, and
   shape-first with content fading in, side by side; he chooses.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
