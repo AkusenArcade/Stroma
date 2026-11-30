@@ -24,7 +24,7 @@ use smithay::{
     },
 };
 use stroma_config::{Action, Bind, Keeper, mods};
-use stroma_ipc::{Answer, Reply, Request};
+use stroma_ipc::{Answer, Input, Recorded, Reply, Request};
 use stroma_space::{MonitorId, Point, Rect, Size, Space, WindowId};
 
 use crate::{SCREEN, backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
@@ -82,8 +82,23 @@ pub struct App {
     grow: Timing,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
-    /// For `stats`: frames, render time summed, since when.
-    tally: (u64, f64, Instant),
+    /// For `stats`: frames, render time summed, since when, and the late
+    /// frames and wake-ups counted before.
+    tally: (u64, f64, Instant, u64, u64),
+    /// Frames late since the start (see `Stats::late`).
+    pub late: u64,
+    /// Times the loop woke for anything but a request on the socket.
+    pub wakeups: u64,
+    /// The loop's last wake-up was a request on the socket.
+    pub asked: bool,
+    /// When the last frame started, and whether Stroma's own motion asked
+    /// for the next.
+    last_frame: Option<(Instant, bool)>,
+    /// Where the headless backend hears that a frame is drawn.
+    pub rendered_tx: Option<smithay::reexports::calloop::channel::Sender<Instant>>,
+    /// `STROMA_RECORD=<file>`: every input written there as it comes, a
+    /// JSON line each, for `stroma msg replay`.
+    recorder: Option<(std::fs::File, Instant)>,
 }
 
 fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
@@ -161,7 +176,22 @@ impl App {
             // Until the timing set comes from Bioma (phase 5): its spring.
             grow: Timing { duration: 0.0, curve: Curve::LINEAR, delay: 0.0, spring: Some(Spring { stiffness: 180.0, damping: 22.0, mass: 1.0 }) },
             frames: 0,
-            tally: (0, 0.0, Instant::now()),
+            tally: (0, 0.0, Instant::now(), 0, 0),
+            late: 0,
+            wakeups: 0,
+            asked: false,
+            last_frame: None,
+            rendered_tx: None,
+            recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
+                Ok(f) => {
+                    log::info!("recording input to {}", std::path::Path::new(&p).display());
+                    Some((f, Instant::now()))
+                }
+                Err(e) => {
+                    log::error!("STROMA_RECORD: {e}");
+                    None
+                }
+            }),
         };
         app.bind_keys();
         app.resize(size.0, size.1);
@@ -364,6 +394,29 @@ impl App {
     }
 
     // Input.
+
+    /// An input event, from the backend's devices or from the socket (a
+    /// test, a replay): recorded if asked, then taken as a device's.
+    pub fn input(&mut self, input: Input) {
+        if let Some((file, t0)) = &mut self.recorder {
+            use std::io::Write;
+            let line = serde_json::to_string(&Recorded { at_ms: t0.elapsed().as_millis() as u64, input }).unwrap_or_default();
+            if let Err(e) = writeln!(file, "{line}") {
+                log::error!("recording: {e}");
+                self.recorder = None;
+            }
+        }
+        let time = self.start.elapsed().as_millis() as u32;
+        match input {
+            Input::Motion { x, y } => self.pointer_moved(x, y, time),
+            Input::Button { button, pressed } => {
+                let (x, y) = self.pointer;
+                self.pointer_button(x, y, button, pressed, time);
+            }
+            Input::Key { code, pressed } => self.key(code, pressed, time),
+            Input::Axis { dy, steps } => self.pointer_axis(dy, steps, time),
+        }
+    }
 
     pub fn key(&mut self, code: u32, pressed: bool, time: u32) {
         let Some(k) = self.server.seat.get_keyboard() else { return };
@@ -591,11 +644,13 @@ impl App {
             Request::Frames => Ok(Reply::Frames(self.frames)),
             Request::Stats => {
                 let s = self.renderer.stats();
-                let (frames, render, since) = std::mem::replace(&mut self.tally, (0, 0.0, Instant::now()));
+                let (frames, render, since, late, wakeups) = std::mem::replace(&mut self.tally, (0, 0.0, Instant::now(), self.late, self.wakeups));
                 Ok(Reply::Stats(stroma_ipc::Stats {
                     frames,
                     seconds: since.elapsed().as_secs_f64(),
                     render_ms: render / frames.max(1) as f64,
+                    late: self.late - late,
+                    wakeups: self.wakeups - wakeups,
                     textures: s.textures,
                     texture_bytes: s.texture_bytes,
                 }))
@@ -603,6 +658,10 @@ impl App {
             Request::Screenshot(path) => self.screenshot(&path).map(|_| Reply::Done),
             Request::Action(a) => {
                 self.run(a);
+                Ok(Reply::Done)
+            }
+            Request::Input(i) => {
+                self.input(i);
                 Ok(Reply::Done)
             }
         }
@@ -633,6 +692,18 @@ impl App {
         list
     }
 
+    /// The headless backend's frame started at `started` is drawn.
+    pub fn rendered(&mut self, started: Instant) {
+        // The first frame makes the pipelines: a cost paid once, not late.
+        if let Backend::Headless(h) = &mut self.backend
+            && h.rendered(started)
+            && self.frames > 1
+        {
+            self.late += 1;
+            log::debug!("late: drawn in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
     /// The screen as it stands, drawn into a picture of its own.
     fn screenshot(&mut self, path: &str) -> Result<(), String> {
         let (w, h) = self.size;
@@ -653,15 +724,41 @@ impl App {
         log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
         if !dirty && !motion.moving {
             self.backend.idle();
+            self.last_frame = None;
             return;
         }
         let (w, h) = self.size;
         let list = self.composed();
-        if let Backend::Nested(_) = self.backend {
-            self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
-            // Buffers the GPU is done with are heard of between frames too.
-            self.renderer.when_done(|| {});
+        match self.backend {
+            Backend::Nested(_) => {
+                self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
+                // Buffers the GPU is done with are heard of between frames too.
+                self.renderer.when_done(|| {});
+            }
+            Backend::Headless(_) => {
+                let told = self.rendered_tx.clone();
+                self.renderer.draw(
+                    SCREEN,
+                    w,
+                    h,
+                    list,
+                    Box::new(move |_| {
+                        if let Some(t) = told {
+                            let _ = t.send(now);
+                        }
+                    }),
+                );
+            }
         }
+        // Stroma's own motion asked for this frame at the last: it is late
+        // if it comes more than half a refresh after its time.
+        if let (Some(interval), Some((prev, true))) = (self.backend.interval(), self.last_frame)
+            && now.duration_since(prev) > interval.mul_f32(1.5)
+        {
+            self.late += 1;
+            log::debug!("late: {:.1} ms after the last frame", now.duration_since(prev).as_secs_f64() * 1e3);
+        }
+        self.last_frame = Some((now, motion.moving));
         self.backend.presented(now);
         self.frames += 1;
         for s in self.scene_protocol.shown.values_mut() {

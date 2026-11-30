@@ -32,6 +32,7 @@ pub fn listen(events: &LoopHandle<'static, App>, path: &Path) -> Result<(), Stri
 }
 
 fn serve(app: &mut App, stream: UnixStream) -> std::io::Result<()> {
+    app.asked = true;
     // A client that connects and says nothing does not hold the compositor.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -54,7 +55,35 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | screenshot <file.png> | action <action …>";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | screenshot <file.png> | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
+
+/// One request to the Stroma at `path`, its answer back.
+fn send(path: &Path, request: &Request) -> Result<Answer, String> {
+    let stream = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
+    line.push('\n');
+    (&stream).write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let mut back = String::new();
+    BufReader::new(&stream).read_line(&mut back).map_err(|e| e.to_string())?;
+    serde_json::from_str(&back).map_err(|e| e.to_string())
+}
+
+/// A recording (`STROMA_RECORD`) sent again, each input at its time.
+fn replay(path: &Path, recording: &str) -> Result<usize, String> {
+    let text = std::fs::read_to_string(recording).map_err(|e| format!("{recording}: {e}"))?;
+    let start = std::time::Instant::now();
+    let mut sent = 0;
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let r: stroma_ipc::Recorded = serde_json::from_str(line).map_err(|e| format!("{recording}:{}: {e}", n + 1))?;
+        let due = Duration::from_millis(r.at_ms);
+        if let Some(wait) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        send(path, &Request::Input(r.input))??;
+        sent += 1;
+    }
+    Ok(sent)
+}
 
 /// `stroma msg …`: the request sent, the answer printed as JSON.
 pub fn client(args: &[String]) -> i32 {
@@ -68,6 +97,29 @@ pub fn client(args: &[String]) -> i32 {
             let p = std::path::Path::new(&args[1]);
             let p = if p.is_absolute() { p.to_owned() } else { std::env::current_dir().unwrap_or_default().join(p) };
             Request::Screenshot(p.to_string_lossy().into_owned())
+        }
+        Some("input") => match args[1..].join(" ").parse() {
+            Ok(i) => Request::Input(i),
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        },
+        Some("replay") if args.len() == 2 => {
+            let Some(path) = socket() else {
+                eprintln!("no Stroma here: neither {} nor WAYLAND_DISPLAY is set", stroma_ipc::SOCKET_ENV);
+                return 1;
+            };
+            return match replay(&path, &args[1]) {
+                Ok(n) => {
+                    println!("{n} inputs replayed");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
         }
         Some("action") => match args[1..].join(" ").parse() {
             Ok(a) => Request::Action(a),
@@ -85,16 +137,7 @@ pub fn client(args: &[String]) -> i32 {
         eprintln!("no Stroma here: neither {} nor WAYLAND_DISPLAY is set", stroma_ipc::SOCKET_ENV);
         return 1;
     };
-    let run = || -> Result<Answer, String> {
-        let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut line = serde_json::to_string(&request).map_err(|e| e.to_string())?;
-        line.push('\n');
-        (&stream).write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-        let mut back = String::new();
-        BufReader::new(&stream).read_line(&mut back).map_err(|e| e.to_string())?;
-        serde_json::from_str(&back).map_err(|e| e.to_string())
-    };
-    match run() {
+    match send(&path, &request) {
         Ok(Ok(reply)) => {
             println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
             0

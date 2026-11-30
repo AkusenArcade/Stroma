@@ -115,6 +115,68 @@ pub enum Request {
     /// What the screen shows, drawn again and written as a PNG at this path.
     Screenshot(String),
     Action(Action),
+    /// Input as a device would give it: for tests, and replaying a
+    /// recording (`STROMA_RECORD`).
+    Input(Input),
+}
+
+/// One input event, as the seat takes it. Codes are evdev's: keys as
+/// `KEY_*` (Super 125, Left 105), buttons as `BTN_*` (left 272).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum Input {
+    /// The pointer to this point of the screen, logical units.
+    Motion { x: f64, y: f64 },
+    Button { button: u32, pressed: bool },
+    Key { code: u32, pressed: bool },
+    /// A vertical scroll: its distance, and wheel steps in 120ths.
+    Axis { dy: f64, steps: i32 },
+}
+
+impl fmt::Display for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = |p: bool| if p { "press" } else { "release" };
+        match self {
+            Input::Motion { x, y } => write!(f, "motion {x} {y}"),
+            Input::Button { button, pressed } => write!(f, "button {button} {}", state(*pressed)),
+            Input::Key { code, pressed } => write!(f, "key {code} {}", state(*pressed)),
+            Input::Axis { dy, steps } => write!(f, "axis {dy} {steps}"),
+        }
+    }
+}
+
+impl FromStr for Input {
+    type Err = String;
+
+    /// `motion 100 200`, `button 272 press`, `key 125 release`, `axis 15 120`.
+    fn from_str(s: &str) -> Result<Input, String> {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        let n = |i: usize| words.get(i).and_then(|w| w.parse::<f64>().ok()).ok_or_else(|| format!("`{s}`: a number at {}", i + 1));
+        let code = |i: usize| words.get(i).and_then(|w| w.parse::<u32>().ok()).ok_or_else(|| format!("`{s}`: a code at {}", i + 1));
+        let pressed = |i: usize| match words.get(i) {
+            Some(&"press") => Ok(true),
+            Some(&"release") => Ok(false),
+            _ => Err(format!("`{s}`: press or release")),
+        };
+        if words.len() != 3 {
+            return Err(format!("`{s}`: motion x y | button code press|release | key code press|release | axis dy steps"));
+        }
+        match words[0] {
+            "motion" => Ok(Input::Motion { x: n(1)?, y: n(2)? }),
+            "button" => Ok(Input::Button { button: code(1)?, pressed: pressed(2)? }),
+            "key" => Ok(Input::Key { code: code(1)?, pressed: pressed(2)? }),
+            "axis" => Ok(Input::Axis { dy: n(1)?, steps: n(2)? as i32 }),
+            w => Err(format!("no input `{w}`")),
+        }
+    }
+}
+
+/// A recording's line: an input and when it came, milliseconds from the
+/// recording's start.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub at_ms: u64,
+    pub input: Input,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,6 +217,13 @@ pub struct Stats {
     pub seconds: f64,
     /// The render thread's time a frame, on average, milliseconds.
     pub render_ms: f64,
+    /// Frames late: Stroma's own motion that missed its refresh, or a frame
+    /// that took longer than one refresh to draw. Counted where the refresh
+    /// is Stroma's to keep (headless); elsewhere always 0 for now.
+    pub late: u64,
+    /// Times the loop woke for something other than a request on this
+    /// socket: at rest, none.
+    pub wakeups: u64,
     pub textures: usize,
     pub texture_bytes: u64,
 }
@@ -177,6 +246,14 @@ mod tests {
         assert!("focus-column left".parse::<Action>().unwrap_err().contains("number"));
         assert!("undo now".parse::<Action>().unwrap_err().contains("nothing"));
         assert!("fly".parse::<Action>().unwrap_err().contains("no action"));
+    }
+
+    #[test]
+    fn inputs_read_as_they_are_written() {
+        for i in [Input::Motion { x: 10.5, y: 3.0 }, Input::Button { button: 272, pressed: true }, Input::Key { code: 125, pressed: false }, Input::Axis { dy: 15.0, steps: 120 }] {
+            assert_eq!(i.to_string().parse::<Input>(), Ok(i));
+        }
+        assert!("key 125 down".parse::<Input>().is_err());
     }
 
     #[test]

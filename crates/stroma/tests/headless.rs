@@ -1,0 +1,394 @@
+//! Stroma run headless, as a program, with real clients and input sent as a
+//! device would: the plan's phase 0 harness. A frame at rest, a wake-up at
+//! rest or a late frame in motion fails a test.
+//!
+//! Each Stroma gets a runtime directory of its own and is ended by its
+//! handle, never by name, as is every client. Needs a Vulkan device (the
+//! headless backend draws for real, offscreen); `STROMA_GPU` picks it.
+//! The tests take turns: timing is measured, and two Stromas drawing at once
+//! would measure each other.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use stroma_ipc::{Action, Input, Reply, Request, Stats, Window};
+
+static TURN: Mutex<()> = Mutex::new(());
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+// evdev codes.
+const SUPER: u32 = 125;
+const LEFT: u32 = 105;
+
+struct Stroma {
+    child: Child,
+    dir: PathBuf,
+    socket: PathBuf,
+    display: String,
+    clients: Vec<Child>,
+    _turn: MutexGuard<'static, ()>,
+}
+
+/// A client's lines on stdout, as they come.
+struct Client {
+    lines: mpsc::Receiver<String>,
+}
+
+impl Client {
+    /// The first line starting with `start`, waiting at most `within`.
+    fn wait_for(&self, start: &str, within: Duration) -> String {
+        let until = Instant::now() + within;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(l) if l.starts_with(start) => return l,
+                Ok(_) => {}
+                Err(_) => panic!("the client never said `{start}`"),
+            }
+        }
+    }
+}
+
+impl Stroma {
+    fn start() -> Stroma {
+        Stroma::start_with(&[])
+    }
+
+    fn start_with(env: &[(&str, &std::ffi::OsStr)]) -> Stroma {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("stroma-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let log = std::fs::File::create(dir.join("stroma.log")).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stroma"));
+        cmd.args(["--headless", "--config"])
+            .arg(dir.join("config.toml"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &dir)
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("RUST_LOG", "warn,stroma=debug")
+            .stdout(Stdio::null())
+            .stderr(log);
+        if let Some(gpu) = std::env::var_os("STROMA_GPU") {
+            cmd.env("STROMA_GPU", gpu);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let child = cmd.spawn().expect("stroma started");
+        let mut s = Stroma { child, dir, socket: PathBuf::new(), display: String::new(), clients: Vec::new(), _turn: turn };
+        let until = Instant::now() + Duration::from_secs(15);
+        while s.socket.as_os_str().is_empty() {
+            assert!(Instant::now() < until, "no socket; the log:\n{}", s.log());
+            assert!(s.child.try_wait().unwrap().is_none(), "Stroma ended; the log:\n{}", s.log());
+            for e in std::fs::read_dir(&s.dir).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if let Some(d) = name.strip_prefix("stroma.").and_then(|n| n.strip_suffix(".sock")) {
+                    s.display = d.to_owned();
+                    s.socket = e.path();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.settle();
+        s
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("stroma.log")).unwrap_or_default()
+    }
+
+    fn ask(&self, request: Request) -> Reply {
+        let stream = UnixStream::connect(&self.socket).expect("Stroma listening");
+        let mut line = serde_json::to_string(&request).unwrap();
+        line.push('\n');
+        (&stream).write_all(line.as_bytes()).unwrap();
+        let mut back = String::new();
+        BufReader::new(&stream).read_line(&mut back).unwrap();
+        let answer: Result<Reply, String> = serde_json::from_str(&back).unwrap();
+        answer.unwrap_or_else(|e| panic!("{request:?}: {e}"))
+    }
+
+    fn act(&self, a: Action) {
+        self.ask(Request::Action(a));
+    }
+
+    fn input(&self, i: Input) {
+        self.ask(Request::Input(i));
+    }
+
+    fn key(&self, code: u32, pressed: bool) {
+        self.input(Input::Key { code, pressed });
+    }
+
+    fn frames(&self) -> u64 {
+        match self.ask(Request::Frames) {
+            Reply::Frames(n) => n,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// What it cost since the last time it was asked.
+    fn stats(&self) -> Stats {
+        match self.ask(Request::Stats) {
+            Reply::Stats(s) => s,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn windows(&self) -> Vec<Window> {
+        match self.ask(Request::Windows) {
+            Reply::Windows(w) => w,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn focused(&self) -> Option<u64> {
+        self.windows().iter().find(|w| w.focused).map(|w| w.id)
+    }
+
+    /// Until no frame has been drawn for a while (a spring may still be
+    /// settling): at most five seconds.
+    fn settle(&self) {
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut last = (self.frames(), Instant::now());
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            let n = self.frames();
+            if n != last.0 {
+                last = (n, Instant::now());
+            } else if last.1.elapsed() > Duration::from_millis(400) {
+                return;
+            }
+        }
+        panic!("still drawing after five seconds");
+    }
+
+    /// A test client on this Stroma, its lines read as they come.
+    fn client(&mut self, args: &[&str]) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stroma-test-client"))
+            .args(args)
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("WAYLAND_DISPLAY", &self.display)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the test client started");
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        self.clients.push(child);
+        let c = Client { lines };
+        c.wait_for("configured", Duration::from_secs(5));
+        c
+    }
+
+    /// A still client, mapped and settled: its window's id.
+    fn window(&mut self) -> u64 {
+        let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
+        self.client(&[]);
+        self.settle();
+        self.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).expect("a new window")
+    }
+}
+
+impl Drop for Stroma {
+    fn drop(&mut self) {
+        for c in &mut self.clients {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn rest(s: &Stroma) -> Stats {
+    s.stats();
+    std::thread::sleep(Duration::from_secs(1));
+    s.stats()
+}
+
+#[test]
+fn at_rest_nothing_is_drawn_and_nothing_wakes() {
+    let s = Stroma::start();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
+}
+
+#[test]
+fn a_still_window_is_drawn_and_left_alone() {
+    let mut s = Stroma::start();
+    s.window();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
+}
+
+#[test]
+fn a_window_animating_drops_no_frame() {
+    let mut s = Stroma::start();
+    s.window();
+    s.stats();
+    let c = s.client(&["--animate", "2"]);
+    let animated: u64 = c.wait_for("animated", Duration::from_secs(10))["animated ".len()..].parse().unwrap();
+    let r = s.stats();
+    // 60 Hz for two seconds is 120: one refresh missed at the edges at most.
+    assert!(animated >= 118, "{animated} frames in two seconds; {r:?}");
+    assert_eq!(r.late, 0, "{r:?}\n{}", s.log());
+    s.settle();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "after the animation: {r:?}");
+}
+
+/// The other side of the tests above: at a refresh no frame can keep, the
+/// late frames are counted, so a count of none means something.
+#[test]
+fn a_frame_too_slow_for_the_refresh_is_counted_late() {
+    let mut s = Stroma::start_with(&[("STROMA_HEADLESS_HZ", "5000".as_ref())]);
+    s.window();
+    s.stats();
+    let c = s.client(&["--animate", "0.5"]);
+    c.wait_for("animated", Duration::from_secs(10));
+    let r = s.stats();
+    assert!(r.late > 0, "{r:?}");
+}
+
+#[test]
+fn stromas_own_motion_drops_no_frame() {
+    let mut s = Stroma::start();
+    s.window();
+    s.window();
+    s.stats();
+    for _ in 0..4 {
+        s.act(Action::MoveColumn(-1));
+        std::thread::sleep(Duration::from_millis(120));
+        s.act(Action::MoveColumn(1));
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    s.settle();
+    let r = s.stats();
+    assert!(r.frames > 30, "the columns moved: {r:?}");
+    assert_eq!(r.late, 0, "{r:?}\n{}", s.log());
+}
+
+#[test]
+fn keys_reach_the_binds_and_the_pointer_the_windows() {
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    assert_eq!(s.focused(), Some(second), "a new window takes the focus");
+    // Super+Left: focus-column -1.
+    s.key(SUPER, true);
+    s.key(LEFT, true);
+    s.key(LEFT, false);
+    s.key(SUPER, false);
+    assert_eq!(s.focused(), Some(first));
+    // The focus follows the pointer onto the other window.
+    let w = s.windows().into_iter().find(|w| w.id == second).unwrap();
+    s.input(Input::Motion { x: w.rect[0] + w.rect[2] / 2.0, y: w.rect[1] + w.rect[3] / 2.0 });
+    assert_eq!(s.focused(), Some(second));
+}
+
+#[test]
+fn undo_walks_a_move_back() {
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    let order = |s: &Stroma| {
+        let mut w = s.windows();
+        w.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        w.iter().map(|w| w.id).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&s), [first, second]);
+    s.act(Action::MoveColumn(-1));
+    assert_eq!(order(&s), [second, first]);
+    s.act(Action::Undo);
+    assert_eq!(order(&s), [first, second]);
+}
+
+#[test]
+fn a_recording_replays_to_the_same_place() {
+    let recording = std::env::temp_dir().join(format!("stroma-test-{}-recording.jsonl", std::process::id()));
+    let focus_after = |s: &mut Stroma, replay: Option<&Path>| {
+        let first = s.window();
+        let second = s.window();
+        match replay {
+            None => {
+                s.key(SUPER, true);
+                s.key(LEFT, true);
+                s.key(LEFT, false);
+                s.key(SUPER, false);
+            }
+            Some(file) => {
+                let status = Command::new(env!("CARGO_BIN_EXE_stroma"))
+                    .args(["msg", "replay"])
+                    .arg(file)
+                    .env("STROMA_SOCKET", &s.socket)
+                    .stdout(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+        }
+        (first, second, s.focused())
+    };
+    let recorded = {
+        let mut s = Stroma::start_with(&[("STROMA_RECORD", recording.as_os_str())]);
+        focus_after(&mut s, None)
+    };
+    let lines = std::fs::read_to_string(&recording).unwrap();
+    assert_eq!(lines.lines().count(), 4, "four keys recorded:\n{lines}");
+    let replayed = {
+        let mut s = Stroma::start();
+        focus_after(&mut s, Some(&recording))
+    };
+    let _ = std::fs::remove_file(&recording);
+    assert_eq!(recorded, replayed);
+    assert_eq!(replayed.2, Some(replayed.0), "the focus went left");
+}
+
+#[test]
+fn a_window_closes_and_stroma_quits_cleanly() {
+    let mut s = Stroma::start();
+    s.window();
+    let c = s.client(&[]);
+    s.settle();
+    s.act(Action::CloseWindow);
+    c.wait_for("closed", Duration::from_secs(5));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.windows().len() != 1 {
+        assert!(Instant::now() < until, "the window never went");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.act(Action::Quit);
+    let until = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(st) = s.child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(Instant::now() < until, "Stroma did not quit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}\n{}", s.log());
+    assert!(!s.socket.exists(), "the socket is taken away");
+}

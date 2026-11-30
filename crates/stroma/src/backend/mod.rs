@@ -60,6 +60,15 @@ impl Backend {
         }
     }
 
+    /// The refresh Stroma keeps itself, where frames are its own to pace
+    /// (headless): what a late frame is measured against.
+    pub fn interval(&self) -> Option<std::time::Duration> {
+        match self {
+            Backend::Nested(_) => None,
+            Backend::Headless(h) => Some(h.interval),
+        }
+    }
+
     pub fn flush(&self) {
         if let Backend::Nested(n) = self {
             n.flush();

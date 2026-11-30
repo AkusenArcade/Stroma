@@ -70,8 +70,19 @@ needs to live in it first, then what nobody else has.
   from the pointer; with a static client, no frame and no wake-up at rest.
   `stroma msg screenshot` draws the scene into a PNG, for tests.
 - Test harness: headless run with recorded input; a dropped frame or a frame
-  at rest is a failing test. *Still to do; by hand so far (`stroma msg
-  frames`, `stats`, `screenshot`).*
+  at rest is a failing test. **Done 2026-12-01** (`cargo test -p stroma
+  --test headless`, `crates/stroma/tests/headless.rs`): each test starts its
+  own headless Stroma in a runtime directory of its own, with
+  `stroma-test-client` windows (still, or redrawn at each frame callback);
+  the headless backend draws for real into Genoma's offscreen target, one
+  frame at a time as a screen takes them. Input goes in as a device's
+  (`stroma msg input`, `Request::Input`); `STROMA_RECORD=<file>` records
+  every input, nested or injected, and `stroma msg replay <file>` plays it
+  back at its timing. `stats` counts late frames (Stroma's own motion past
+  its refresh, or a frame drawn slower than one) and wake-ups that were not
+  a request on the socket. Failing: a frame or a wake-up at rest, a late
+  frame while a client animates at 60 Hz or the columns move, and a test at
+  5000 Hz checks that late frames are seen at all.
 - Config loader (TOML, include, last good config) and `stroma msg` with
   niri-like JSON. **Done 2026-11-30** (reload by action; watching the files
   comes in phase 1).

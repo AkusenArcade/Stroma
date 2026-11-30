@@ -87,7 +87,12 @@ fn run(o: Options) -> Result<(), String> {
 
     let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
     let (backend, size) = match o.headless {
-        Some(size) => (backend::Backend::Headless(backend::headless::Headless::new(size)), size),
+        Some(size) => {
+            // A faster refresh than any frame can keep: how the tests make
+            // sure a late frame is seen.
+            let hz = std::env::var("STROMA_HEADLESS_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+            (backend::Backend::Headless(backend::headless::Headless::new(size, hz)), size)
+        }
         None => (backend::Backend::Nested(Box::new(backend::nested::Nested::open(events.handle(), &renderer)?)), (1280, 720)),
     };
     let server = server::Server::start(display, events.handle(), &renderer, &config.config().input.keyboard, size)?;
@@ -104,7 +109,20 @@ fn run(o: Options) -> Result<(), String> {
     let socket_path = stroma_ipc::socket_path(&server.socket);
     let startup = config.config().startup.clone();
     let feed_path = socket_path.with_file_name(format!("stroma-scene.{}.sock", server.socket));
+    if o.headless.is_some() {
+        renderer.offscreen(SCREEN);
+    }
     let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), size);
+    let (rendered_tx, rendered) = channel::channel::<Instant>();
+    events
+        .handle()
+        .insert_source(rendered, |e, _, app: &mut App| {
+            if let channel::Event::Msg(started) = e {
+                app.rendered(started);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    app.rendered_tx = Some(rendered_tx);
     ipc::listen(&events.handle(), &socket_path)?;
     feed::listen(&events.handle(), &feed_path)?;
     log::info!("scene feed: {}", feed_path.display());
@@ -120,6 +138,10 @@ fn run(o: Options) -> Result<(), String> {
         if let Err(e) = events.dispatch(timeout, &mut app) {
             log::error!("event loop: {e}");
             break;
+        }
+        // A request on the socket is the asker's wake-up, not Stroma's.
+        if !std::mem::take(&mut app.asked) {
+            app.wakeups += 1;
         }
         if app.backend.ready(Instant::now()) {
             app.frame();

@@ -172,24 +172,25 @@ impl KeyboardHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        self.key(e.raw_code, true, e.time);
+        self.input(stroma_ipc::Input::Key { code: e.raw_code, pressed: true });
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        self.key(e.raw_code, false, e.time);
+        self.input(stroma_ipc::Input::Key { code: e.raw_code, pressed: false });
     }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
 }
 
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<App>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        use stroma_ipc::Input;
         for e in events {
             let (x, y) = e.position;
             match &e.kind {
-                PointerEventKind::Motion { time } => self.pointer_moved(x, y, *time),
-                PointerEventKind::Press { time, button, .. } => self.pointer_button(x, y, *button, true, *time),
-                PointerEventKind::Release { time, button, .. } => self.pointer_button(x, y, *button, false, *time),
-                PointerEventKind::Axis { time, vertical, .. } => self.pointer_axis(vertical.absolute, vertical.value120, *time),
+                PointerEventKind::Motion { .. } => self.input(Input::Motion { x, y }),
+                PointerEventKind::Press { button, .. } => self.input(Input::Button { button: *button, pressed: true }),
+                PointerEventKind::Release { button, .. } => self.input(Input::Button { button: *button, pressed: false }),
+                PointerEventKind::Axis { vertical, .. } => self.input(Input::Axis { dy: vertical.absolute, steps: vertical.value120 }),
                 _ => {}
             }
         }
