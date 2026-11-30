@@ -96,6 +96,8 @@ pub struct App {
     last_frame: Option<(Instant, bool)>,
     /// Where the headless backend hears that a frame is drawn.
     pub rendered_tx: Option<smithay::reexports::calloop::channel::Sender<Instant>>,
+    /// The connections reading the event stream.
+    pub subscribers: crate::ipc::Subscribers,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -182,6 +184,7 @@ impl App {
             asked: false,
             last_frame: None,
             rendered_tx: None,
+            subscribers: Default::default(),
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -544,11 +547,26 @@ impl App {
         match action {
             Action::Spawn(cmd) => self.spawn(&cmd),
             Action::Quit => self.exit = true,
-            Action::CloseWindow => {
-                for id in self.space.targets() {
+            Action::CloseWindow(which) => {
+                for id in which.map_or_else(|| self.space.targets(), |id| vec![id]) {
                     if let Some(w) = self.windows.get(&id) {
                         w.toplevel.send_close();
                     }
+                }
+            }
+            Action::FocusWindow(id) => {
+                if self.windows.contains_key(&id) {
+                    self.space.focus(id);
+                }
+            }
+            Action::ShowRoom(id) => self.space.show_room(stroma_space::RoomId(id)),
+            Action::SwitchLayout(to) => {
+                if let Some(k) = self.server.seat.get_keyboard() {
+                    k.with_xkb_state(self, |mut c| match to.as_str() {
+                        "next" => c.cycle_next_layout(),
+                        "prev" => c.cycle_prev_layout(),
+                        n => c.set_layout(smithay::input::keyboard::Layout(n.parse().unwrap_or(0))),
+                    });
                 }
             }
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
@@ -601,34 +619,7 @@ impl App {
     pub fn answer(&mut self, request: Request) -> Answer {
         match request {
             Request::Version => Ok(Reply::Version(env!("CARGO_PKG_VERSION").to_owned())),
-            Request::Windows => {
-                let focused = self.space.focused();
-                let selection = self.space.selection().to_vec();
-                Ok(Reply::Windows(
-                    self.space
-                        .arrange()
-                        .into_iter()
-                        .filter_map(|p| {
-                            let w = self.windows.get(&p.window)?;
-                            let (app_id, title) = with_states(w.toplevel.wl_surface(), |s| {
-                                let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
-                                Some((d.app_id.clone(), d.title.clone()))
-                            })
-                            .unwrap_or_default();
-                            let Rect { x, y, w: width, h } = p.rect;
-                            Some(stroma_ipc::Window {
-                                id: p.window,
-                                app_id,
-                                title,
-                                room: p.room.0,
-                                focused: focused == Some(p.window),
-                                selected: selection.contains(&p.window),
-                                rect: [x, y, width, h],
-                            })
-                        })
-                        .collect(),
-                ))
-            }
+            Request::Windows => Ok(Reply::Windows(self.window_records())),
             Request::Monitors => Ok(Reply::Monitors(
                 self.space
                     .monitors()
@@ -636,11 +627,13 @@ impl App {
                     .map(|m| stroma_ipc::Monitor {
                         name: m.name.clone(),
                         size: [m.size.w, m.size.h],
-                        rooms: Vec::new(),
+                        rooms: m.rooms().iter().map(|r| r.0).collect(),
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
                     })
                     .collect(),
             )),
+            // Taken by the socket before it gets here.
+            Request::EventStream => Err("an event stream is opened on a connection of its own".into()),
             Request::Frames => Ok(Reply::Frames(self.frames)),
             Request::Stats => {
                 let s = self.renderer.stats();
@@ -665,6 +658,86 @@ impl App {
                 Ok(Reply::Done)
             }
         }
+    }
+
+    // What the socket tells.
+
+    /// Every window, as `windows` and the event stream tell it.
+    pub fn window_records(&self) -> Vec<stroma_ipc::Window> {
+        let focused = self.space.focused();
+        let selection = self.space.selection();
+        self.space
+            .arrange()
+            .into_iter()
+            .filter_map(|p| {
+                let w = self.windows.get(&p.window)?;
+                let surface = w.toplevel.wl_surface();
+                let (app_id, title) = with_states(surface, |s| {
+                    let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
+                    Some((d.app_id.clone(), d.title.clone()))
+                })
+                .unwrap_or_default();
+                let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
+                let room = self.space.room_rect(p.room).unwrap_or_default();
+                let spot = self.space.place(p.window).map(|pl| pl.spot);
+                let Rect { x, y, w: width, h } = p.rect;
+                Some(stroma_ipc::Window {
+                    id: p.window,
+                    app_id,
+                    title,
+                    room: p.room.0,
+                    focused: focused == Some(p.window),
+                    selected: selection.contains(&p.window),
+                    rect: [x, y, width, h],
+                    place: [x - room.x, y - room.y, width, h],
+                    column: spot.map_or(0, |s| s.column + 1),
+                    row: spot.map_or(0, |s| s.row + 1),
+                    pid,
+                    floating: false,
+                    urgent: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Every room, monitor by monitor, in their lines' order.
+    pub fn room_records(&self) -> Vec<stroma_ipc::Room> {
+        let active = self.space.active_monitor();
+        self.space
+            .monitors()
+            .iter()
+            .flat_map(|m| {
+                m.rooms().iter().enumerate().filter_map(move |(i, id)| {
+                    let room = self.space.room(*id)?;
+                    let shown = m.shown() == Some(*id);
+                    Some(stroma_ipc::Room {
+                        id: id.0,
+                        index: i + 1,
+                        name: room.name.clone(),
+                        monitor: m.name.clone(),
+                        shown,
+                        focused: shown && active == Some(m.id),
+                        vacant: room.is_vacant(),
+                        urgent: false,
+                        focused_window: self.space.room_focus(*id),
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The window holding the keyboard, if a window does.
+    pub fn keyboard_window(&self) -> Option<u64> {
+        let surface = self.server.seat.get_keyboard()?.current_focus()?;
+        self.window_of(&surface)
+    }
+
+    pub fn keyboard_record(&mut self) -> stroma_ipc::Keyboard {
+        let Some(k) = self.server.seat.get_keyboard() else { return stroma_ipc::Keyboard { layouts: Vec::new(), current: 0 } };
+        k.with_xkb_state(self, |c| {
+            let xkb = c.xkb().lock().unwrap();
+            stroma_ipc::Keyboard { layouts: xkb.layouts().map(|l| xkb.layout_name(l).to_owned()).collect(), current: xkb.active_layout().0 as usize }
+        })
     }
 
     /// Stroma's own scene, then what the feed sends over it: under each of

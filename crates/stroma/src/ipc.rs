@@ -39,12 +39,73 @@ fn serve(app: &mut App, stream: UnixStream) -> std::io::Result<()> {
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
     let answer: Answer = match serde_json::from_str::<Request>(&line) {
+        Ok(Request::EventStream) => {
+            (&stream).write_all(b"{\"Ok\":\"done\"}\n")?;
+            app.subscribers.add(stream);
+            return Ok(());
+        }
         Ok(r) => app.answer(r),
         Err(e) => Err(format!("not a request: {e}")),
     };
     let mut out = serde_json::to_string(&answer).map_err(std::io::Error::other)?;
     out.push('\n');
     (&stream).write_all(out.as_bytes())
+}
+
+/// The connections reading the event stream, and what each kind of event
+/// last said: a line goes out only when it says something new.
+#[derive(Default)]
+pub struct Subscribers {
+    streams: Vec<UnixStream>,
+    /// Joined since the last telling: they are told everything.
+    new: Vec<UnixStream>,
+    told: [String; 4],
+}
+
+impl Subscribers {
+    fn add(&mut self, stream: UnixStream) {
+        if stream.set_nonblocking(true).is_ok() {
+            self.new.push(stream);
+        }
+    }
+}
+
+impl App {
+    /// What changed since the last telling, to every subscriber; all of it
+    /// to those who just joined. A subscriber that cannot keep up (its
+    /// socket full) or has gone is let go.
+    pub fn tell(&mut self) {
+        if self.subscribers.streams.is_empty() && self.subscribers.new.is_empty() {
+            return;
+        }
+        let keyboard = self.keyboard_record();
+        let events = [
+            stroma_ipc::Event::Rooms(self.room_records()),
+            stroma_ipc::Event::Windows(self.window_records()),
+            stroma_ipc::Event::Focus(self.keyboard_window()),
+            stroma_ipc::Event::Keyboard(keyboard),
+        ];
+        let s = &mut self.subscribers;
+        let mut changed = String::new();
+        let mut all = String::new();
+        for (k, e) in events.iter().enumerate() {
+            let mut line = serde_json::to_string(e).unwrap_or_default();
+            line.push('\n');
+            if line != s.told[k] {
+                changed.push_str(&line);
+                s.told[k] = line.clone();
+            }
+            all.push_str(&line);
+        }
+        if !changed.is_empty() {
+            s.streams.retain(|mut st| st.write_all(changed.as_bytes()).is_ok());
+        }
+        for mut st in std::mem::take(&mut s.new) {
+            if st.write_all(all.as_bytes()).is_ok() {
+                s.streams.push(st);
+            }
+        }
+    }
 }
 
 fn socket() -> Option<PathBuf> {
@@ -55,7 +116,7 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | screenshot <file.png> | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
 
 /// One request to the Stroma at `path`, its answer back.
 fn send(path: &Path, request: &Request) -> Result<Answer, String> {
@@ -93,6 +154,27 @@ pub fn client(args: &[String]) -> i32 {
         Some("monitors") => Request::Monitors,
         Some("frames") => Request::Frames,
         Some("stats") => Request::Stats,
+        Some("event-stream") => {
+            let Some(path) = socket() else {
+                eprintln!("no Stroma here: neither {} nor WAYLAND_DISPLAY is set", stroma_ipc::SOCKET_ENV);
+                return 1;
+            };
+            let follow = || -> Result<(), String> {
+                let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                (&stream).write_all(b"\"event-stream\"\n").map_err(|e| e.to_string())?;
+                for line in BufReader::new(stream).lines() {
+                    println!("{}", line.map_err(|e| e.to_string())?);
+                }
+                Ok(())
+            };
+            return match follow() {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
+        }
         Some("screenshot") if args.len() == 2 => {
             let p = std::path::Path::new(&args[1]);
             let p = if p.is_absolute() { p.to_owned() } else { std::env::current_dir().unwrap_or_default().join(p) };

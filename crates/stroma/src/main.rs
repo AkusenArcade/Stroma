@@ -146,6 +146,7 @@ fn run(o: Options) -> Result<(), String> {
         if app.backend.ready(Instant::now()) {
             app.frame();
         }
+        app.tell();
         let _ = app.server.handle.flush_clients();
         app.backend.flush();
     }

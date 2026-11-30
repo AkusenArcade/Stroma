@@ -148,3 +148,19 @@ fn the_window_at_a_point_is_found_on_the_plane() {
     assert_eq!(s.window_at(p), Some(1));
     assert_eq!(s.window_at(Point { x: -10.0, y: -10.0 }), None);
 }
+
+#[test]
+fn a_room_shown_by_id_brings_its_focus_back() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_room(1);
+    let (home, away) = (s.room_of(1).unwrap(), s.room_of(2).unwrap());
+    assert_ne!(home, away);
+    s.show_room(home);
+    assert_eq!((s.active_room(m), s.focused()), (Some(home), Some(1)));
+    s.show_room(away);
+    assert_eq!((s.active_room(m), s.focused()), (Some(away), Some(2)));
+    assert_eq!(s.monitors()[0].shown(), Some(away));
+    assert_eq!(s.room_focus(home), Some(1));
+}

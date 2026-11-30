@@ -63,6 +63,11 @@ pub struct Room {
 }
 
 impl Room {
+    /// No window in it.
+    pub fn is_vacant(&self) -> bool {
+        self.is_empty()
+    }
+
     fn new(id: RoomId, axis: Axis) -> Room {
         Room { id, name: None, zones: vec![Zone { share: 1.0, axis, strip: Strip::default() }], focused_zone: 0 }
     }
@@ -105,6 +110,18 @@ pub struct Monitor {
     pub axis: Axis,
     rooms: Vec<RoomId>,
     active: usize,
+}
+
+impl Monitor {
+    /// Its rooms, in their line's order.
+    pub fn rooms(&self) -> &[RoomId] {
+        &self.rooms
+    }
+
+    /// The room it shows.
+    pub fn shown(&self) -> Option<RoomId> {
+        self.rooms.get(self.active).copied()
+    }
 }
 
 /// Where a monitor looks on the plane.
@@ -428,6 +445,25 @@ impl Space {
             self.focus(*w);
         }
         self.tidy();
+    }
+
+    /// A room shown on its monitor, its remembered window focused: what a
+    /// click on a workspace does.
+    pub fn show_room(&mut self, room: RoomId) {
+        let Some((m, i)) = self.room_home(room) else { return };
+        self.monitors[m].active = i;
+        self.active = Some(self.monitors[m].id);
+        self.focused = self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused());
+        self.tidy();
+    }
+
+    /// The room's window that has, or last had, the focus.
+    pub fn room_focus(&self, room: RoomId) -> Option<WindowId> {
+        self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused())
+    }
+
+    pub fn room(&self, id: RoomId) -> Option<&Room> {
+        self.rooms.get(&id)
     }
 
     /// The monitor's camera moved to the room `by` places along its line.

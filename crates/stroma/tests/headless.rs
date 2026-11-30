@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stroma_ipc::{Action, Input, Reply, Request, Stats, Window};
+use stroma_ipc::{Action, Event, Input, Reply, Request, Stats, Window};
 
 static TURN: Mutex<()> = Mutex::new(());
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -373,7 +373,7 @@ fn a_window_closes_and_stroma_quits_cleanly() {
     s.window();
     let c = s.client(&[]);
     s.settle();
-    s.act(Action::CloseWindow);
+    s.act(Action::CloseWindow(None));
     c.wait_for("closed", Duration::from_secs(5));
     let until = Instant::now() + Duration::from_secs(5);
     while s.windows().len() != 1 {
@@ -391,4 +391,87 @@ fn a_window_closes_and_stroma_quits_cleanly() {
     };
     assert!(status.success(), "{status}\n{}", s.log());
     assert!(!s.socket.exists(), "the socket is taken away");
+}
+
+impl Stroma {
+    /// The event stream, its lines parsed as they come.
+    fn events(&self) -> mpsc::Receiver<Event> {
+        let stream = UnixStream::connect(&self.socket).unwrap();
+        (&stream).write_all(b"\"event-stream\"\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(stream).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), r#"{"Ok":"done"}"#);
+            for l in lines.map_while(Result::ok) {
+                if tx.send(serde_json::from_str::<Event>(&l).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+}
+
+/// The latest of each kind of event, as a reader of the stream knows it.
+#[derive(Default)]
+struct Seen {
+    rooms: Vec<stroma_ipc::Room>,
+    windows: Vec<Window>,
+    focus: Option<u64>,
+    keyboard: Option<stroma_ipc::Keyboard>,
+}
+
+impl Seen {
+    /// Events taken in until `ok` holds, within two seconds.
+    #[track_caller]
+    fn until(&mut self, events: &mpsc::Receiver<Event>, what: &str, ok: impl Fn(&Seen) -> bool) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !ok(self) {
+            match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Event::Rooms(r)) => self.rooms = r,
+                Ok(Event::Windows(w)) => self.windows = w,
+                Ok(Event::Focus(f)) => self.focus = f,
+                Ok(Event::Keyboard(k)) => self.keyboard = Some(k),
+                Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
+            }
+        }
+    }
+}
+
+#[test]
+fn the_event_stream_tells_rooms_windows_and_focus_as_they_change() {
+    let mut s = Stroma::start();
+    let events = s.events();
+    let mut seen = Seen::default();
+    // Everything first: one empty room, shown, no window, the keyboard.
+    seen.until(&events, "everything", |s| !s.rooms.is_empty() && s.keyboard.is_some());
+    assert_eq!(seen.rooms.len(), 1);
+    assert!(seen.rooms[0].shown && seen.rooms[0].focused && seen.rooms[0].vacant);
+    assert!(seen.windows.is_empty() && seen.focus.is_none());
+    assert!(!seen.keyboard.as_ref().unwrap().layouts.is_empty());
+    // A window opens: told with its program, focused, its room taken and a
+    // new empty one after it.
+    let first = s.window();
+    seen.until(&events, "the window", |s| s.windows.len() == 1 && s.focus == Some(first) && s.rooms.len() == 2);
+    let w = &seen.windows[0];
+    assert_eq!((w.id, w.app_id.as_deref(), w.column, w.row), (first, Some("stroma.test"), 1, 1));
+    assert_eq!(w.pid, Some(s.clients[0].id() as i32));
+    assert!(!seen.rooms[0].vacant && seen.rooms[1].vacant);
+    assert_eq!(seen.rooms[0].focused_window, Some(first));
+    // By ids: a window sent away, the first room shown, the other window
+    // focused and its room shown with it.
+    let second = s.window();
+    s.act(Action::SendToRoom(1));
+    let room = |id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().room;
+    let (home, away) = (room(first), room(second));
+    assert_ne!(home, away);
+    s.act(Action::ShowRoom(home));
+    seen.until(&events, "the first room shown", |s| s.focus == Some(first) && s.rooms.iter().any(|r| r.id == home && r.shown));
+    s.act(Action::FocusWindow(second));
+    seen.until(&events, "the second window focused", |s| s.focus == Some(second) && s.rooms.iter().any(|r| r.id == away && r.shown));
+    // And at rest it says nothing.
+    s.settle();
+    while events.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(events.try_recv().is_err(), "an event at rest");
 }

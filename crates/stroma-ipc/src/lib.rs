@@ -24,7 +24,14 @@ pub enum Action {
     /// A command line, run by `sh -c`.
     Spawn(String),
     Quit,
-    CloseWindow,
+    /// The targets closed, or the window with this id.
+    CloseWindow(Option<u64>),
+    /// The window with this id focused, its room shown.
+    FocusWindow(u64),
+    /// The room with this id shown on its monitor.
+    ShowRoom(u64),
+    /// The keyboard layout: `next`, `prev`, or its index from 0.
+    SwitchLayout(String),
     /// The column so many places away; negative is left (or up).
     FocusColumn(i32),
     MoveColumn(i32),
@@ -48,7 +55,10 @@ impl Action {
         match self {
             Action::Spawn(_) => "spawn",
             Action::Quit => "quit",
-            Action::CloseWindow => "close-window",
+            Action::CloseWindow(_) => "close-window",
+            Action::FocusWindow(_) => "focus-window",
+            Action::ShowRoom(_) => "show-room",
+            Action::SwitchLayout(_) => "switch-layout",
             Action::FocusColumn(_) => "focus-column",
             Action::MoveColumn(_) => "move-column",
             Action::SwitchRoom(_) => "switch-room",
@@ -67,7 +77,8 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())?;
         match self {
-            Action::Spawn(s) | Action::EnterMode(s) => write!(f, " {s}"),
+            Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) => write!(f, " {s}"),
+            Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::FocusColumn(n) | Action::MoveColumn(n) | Action::SwitchRoom(n) | Action::SendToRoom(n) => write!(f, " {n}"),
             _ => Ok(()),
         }
@@ -82,11 +93,19 @@ impl FromStr for Action {
         let (word, rest) = s.split_once(char::is_whitespace).map_or((s, ""), |(w, r)| (w, r.trim()));
         let text = |what: &str| if rest.is_empty() { Err(format!("`{word}` needs {what}")) } else { Ok(rest.to_owned()) };
         let by = || rest.parse::<i32>().map_err(|_| format!("`{word}` needs a number of places, as `{word} -1`"));
+        let id = || rest.parse::<u64>().map_err(|_| format!("`{word}` needs an id, as `{word} 3`"));
         let none = |a: Action| if rest.is_empty() { Ok(a) } else { Err(format!("`{word}` takes nothing after it")) };
         match word {
             "spawn" => Ok(Action::Spawn(text("a command")?)),
             "quit" => none(Action::Quit),
-            "close-window" => none(Action::CloseWindow),
+            "close-window" if rest.is_empty() => Ok(Action::CloseWindow(None)),
+            "close-window" => Ok(Action::CloseWindow(Some(id()?))),
+            "focus-window" => Ok(Action::FocusWindow(id()?)),
+            "show-room" => Ok(Action::ShowRoom(id()?)),
+            "switch-layout" => {
+                let t = text("next, prev or a layout's index")?;
+                if t == "next" || t == "prev" || t.parse::<usize>().is_ok() { Ok(Action::SwitchLayout(t)) } else { Err(format!("`switch-layout {t}`: next, prev or an index")) }
+            }
             "focus-column" => Ok(Action::FocusColumn(by()?)),
             "move-column" => Ok(Action::MoveColumn(by()?)),
             "switch-room" => Ok(Action::SwitchRoom(by()?)),
@@ -115,6 +134,10 @@ pub enum Request {
     /// What the screen shows, drawn again and written as a PNG at this path.
     Screenshot(String),
     Action(Action),
+    /// The connection stays open and Stroma writes on it, a JSON line each,
+    /// the rooms, the windows and the keyboard whenever one changes, all of
+    /// them at once first: an [`Event`] a line.
+    EventStream,
     /// Input as a device would give it: for tests, and replaying a
     /// recording (`STROMA_RECORD`).
     Input(Input),
@@ -189,6 +212,54 @@ pub struct Window {
     pub selected: bool,
     /// On the plane, in logical units: x, y, width, height.
     pub rect: [f64; 4],
+    /// In its room, logical units: where its monitor shows it when the
+    /// room is shown.
+    pub place: [f64; 4],
+    /// Its column and row in its zone, from 1.
+    pub column: usize,
+    pub row: usize,
+    /// The program's process.
+    pub pid: Option<i32>,
+    pub floating: bool,
+    pub urgent: bool,
+}
+
+/// A room as the event stream and `rooms` tell it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub id: u64,
+    /// Its place in its monitor's line, from 1.
+    pub index: usize,
+    /// Declared rooms have one.
+    pub name: Option<String>,
+    pub monitor: String,
+    /// Shown on its monitor.
+    pub shown: bool,
+    /// Shown on the monitor that has the focus.
+    pub focused: bool,
+    pub vacant: bool,
+    pub urgent: bool,
+    /// The window that has, or last had, the focus in it.
+    pub focused_window: Option<u64>,
+}
+
+/// The keyboard's layouts, by xkb's descriptions ("English (US)").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keyboard {
+    pub layouts: Vec<String>,
+    pub current: usize,
+}
+
+/// A line of the event stream: one thing, whole, as it is now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Event {
+    Rooms(Vec<Room>),
+    Windows(Vec<Window>),
+    /// The window that holds the keyboard; none while a layer surface (a
+    /// launcher) or nothing does.
+    Focus(Option<u64>),
+    Keyboard(Keyboard),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,7 +307,17 @@ mod tests {
 
     #[test]
     fn actions_read_as_they_are_written() {
-        for a in [Action::Spawn("ghostty -e htop".into()), Action::FocusColumn(-1), Action::Undo, Action::EnterMode("resize".into())] {
+        for a in [
+            Action::Spawn("ghostty -e htop".into()),
+            Action::FocusColumn(-1),
+            Action::Undo,
+            Action::EnterMode("resize".into()),
+            Action::CloseWindow(None),
+            Action::CloseWindow(Some(4)),
+            Action::FocusWindow(2),
+            Action::ShowRoom(7),
+            Action::SwitchLayout("next".into()),
+        ] {
             assert_eq!(a.to_string().parse::<Action>(), Ok(a));
         }
     }
