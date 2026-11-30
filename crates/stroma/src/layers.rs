@@ -68,8 +68,9 @@ impl App {
                 if let Some(shown) = self.scene_protocol.shown.get(&id) {
                     // STROMA_NO_GLASS: for measuring what the frost costs.
                     let blurs = if std::env::var_os("STROMA_NO_GLASS").is_some() { &[][..] } else { &shown.blurs[..] };
-                    for b in blurs {
-                        crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], crate::app::GLASS);
+                    for (n, b) in blurs.iter().enumerate() {
+                        let name = (u64::from(id.protocol_id()) << 16) | n as u64;
+                        crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], crate::app::GLASS, name);
                     }
                     list.split();
                     // `shifted` takes away: the list's corner goes to the surface's.

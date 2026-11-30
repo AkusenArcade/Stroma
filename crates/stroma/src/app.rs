@@ -110,6 +110,7 @@ const CLEAR: [f32; 4] = [0.0; 4];
 pub(crate) const GLASS: f32 = 18.0;
 
 impl App {
+    #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
     pub fn new(server: Server, backend: Backend, renderer: Renderer, fonts: Fonts, surfaces: Surfaces, config: Keeper, socket_path: std::path::PathBuf, size: (u32, u32)) -> App {
         let c = config.config();
         let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
@@ -620,8 +621,8 @@ impl App {
         self.draw_layers(&mut list, &[Layer::Top, Layer::Overlay]);
         if let Some(fed) = &self.feed.list {
             let [x, y] = self.feed.at;
-            for b in &self.feed.blurs {
-                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS);
+            for (n, b) in self.feed.blurs.iter().enumerate() {
+                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, 0xfeed_0000 | n as u64);
             }
             list.split();
             log::debug!("fed: {} rects, {} texts, {} images, {} fields, {} breaks", fed.rects.len(), fed.texts.len(), fed.images.len(), fed.fields.len(), fed.breaks.len());

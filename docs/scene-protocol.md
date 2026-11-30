@@ -173,3 +173,58 @@ shaped again in Stroma, with the same font files.
    to take, and they are where the shared engine should come out ahead:
    Stroma knows exactly what changed under a glass shape (both scenes are
    its own) without asking the GPU.
+
+## The glass made cheap (2026-11-30)
+
+**A correction first.** The tables above were taken while vkcube clients
+from earlier runs were still running: vkcube does not exit when its
+compositor dies, it spins, and the measuring script started it without
+keeping its PID. Up to six piled up (load average 18). Every number after
+the first run is inflated by an unknown amount. They are kept as written;
+the table below replaces them, all taken in one sitting on an idle machine
+(load under 1, no client left between runs), the "before" built from the
+commits before this work.
+
+What changed, in Genoma (e2e79f2), after reading how Umbriel does it
+(UmbrielFX: dual Kawase over the already composed frame, within the damage
+grown by the blur's reach; a cached wallpaper blur for its optimized mode):
+
+- **The glass reads the surface as drawn.** A glass is a `live` group with
+  no list: the renderer splits the pass before the layer of its image,
+  copies its area from the canvas, blurs it, and goes on. Nothing under it is
+  drawn twice, and no list is walked to name it: its key is the glass's own
+  (the node, or Stroma's surface and shape).
+- **Its textures are kept**, grown by 64 px steps (an opening cell does not
+  allocate every frame), and its passes are bound once.
+- **It is made again only where it must**: when the frame's damage meets
+  its area, which the damage then grows to cover, so it never reads its own
+  last frost.
+- **Damage is up to eight rectangles**, not one around everything. The
+  organisms moving in two corners had made almost every frame whole.
+
+Gathering glasses whose areas meet into one blur was tried and measured: no
+gain, so it is not there.
+
+CPU, compositor + Bioma, a share of one core; release builds; ten seconds a
+phase; his Bioma configuration isolated; 1920×1080 headless Umbriel.
+
+| Phase | Umbriel + Bioma (glass) | Stroma before (glass) | **Stroma now (glass)** | Stroma, no glass | Bioma drawing itself (no glass) |
+|---|---|---|---|---|---|
+| at rest | **6.3 %** | 9.4 % | **6.6 %** | 3.9 % | 7.4 % |
+| clock cell cycle | **8.3 %** | 14.5 % | 11.9 % | 6.8 % | 10.3 % |
+| vkcube under the cells | **6.2 %** | 11.8 % | 8.9 % | 5.0 % | 8.5 % |
+| Stroma's render thread a frame | — | 1.23–1.80 ms | 0.79–1.37 ms | 0.36–0.61 ms | 0.34–0.48 ms |
+
+So: the glass costs 18–30 % less than it did; at rest Stroma with glass is
+level with Umbriel and below Bioma drawing itself without glass; while
+things move under the glass it is still about 40 % above Umbriel. Profiled
+by timing the render thread (perf cannot open events here): what is left is
+wgpu's recording and submission (about 0.45 ms a frame, growing with the
+passes: five a glass made again), and a group of Bioma's own (the CPU/RAM
+card, 0.16 ms) that Bioma paid for itself before. Next candidates: fewer
+passes a glass (a Kawase pair per level, or the blur at a lower resolution
+still), and that card's texture kept instead of made each frame.
+
+VRAM read at the end of a run rose to about 500 MB for Stroma with glass
+(318 MB before); not yet understood (wgpu keeping freed blocks after the
+cell's animation is the first guess). Memory (PSS) is unchanged for Bioma.
