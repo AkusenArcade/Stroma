@@ -144,3 +144,32 @@ shaped again in Stroma, with the same font files.
    on its own; making it cheap is phase 1's work (the frost kept while what
    is under it holds still, the walk replaced by damage Stroma already
    knows, the blur at a lower resolution as compositors do).
+
+   **Against Umbriel + Bioma** (his question, the same day: was one engine
+   for both meant to be the more efficient?). The same isolated Bioma, the
+   same phases, straight on the headless Umbriel at 1920×1080 with its glass
+   on (Bioma's layer rule); Umbriel's CPU in Stroma's place. The nested
+   Stroma's host compositor is not counted, which flatters Stroma a little;
+   Bioma on Stroma lacks the workspace and title cells (it does not know
+   Stroma yet), still cells.
+
+   | Phase | Umbriel + Bioma (glass) | Stroma + Bioma (glass) | Stroma + Bioma (no glass) |
+   |---|---|---|---|
+   | at rest | 3.4 + 2.9 = **6.3 %** | 7.1 + 0.9 = 8.0 % | 3.3 + 1.4 = 4.7 % |
+   | clock cell cycle | 3.8 + 4.8 = **8.6 %** | 11.0 + 2.2 = 13.2 % | 4.9 + 3.4 = 8.3 % |
+   | vkcube under the cells | 3.7 + 2.1 = **5.8 %** | 9.4 + 0.9 = 10.3 % | 4.2 + 1.5 = 5.7 % |
+   | VRAM | 333 + 405 = 738 MB | 287 + 194 = **481 MB** | 146 + 2 = 148 MB |
+   | memory (PSS) | 65 + 99 = 164 MB | 51 + 82 = **133 MB** | 39 + 82 = 121 MB |
+
+   So, today: **memory, yes** (a third less VRAM, a fifth less RAM, glass
+   included); **CPU, not yet**: with glass Stroma spends 1.3–1.8 times what
+   Umbriel and Bioma spend together. Without glass it is already level or
+   better, so the whole difference is how Stroma makes its frost, and the
+   prototype makes it the naive way: every frame it walks the list under
+   each glass shape to key the frost, makes the frost again whenever
+   anything under it moved (the organisms move all the time), blurs at full
+   resolution, and draws the whole screen again for any change. Umbriel
+   keeps a cached blur and draws only what changed. Those are the measures
+   to take, and they are where the shared engine should come out ahead:
+   Stroma knows exactly what changed under a glass shape (both scenes are
+   its own) without asking the GPU.
