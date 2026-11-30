@@ -172,8 +172,24 @@ impl Space {
         self.tidy();
     }
 
+    /// A monitor's new size (a mode, a scale, a nested window resized).
+    pub fn set_monitor_size(&mut self, id: MonitorId, size: Size) {
+        if let Some(m) = self.monitor_mut(id) {
+            m.size = size;
+        }
+        if let Some(w) = self.focused {
+            self.focus(w);
+        }
+    }
+
     pub fn monitors(&self) -> &[Monitor] {
         &self.monitors
+    }
+
+    /// A room's place in its monitor's line, and the line's length.
+    pub fn room_index(&self, room: RoomId) -> Option<(usize, usize)> {
+        let (m, i) = self.room_home(room)?;
+        Some((i, self.monitors[m].rooms.len()))
     }
 
     fn monitor(&self, id: MonitorId) -> Option<&Monitor> {
@@ -375,7 +391,7 @@ impl Space {
             .into_iter()
             .filter_map(|(x, spot)| {
                 let now = strip.find(x)?;
-                (now != spot).then(|| Change::Moved {
+                (now != spot).then_some(Change::Moved {
                     window: x,
                     from: Some(Place { spot, ..place }),
                     to: Some(Place { spot: now, ..place }),

@@ -132,7 +132,7 @@ impl Strip {
             return;
         };
         let start = self.start_of(self.focused, length, gap);
-        let len = c.width * length - gap;
+        let len = c.width * (length - gap) - gap;
         if start < self.scroll + gap {
             self.scroll = start - gap;
         } else if start + len > self.scroll + length - gap {
@@ -140,8 +140,10 @@ impl Strip {
         }
     }
 
+    /// A column's widths share what is left of the zone after the leading
+    /// gap; each ends in its own gap, so columns adding up to 1 fill it.
     fn start_of(&self, column: usize, length: f64, gap: f64) -> f64 {
-        gap + self.columns[..column].iter().map(|c| c.width * length).sum::<f64>()
+        gap + self.columns[..column].iter().map(|c| c.width * (length - gap)).sum::<f64>()
     }
 
     /// Every window's rectangle inside `area`, the strip scrolled.
@@ -150,7 +152,7 @@ impl Strip {
         let mut out = Vec::new();
         for (i, col) in self.columns.iter().enumerate() {
             let at = self.start_of(i, length, gap) - self.scroll;
-            let len = col.width * length - gap;
+            let len = col.width * (length - gap) - gap;
             let n = col.windows.len() as f64;
             let each = (across - gap * (n + 1.0)) / n;
             for (row, w) in col.windows.iter().enumerate() {
@@ -203,6 +205,16 @@ mod tests {
         s.keep_in_view(1000.0, 10.0);
         let all = s.arrange(Rect::new(0.0, 0.0, 1000.0, 600.0), Axis::Horizontal, 10.0);
         assert_eq!(all[0].1.x, 10.0);
+    }
+
+    #[test]
+    fn two_halves_fill_the_zone_without_scrolling() {
+        let mut s = strip(2);
+        s.keep_in_view(1920.0, 12.0);
+        let all = s.arrange(Rect::new(0.0, 0.0, 1920.0, 1080.0), Axis::Horizontal, 12.0);
+        assert_eq!(all[0].1.x, 12.0);
+        assert_eq!(all[1].1.x + all[1].1.w, 1920.0 - 12.0);
+        assert_eq!(all[1].1.x - (all[0].1.x + all[0].1.w), 12.0);
     }
 
     #[test]

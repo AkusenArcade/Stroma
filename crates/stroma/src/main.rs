@@ -1,1 +1,123 @@
-fn main() {}
+//! Stroma: a Wayland compositor whose every frame Genoma's renderer draws.
+//!
+//!   stroma                        nested in the session around (until phase 2)
+//!   stroma --headless[=WxH]       no screen: for tests
+//!   stroma --config <file>        another configuration
+//!   stroma msg …                  asks a running Stroma (see `stroma msg`)
+
+mod app;
+mod backend;
+mod ipc;
+mod server;
+mod surfaces;
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+pub use app::App;
+use genoma_render::{Renderer, SurfaceId, cosmic_text::FontSystem};
+use genoma_scene::Scene;
+use smithay::reexports::{
+    calloop::{EventLoop, channel},
+    wayland_server::{Display, protocol::wl_buffer::WlBuffer},
+};
+
+/// The renderer's one surface: the nested window (later, each screen).
+pub const SCREEN: SurfaceId = 1;
+
+struct Options {
+    headless: Option<(u32, u32)>,
+    config: Option<std::path::PathBuf>,
+}
+
+fn options(args: &[String]) -> Result<Options, String> {
+    let mut o = Options { headless: None, config: None };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--headless" => o.headless = Some((1920, 1080)),
+            "--config" => o.config = Some(it.next().ok_or("--config needs a file")?.into()),
+            s if s.starts_with("--headless=") => {
+                let (w, h) = s["--headless=".len()..].split_once('x').ok_or("--headless=WIDTHxHEIGHT")?;
+                o.headless = Some((w.parse().map_err(|_| "a width")?, h.parse().map_err(|_| "a height")?));
+            }
+            _ => return Err(format!("unknown option {a}")),
+        }
+    }
+    Ok(o)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("msg") {
+        std::process::exit(ipc::client(&args[1..]));
+    }
+    env_logger::Builder::from_env(env_logger::Env::new().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")).init();
+    let o = match options(&args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = run(o) {
+        log::error!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(o: Options) -> Result<(), String> {
+    let (config, problem) = stroma_config::Keeper::open(o.config.unwrap_or_else(stroma_config::default_path));
+    if let Some(p) = problem {
+        log::error!("config: {p}; the defaults instead");
+    }
+    let fonts = Arc::new(Mutex::new(FontSystem::new()));
+    let renderer = Renderer::spawn(std::env::var("STROMA_GPU").ok(), fonts.clone()).map_err(|e| format!("renderer: {e}"))?;
+    log::info!("{} ({})", renderer.adapter_info().name, renderer.adapter_info().device_pci_bus_id);
+
+    let mut events: EventLoop<'static, App> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
+    let (backend, size) = match o.headless {
+        Some(size) => (backend::Backend::Headless(backend::headless::Headless::new(size)), size),
+        None => (backend::Backend::Nested(Box::new(backend::nested::Nested::open(events.handle(), &renderer)?)), (1280, 720)),
+    };
+    let server = server::Server::start(display, events.handle(), &renderer, &config.config().input.keyboard, size)?;
+
+    let (done, given_back) = channel::channel::<WlBuffer>();
+    events
+        .handle()
+        .insert_source(given_back, |e, _, _| {
+            if let channel::Event::Msg(b) = e {
+                b.release();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let socket_path = stroma_ipc::socket_path(&server.socket);
+    let startup = config.config().startup.clone();
+    let mut app = App::new(server, backend, renderer, Scene::new(fonts), surfaces::Surfaces::new(done), config, socket_path.clone(), size);
+    ipc::listen(&events.handle(), &socket_path)?;
+    log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
+    for cmd in startup {
+        app.spawn(&cmd);
+    }
+
+    // Asleep until a client, the compositor around or a due frame wakes it:
+    // at rest, no wake-ups at all.
+    while !app.exit {
+        let timeout = app.backend.timeout(Instant::now());
+        if let Err(e) = events.dispatch(timeout, &mut app) {
+            log::error!("event loop: {e}");
+            break;
+        }
+        if app.backend.ready(Instant::now()) {
+            app.frame();
+        }
+        let _ = app.server.handle.flush_clients();
+        app.backend.flush();
+    }
+    let _ = std::fs::remove_file(&socket_path);
+    log::info!("{} frames", app.frames);
+    Ok(())
+}

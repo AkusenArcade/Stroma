@@ -1,0 +1,306 @@
+//! The compositor's side: what clients speak to.
+use std::{os::fd::OwnedFd, sync::Arc};
+
+use smithay::{
+    backend::allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
+    delegate_xdg_shell,
+    input::{Seat, SeatHandler, SeatState, keyboard::XkbConfig, pointer},
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::{Interest, LoopHandle, Mode as Poll, PostAction, generic::Generic},
+        wayland_protocols::xdg::{decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration, shell::server::xdg_toplevel},
+        wayland_server::{
+            Client, Display, DisplayHandle, Resource,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
+        },
+    },
+    utils::{Serial, Transform},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface},
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        output::{OutputHandler, OutputManagerState},
+        selection::{
+            SelectionHandler,
+            data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus},
+        },
+        shell::{
+            wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
+            xdg::{
+                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+                decoration::{XdgDecorationHandler, XdgDecorationState},
+            },
+        },
+        shm::{ShmHandler, ShmState},
+        socket::ListeningSocketSource,
+        viewporter::ViewporterState,
+    },
+};
+
+use crate::App;
+
+pub struct Server {
+    pub handle: DisplayHandle,
+    pub socket: String,
+    compositor: CompositorState,
+    pub xdg: XdgShellState,
+    _decoration: XdgDecorationState,
+    shm: ShmState,
+    dmabuf: DmabufState,
+    _global: Option<DmabufGlobal>,
+    data: DataDeviceState,
+    layers: WlrLayerShellState,
+    _viewporter: ViewporterState,
+    seats: SeatState<App>,
+    pub seat: Seat<App>,
+    _outputs: OutputManagerState,
+    pub output: Output,
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor: CompositorClientState,
+}
+impl ClientData for ClientState {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+pub fn xkb(k: &stroma_config::Keyboard) -> XkbConfig<'_> {
+    XkbConfig { rules: "", model: &k.model, layout: &k.layout, variant: &k.variant, options: (!k.options.is_empty()).then(|| k.options.clone()) }
+}
+
+impl Server {
+    pub fn start(
+        display: Display<App>,
+        events: LoopHandle<'static, App>,
+        renderer: &genoma_render::Renderer,
+        keyboard: &stroma_config::Keyboard,
+        size: (u32, u32),
+    ) -> Result<Server, String> {
+        let handle = display.handle();
+        let mut seats = SeatState::new();
+        let mut seat = seats.new_wl_seat(&handle, "stroma");
+        seat.add_keyboard(xkb(keyboard), 400, 30).or_else(|e| {
+            log::error!("keyboard {}: {e}; us instead", keyboard.layout);
+            seat.add_keyboard(XkbConfig::default(), 400, 30)
+        })
+        .map_err(|e| e.to_string())?;
+        seat.add_pointer();
+
+        // Clients' GPU buffers are offered only when the renderer can sample
+        // them; shared memory always works.
+        let mut dmabuf = DmabufState::new();
+        let global = dmabuf_global(&mut dmabuf, &handle, renderer);
+
+        let output = Output::new(
+            "STROMA-1".into(),
+            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Stroma".into(), model: "virtual".into() },
+        );
+        output.create_global::<App>(&handle);
+        let mode = Mode { size: (size.0 as i32, size.1 as i32).into(), refresh: 60_000 };
+        output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
+        output.set_preferred(mode);
+
+        let source = ListeningSocketSource::new_auto().map_err(|e| e.to_string())?;
+        let socket = source.socket_name().to_string_lossy().into_owned();
+        events
+            .insert_source(source, |stream, _, app: &mut App| {
+                let _ = app.server.handle.insert_client(stream, Arc::new(ClientState::default()));
+            })
+            .map_err(|e| e.to_string())?;
+        let server = Server {
+            compositor: CompositorState::new::<App>(&handle),
+            xdg: XdgShellState::new::<App>(&handle),
+            _decoration: XdgDecorationState::new::<App>(&handle),
+            shm: ShmState::new::<App>(&handle, vec![]),
+            dmabuf,
+            _global: global,
+            data: DataDeviceState::new::<App>(&handle),
+            layers: WlrLayerShellState::new::<App>(&handle),
+            _viewporter: ViewporterState::new::<App>(&handle),
+            seats,
+            seat,
+            _outputs: OutputManagerState::new_with_xdg_output::<App>(&handle),
+            output,
+            handle,
+            socket,
+        };
+        events
+            .insert_source(Generic::new(display, Interest::READ, Poll::Level), |_, display, app| {
+                // SAFETY: the display is not dropped while the loop runs.
+                unsafe { display.get_mut().dispatch_clients(app).map_err(std::io::Error::other)? };
+                Ok(PostAction::Continue)
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(server)
+    }
+
+    /// The virtual output's size, as the backend gives it.
+    pub fn set_size(&self, w: u32, h: u32) {
+        let mode = Mode { size: (w as i32, h as i32).into(), refresh: 60_000 };
+        self.output.change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+    }
+}
+
+fn dmabuf_global(state: &mut DmabufState, handle: &DisplayHandle, renderer: &genoma_render::Renderer) -> Option<DmabufGlobal> {
+    let formats: Vec<Format> = renderer
+        .formats()
+        .into_iter()
+        .filter_map(|(f, m)| Some(Format { code: Fourcc::try_from(f).ok()?, modifier: Modifier::from(m) }))
+        .collect();
+    let pci = renderer.adapter_info().device_pci_bus_id.to_lowercase();
+    let node = std::fs::metadata(format!("/dev/dri/by-path/pci-{pci}-render"));
+    let (Ok(node), false) = (node, formats.is_empty()) else {
+        log::warn!("no dmabuf: clients draw in shared memory");
+        return None;
+    };
+    let device = std::os::unix::fs::MetadataExt::rdev(&node);
+    log::info!("dmabuf: {} format and modifier pairs", formats.len());
+    let feedback = DmabufFeedbackBuilder::new(device, formats).build().ok()?;
+    Some(state.create_global_with_default_feedback::<App>(handle, &feedback))
+}
+
+impl BufferHandler for App {
+    fn buffer_destroyed(&mut self, b: &WlBuffer) {
+        self.surfaces.forget_buffer(&self.renderer, b);
+    }
+}
+
+impl CompositorHandler for App {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.server.compositor
+    }
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().expect("every client is inserted with its state").compositor
+    }
+    fn commit(&mut self, surface: &WlSurface) {
+        if is_sync_subsurface(surface) {
+            return;
+        }
+        let mut root = surface.clone();
+        while let Some(p) = get_parent(&root) {
+            root = p;
+        }
+        if let Some(t) = self.server.xdg.toplevel_surfaces().iter().find(|t| t.wl_surface() == &root).cloned()
+            && !t.is_initial_configure_sent()
+        {
+            t.send_configure();
+        }
+        self.committed(&root);
+    }
+}
+
+impl XdgShellHandler for App {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.server.xdg
+    }
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        surface.with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Activated);
+            for edge in [xdg_toplevel::State::TiledLeft, xdg_toplevel::State::TiledRight, xdg_toplevel::State::TiledTop, xdg_toplevel::State::TiledBottom] {
+                s.states.set(edge);
+            }
+        });
+        self.window_opened(surface);
+    }
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.window_closed(surface.wl_surface());
+    }
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
+        let _ = surface.send_configure();
+    }
+    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+    fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+}
+
+// Stroma draws no decorations, ever: the client is told the server does,
+// so it draws none either, and the frame is Bioma's glass.
+impl XdgDecorationHandler for App {
+    fn new_decoration(&mut self, t: ToplevelSurface) {
+        t.with_pending_state(|s| s.decoration_mode = Some(Decoration::ServerSide));
+    }
+    fn request_mode(&mut self, t: ToplevelSurface, _: Decoration) {
+        t.with_pending_state(|s| s.decoration_mode = Some(Decoration::ServerSide));
+        if t.is_initial_configure_sent() {
+            t.send_pending_configure();
+        }
+    }
+    fn unset_mode(&mut self, _: ToplevelSurface) {}
+}
+
+impl ShmHandler for App {
+    fn shm_state(&self) -> &ShmState {
+        &self.server.shm
+    }
+}
+
+impl DmabufHandler for App {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.server.dmabuf
+    }
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
+        match self.surfaces.import(&self.renderer, &buffer) {
+            Ok(_) => {
+                let _ = notifier.successful::<App>();
+            }
+            Err(e) => {
+                log::error!("a client's buffer refused: {e}");
+                notifier.failed();
+            }
+        }
+    }
+}
+
+impl SeatHandler for App {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+    fn seat_state(&mut self) -> &mut SeatState<App> {
+        &mut self.server.seats
+    }
+    fn focus_changed(&mut self, seat: &Seat<App>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.server.handle.get_client(s.id()).ok());
+        set_data_device_focus(&self.server.handle, seat, client);
+    }
+    fn cursor_image(&mut self, _: &Seat<App>, _: pointer::CursorImageStatus) {}
+}
+
+impl SelectionHandler for App {
+    type SelectionUserData = ();
+}
+impl DataDeviceHandler for App {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.server.data
+    }
+}
+impl ClientDndGrabHandler for App {}
+impl ServerDndGrabHandler for App {
+    fn send(&mut self, _: String, _: OwnedFd, _: Seat<App>) {}
+}
+impl OutputHandler for App {}
+
+// Configured so Genoma's programs start; drawn in phase 1.
+impl WlrLayerShellHandler for App {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.server.layers
+    }
+    fn new_layer_surface(&mut self, surface: LayerSurface, _: Option<WlOutput>, _: Layer, _: String) {
+        surface.send_configure();
+    }
+}
+
+delegate_layer_shell!(App);
+delegate_viewporter!(App);
+delegate_compositor!(App);
+delegate_data_device!(App);
+delegate_dmabuf!(App);
+delegate_output!(App);
+delegate_seat!(App);
+delegate_shm!(App);
+delegate_xdg_decoration!(App);
+delegate_xdg_shell!(App);

@@ -108,6 +108,10 @@ pub enum Request {
     Version,
     Windows,
     Monitors,
+    /// Frames drawn since the start: at rest the count stands still.
+    Frames,
+    /// What the screen shows, drawn again and written as a PNG at this path.
+    Screenshot(String),
     Action(Action),
 }
 
@@ -137,6 +141,7 @@ pub enum Reply {
     Version(String),
     Windows(Vec<Window>),
     Monitors(Vec<Monitor>),
+    Frames(u64),
     Done,
 }
 

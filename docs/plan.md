@@ -50,8 +50,10 @@ needs to live in it first, then what nobody else has.
 
 ### 0. Foundations — 2 weeks
 
-- Repository, GPL-3, crate layout: `stroma` (the compositor), `stroma-msg`
-  (IPC client), `stroma-config`.
+- Repository, GPL-3, crate layout: `stroma` (the compositor, and `stroma msg`,
+  its socket's client), `stroma-space` (the model: plane, rooms, zones,
+  cameras, the log, the selection; no Smithay, tested alone), `stroma-config`,
+  `stroma-ipc`. **Done 2026-11-30.**
 - **Genoma cut in two**: its renderer usable in-process by a compositor, with
   no Wayland client side (the prototype's `external.rs` lands in Genoma's main
   branch as a real feature; the `protoma-prototype` branch is then retired).
@@ -59,11 +61,16 @@ needs to live in it first, then what nobody else has.
   before KMS"): Bioma sends Stroma its scene, not pixels; one cell and one
   window drawn in one frame from two processes. It decides how Genoma's scene
   crosses the process boundary.
-- Backends: nested (a window in the current session) and headless.
+- Backends: nested (a window in the current session) and headless. **Done
+  2026-11-30**: real clients (alacritty in shared memory, vkcube by dmabuf)
+  tiled by the model, rooms switched by moving the camera, windows grown
+  from the pointer; with a static client, no frame and no wake-up at rest.
+  `stroma msg screenshot` draws the scene into a PNG, for tests.
 - Test harness: headless run with recorded input; a dropped frame or a frame
   at rest is a failing test.
 - Config loader (TOML, include, last good config) and `stroma msg` with
-  niri-like JSON.
+  niri-like JSON. **Done 2026-11-30** (reload by action; watching the files
+  comes in phase 1).
 
 ### 1. A desktop, nested — 3 weeks
 

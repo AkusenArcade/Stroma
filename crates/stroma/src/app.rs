@@ -1,0 +1,586 @@
+//! The compositor's state, and what it does: windows into the space, the
+//! space onto the screen through the monitor's camera, keys into actions.
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+
+use genoma_core::timing::{Curve, Spring, Timing};
+use genoma_render::Renderer;
+use genoma_scene::{Kind, NodeId, Role, Scene, Value, schema::Prop};
+use smithay::{
+    backend::input::{Axis as InputAxis, AxisSource, ButtonState, KeyState},
+    desktop::utils::send_frames_surface_tree,
+    input::{
+        keyboard::{FilterResult, Keysym, ModifiersState, xkb},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::SERIAL_COUNTER,
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
+    },
+};
+use stroma_config::{Action, Bind, Keeper, mods};
+use stroma_ipc::{Answer, Reply, Request};
+use stroma_space::{MonitorId, Point, Rect, Size, Space, WindowId};
+
+use crate::{SCREEN, backend::Backend, server::Server, surfaces::Surfaces};
+
+struct Win {
+    toplevel: ToplevelSurface,
+    frame: NodeId,
+    images: Vec<NodeId>,
+    mapped: bool,
+    /// The size last asked of the client.
+    asked: Option<(i32, i32)>,
+}
+
+/// A bind with its key resolved to a keysym for this keymap.
+struct Key {
+    mods: u8,
+    sym: Keysym,
+    action: Action,
+}
+
+pub struct App {
+    pub server: Server,
+    pub backend: Backend,
+    pub renderer: Renderer,
+    pub scene: Scene,
+    pub surfaces: Surfaces,
+    pub space: Space,
+    pub config: Keeper,
+    pub socket_path: std::path::PathBuf,
+    keys: Vec<Key>,
+    modes: HashMap<String, Vec<Key>>,
+    mode: Option<String>,
+    /// Keys whose press was a bind: their release is not the client's.
+    suppressed: HashSet<u32>,
+    windows: HashMap<WindowId, Win>,
+    next_window: WindowId,
+    monitor: MonitorId,
+    size: (u32, u32),
+    back: NodeId,
+    pointer: (f64, f64),
+    pub exit: bool,
+    start: Instant,
+    grow: Timing,
+    /// Frames drawn since the start; at rest this stops counting.
+    pub frames: u64,
+}
+
+fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
+    let _ = s.set(n, p, Value::Number(v), t);
+}
+fn col(s: &mut Scene, n: NodeId, p: Prop, c: [f32; 4]) {
+    let _ = s.set(n, p, Value::Color(c), None);
+}
+fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
+    let _ = s.set(n, p, Value::Text(t.to_owned()), None);
+}
+/// Placed by its own offsets, not by the layout engine.
+fn overlay(s: &mut Scene, n: NodeId) {
+    let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
+    text(s, n, Prop::Attach, "corner");
+}
+
+// Until Bioma sends its scene and theme (phase 5), the frame of a window is
+// drawn in Bioma's default palette.
+const RIM: [f32; 4] = [0.44, 0.49, 0.66, 1.0];
+const LINE: [f32; 4] = [0.24, 0.27, 0.40, 1.0];
+const CLEAR: [f32; 4] = [0.0; 4];
+
+impl App {
+    #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
+    pub fn new(server: Server, backend: Backend, renderer: Renderer, mut scene: Scene, surfaces: Surfaces, config: Keeper, socket_path: std::path::PathBuf, size: (u32, u32)) -> App {
+        let c = config.config();
+        let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
+        let axis = c.monitors.first().map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
+            stroma_config::Axis::Horizontal => stroma_space::Axis::Horizontal,
+            stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
+        });
+        let monitor = space.add_monitor(&server.output.name(), Size { w: size.0 as f64, h: size.1 as f64 }, axis);
+        let s = &mut scene;
+        let back = s.create(Kind::Capsule, Role::None);
+        overlay(s, back);
+        num(s, back, Prop::Radius, 0.0, None);
+        col(s, back, Prop::Fill, [0.11, 0.13, 0.20, 1.0]);
+        col(s, back, Prop::FillBottom, [0.05, 0.055, 0.08, 1.0]);
+        col(s, back, Prop::RimTop, CLEAR);
+        col(s, back, Prop::RimBottom, CLEAR);
+        let root = scene.root();
+        scene.set_children(root, &[back]);
+        let mut app = App {
+            server,
+            backend,
+            renderer,
+            scene,
+            surfaces,
+            space,
+            config,
+            socket_path,
+            keys: Vec::new(),
+            modes: HashMap::new(),
+            mode: None,
+            suppressed: HashSet::new(),
+            windows: HashMap::new(),
+            next_window: 0,
+            monitor,
+            size: (0, 0),
+            back,
+            pointer: (0.0, 0.0),
+            exit: false,
+            start: Instant::now(),
+            // Until the timing set comes from Bioma (phase 5): its spring.
+            grow: Timing { duration: 0.0, curve: Curve::LINEAR, delay: 0.0, spring: Some(Spring { stiffness: 180.0, damping: 22.0, mass: 1.0 }) },
+            frames: 0,
+        };
+        app.bind_keys();
+        app.resize(size.0, size.1);
+        app
+    }
+
+    // Configuration.
+
+    fn resolve(&self, binds: &[Bind]) -> Vec<Key> {
+        let mod_key = self.backend.mod_key();
+        binds
+            .iter()
+            .filter_map(|b| {
+                let sym = xkb::keysym_from_name(&b.chord.key, xkb::KEYSYM_CASE_INSENSITIVE);
+                if sym.raw() == 0 {
+                    log::warn!("no key named `{}`", b.chord.key);
+                    return None;
+                }
+                let m = b.chord.mods;
+                let m = if m & mods::MOD != 0 { (m & !mods::MOD) | mod_key } else { m };
+                Some(Key { mods: m, sym, action: b.action.clone() })
+            })
+            .collect()
+    }
+
+    fn bind_keys(&mut self) {
+        let c = self.config.config().clone();
+        self.keys = self.resolve(&c.keybinds);
+        self.modes = c.modes.iter().map(|(n, b)| (n.clone(), self.resolve(b))).collect();
+    }
+
+    fn reload_config(&mut self) {
+        if let Err(e) = self.config.reload() {
+            // Bioma will show this (phase 1); the last good config stays.
+            log::error!("config not reloaded: {e}");
+            return;
+        }
+        let c = self.config.config().clone();
+        self.space.settings.gap = c.layout.gap;
+        self.space.settings.column = c.layout.column;
+        self.space.settings.room_gap = c.layout.room_gap;
+        if let Some(k) = self.server.seat.get_keyboard()
+            && let Err(e) = k.set_xkb_config(self, crate::server::xkb(&c.input.keyboard))
+        {
+            log::error!("keyboard {}: {e}", c.input.keyboard.layout);
+        }
+        self.bind_keys();
+        self.arrange();
+        log::info!("config reloaded");
+    }
+
+    // Windows.
+
+    pub fn window_opened(&mut self, toplevel: ToplevelSurface) {
+        self.next_window += 1;
+        let id = self.next_window;
+        let s = &mut self.scene;
+        let frame = s.create(Kind::Capsule, Role::None);
+        overlay(s, frame);
+        col(s, frame, Prop::Fill, [0.07, 0.075, 0.10, 1.0]);
+        col(s, frame, Prop::RimTop, RIM);
+        col(s, frame, Prop::RimBottom, LINE);
+        num(s, frame, Prop::Radius, 18.0, None);
+        let _ = s.set(frame, Prop::Clip, Value::Bool(true), None);
+        let _ = s.set(frame, Prop::Present, Value::Bool(false), None);
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None });
+        self.space.set_active_monitor(self.monitor);
+        self.space.open(id);
+        self.order();
+        self.arrange();
+    }
+
+    fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
+        self.windows.iter().find(|(_, w)| w.toplevel.wl_surface() == surface).map(|(id, _)| *id)
+    }
+
+    pub fn window_closed(&mut self, surface: &WlSurface) {
+        let Some(id) = self.window_of(surface) else { return };
+        let w = self.windows.remove(&id).expect("found above");
+        self.surfaces.forget_surface(&self.renderer, surface);
+        self.space.close(id);
+        self.order();
+        self.scene.remove(w.frame);
+        self.focus_keyboard();
+        self.arrange();
+    }
+
+    /// The scene's order: the background, then the windows.
+    fn order(&mut self) {
+        let root = self.scene.root();
+        let mut all = vec![self.back];
+        let mut ids: Vec<_> = self.windows.keys().copied().collect();
+        ids.sort_unstable();
+        all.extend(ids.iter().map(|id| self.windows[id].frame));
+        self.scene.set_children(root, &all);
+    }
+
+    pub fn committed(&mut self, root: &WlSurface) {
+        let Some(id) = self.window_of(root) else {
+            // A layer surface or a popup: drawn in phase 1.
+            return;
+        };
+        let geometry = with_states(root, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
+        let off = geometry.map_or((0.0, 0.0), |g| (g.loc.x as f32, g.loc.y as f32));
+        let parts = self.surfaces.committed(&self.renderer, root, off);
+        log::trace!("window {id}: commit, {} parts", parts.len());
+        let win = self.windows.get_mut(&id).expect("found above");
+        while win.images.len() < parts.len() {
+            let n = self.scene.create(Kind::Image, Role::None);
+            overlay(&mut self.scene, n);
+            self.scene.append(win.frame, n);
+            win.images.push(n);
+        }
+        for (k, n) in win.images.iter().enumerate() {
+            let s = &mut self.scene;
+            match parts.get(k) {
+                Some(p) => {
+                    num(s, *n, Prop::OffsetX, p.at.0, None);
+                    num(s, *n, Prop::OffsetY, p.at.1, None);
+                    num(s, *n, Prop::Width, p.size.0, None);
+                    num(s, *n, Prop::Height, p.size.1, None);
+                    text(s, *n, Prop::Src, &format!("genoma:external/{}/{}", p.key, p.opaque as u8));
+                    let _ = s.set(*n, Prop::Present, Value::Bool(true), None);
+                }
+                None => {
+                    let _ = s.set(*n, Prop::Present, Value::Bool(false), None);
+                }
+            }
+        }
+        if !win.mapped && !parts.is_empty() {
+            win.mapped = true;
+            // Nothing appears from nowhere: it grows from the pointer.
+            let f = win.frame;
+            let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
+            let s = &mut self.scene;
+            num(s, f, Prop::OffsetX, x - 20.0, None);
+            num(s, f, Prop::OffsetY, y - 14.0, None);
+            num(s, f, Prop::Width, 40.0, None);
+            num(s, f, Prop::Height, 28.0, None);
+            let _ = s.set(f, Prop::Present, Value::Bool(true), None);
+            self.arrange();
+            self.focus_keyboard();
+        }
+        self.backend.redraw();
+    }
+
+    /// Where the camera of the monitor looks from: its top left corner on
+    /// the plane.
+    fn view(&self) -> Point {
+        let c = self.space.camera(self.monitor).map_or(Point::default(), |c| c.centre);
+        Point { x: c.x - self.size.0 as f64 / 2.0, y: c.y - self.size.1 as f64 / 2.0 }
+    }
+
+    /// Every window to where the space puts it, seen through the camera.
+    pub fn arrange(&mut self) {
+        let view = self.view();
+        for p in self.space.arrange() {
+            let Some(win) = self.windows.get_mut(&p.window) else { continue };
+            let r = p.rect;
+            let size = (r.w.round() as i32, r.h.round() as i32);
+            if win.asked != Some(size) {
+                win.asked = Some(size);
+                win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
+                if win.toplevel.is_initial_configure_sent() {
+                    win.toplevel.send_pending_configure();
+                }
+            }
+            if win.mapped {
+                let (f, g) = (win.frame, Some(self.grow));
+                let s = &mut self.scene;
+                num(s, f, Prop::OffsetX, (r.x - view.x).round() as f32, g);
+                num(s, f, Prop::OffsetY, (r.y - view.y).round() as f32, g);
+                num(s, f, Prop::Width, r.w.round() as f32, g);
+                num(s, f, Prop::Height, r.h.round() as f32, g);
+            }
+        }
+        self.backend.redraw();
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if (w, h) == self.size {
+            return;
+        }
+        self.size = (w, h);
+        self.server.set_size(w, h);
+        self.space.set_monitor_size(self.monitor, Size { w: w as f64, h: h as f64 });
+        num(&mut self.scene, self.back, Prop::Width, w as f32, None);
+        num(&mut self.scene, self.back, Prop::Height, h as f32, None);
+        self.arrange();
+    }
+
+    /// The keyboard to the space's focused window.
+    fn focus_keyboard(&mut self) {
+        let surface = self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone());
+        if let Some(k) = self.server.seat.get_keyboard() {
+            k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    // Input.
+
+    pub fn key(&mut self, code: u32, pressed: bool, time: u32) {
+        let Some(k) = self.server.seat.get_keyboard() else { return };
+        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        if !pressed && self.suppressed.remove(&code) {
+            // Its press was a bind; the release only updates the keymap.
+            k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Intercept(()));
+            return;
+        }
+        let action = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |app, m, h| {
+            if !pressed {
+                return FilterResult::Forward;
+            }
+            let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
+            match app.bound(m, sym) {
+                Some(a) => FilterResult::Intercept(a),
+                None => FilterResult::Forward,
+            }
+        });
+        if let Some(a) = action {
+            self.suppressed.insert(code);
+            self.run(a);
+        }
+    }
+
+    /// The action a chord is bound to: in a mode, that mode's keys only, and
+    /// Escape leaves it.
+    fn bound(&self, m: &ModifiersState, sym: Keysym) -> Option<Action> {
+        let held = (m.shift as u8 * mods::SHIFT) | (m.ctrl as u8 * mods::CTRL) | (m.alt as u8 * mods::ALT) | (m.logo as u8 * mods::SUPER);
+        let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym).map(|k| k.action.clone());
+        match &self.mode {
+            Some(name) => find(self.modes.get(name).map_or(&[][..], |v| v)).or_else(|| (sym == Keysym::Escape).then_some(Action::LeaveMode)),
+            None => find(&self.keys),
+        }
+    }
+
+    pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
+        self.pointer = (x, y);
+        self.space.set_active_monitor(self.monitor);
+        let under = self.under(x, y);
+        if self.config.config().input.focus_follows_mouse
+            && let Some((id, _)) = &under
+            && self.space.focused() != Some(*id)
+        {
+            self.space.focus(*id);
+            self.focus_keyboard();
+            self.arrange();
+        }
+        let under = under.map(|(id, at)| (self.windows[&id].toplevel.wl_surface().clone(), at.into()));
+        if let Some(p) = self.server.seat.get_pointer() {
+            p.motion(self, under, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+            p.frame(self);
+        }
+    }
+
+    pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
+        if pressed && let Some((id, _)) = self.under(x, y) {
+            self.space.focus(id);
+            self.focus_keyboard();
+            self.arrange();
+        }
+        if let Some(p) = self.server.seat.get_pointer() {
+            let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+            p.button(self, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state });
+            p.frame(self);
+        }
+    }
+
+    pub fn pointer_axis(&mut self, dy: f64, steps: i32, time: u32) {
+        if let Some(p) = self.server.seat.get_pointer() {
+            let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
+            if steps != 0 {
+                f = f.v120(InputAxis::Vertical, steps);
+            }
+            p.axis(self, f);
+            p.frame(self);
+        }
+    }
+
+    /// The window under a point of the screen, and where its surface's
+    /// corner is on the screen.
+    fn under(&self, x: f64, y: f64) -> Option<(WindowId, (f64, f64))> {
+        let view = self.view();
+        let p = Point { x: x + view.x, y: y + view.y };
+        let id = self.space.window_at(p)?;
+        let rect = self.space.arrange().into_iter().find(|w| w.window == id)?.rect;
+        let win = self.windows.get(&id).filter(|w| w.mapped)?;
+        let g = with_states(win.toplevel.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
+        let o = g.map_or((0, 0), |g| (g.loc.x, g.loc.y));
+        Some((id, (rect.x - view.x - o.0 as f64, rect.y - view.y - o.1 as f64)))
+    }
+
+    // Actions.
+
+    pub fn run(&mut self, action: Action) {
+        log::debug!("{action}");
+        match action {
+            Action::Spawn(cmd) => self.spawn(&cmd),
+            Action::Quit => self.exit = true,
+            Action::CloseWindow => {
+                for id in self.space.targets() {
+                    if let Some(w) = self.windows.get(&id) {
+                        w.toplevel.send_close();
+                    }
+                }
+            }
+            Action::FocusColumn(by) => self.space.focus_column(by as isize),
+            Action::MoveColumn(by) => self.space.move_column(by as isize),
+            Action::SwitchRoom(by) => self.space.switch_room(self.monitor, by as isize),
+            Action::SendToRoom(by) => self.space.send_to_room(by as isize),
+            Action::Undo => {
+                self.space.undo();
+            }
+            Action::ToggleSelected => {
+                if let Some(w) = self.space.focused() {
+                    let on = !self.space.selection().contains(&w);
+                    self.space.select(w, on);
+                }
+            }
+            Action::ClearSelection => self.space.clear_selection(),
+            Action::EnterMode(name) => {
+                if self.modes.contains_key(&name) {
+                    self.mode = Some(name);
+                } else {
+                    log::warn!("no mode `{name}`");
+                }
+            }
+            Action::LeaveMode => self.mode = None,
+            Action::ReloadConfig => self.reload_config(),
+        }
+        self.focus_keyboard();
+        self.arrange();
+    }
+
+    pub fn spawn(&self, cmd: &str) {
+        // `sh` puts the program in the background and goes at once: the
+        // program is nobody's child here, and nothing is left to reap.
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{cmd} &"))
+            .env("WAYLAND_DISPLAY", &self.server.socket)
+            .env(stroma_ipc::SOCKET_ENV, &self.socket_path)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .spawn();
+        match child {
+            Ok(mut c) => {
+                let _ = c.wait();
+            }
+            Err(e) => log::error!("spawn {cmd}: {e}"),
+        }
+    }
+
+    pub fn answer(&mut self, request: Request) -> Answer {
+        match request {
+            Request::Version => Ok(Reply::Version(env!("CARGO_PKG_VERSION").to_owned())),
+            Request::Windows => {
+                let focused = self.space.focused();
+                let selection = self.space.selection().to_vec();
+                Ok(Reply::Windows(
+                    self.space
+                        .arrange()
+                        .into_iter()
+                        .filter_map(|p| {
+                            let w = self.windows.get(&p.window)?;
+                            let (app_id, title) = with_states(w.toplevel.wl_surface(), |s| {
+                                let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
+                                Some((d.app_id.clone(), d.title.clone()))
+                            })
+                            .unwrap_or_default();
+                            let Rect { x, y, w: width, h } = p.rect;
+                            Some(stroma_ipc::Window {
+                                id: p.window,
+                                app_id,
+                                title,
+                                room: p.room.0,
+                                focused: focused == Some(p.window),
+                                selected: selection.contains(&p.window),
+                                rect: [x, y, width, h],
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            Request::Monitors => Ok(Reply::Monitors(
+                self.space
+                    .monitors()
+                    .iter()
+                    .map(|m| stroma_ipc::Monitor {
+                        name: m.name.clone(),
+                        size: [m.size.w, m.size.h],
+                        rooms: Vec::new(),
+                        active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
+                    })
+                    .collect(),
+            )),
+            Request::Frames => Ok(Reply::Frames(self.frames)),
+            Request::Screenshot(path) => self.screenshot(&path).map(|_| Reply::Done),
+            Request::Action(a) => {
+                self.run(a);
+                Ok(Reply::Done)
+            }
+        }
+    }
+
+    /// The scene as it stands, drawn into a picture of its own.
+    fn screenshot(&mut self, path: &str) -> Result<(), String> {
+        let (w, h) = self.size;
+        self.scene.layout(Some(w as f32), Some(h as f32));
+        let rgba = self.renderer.snapshot(w, h, self.scene.draw_list(1.0))?;
+        image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
+    }
+
+    // Frames.
+
+    /// A frame, if anything changed: transitions stepped, the one scene
+    /// drawn, the clients told they may draw again. Nothing changed is no
+    /// frame, and the loop goes back to sleep.
+    pub fn frame(&mut self) {
+        let now = Instant::now();
+        let motion = self.scene.advance(now, 1.0);
+        let dirty = self.scene.take_dirty();
+        log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
+        if !dirty && !motion.moving {
+            self.backend.idle();
+            return;
+        }
+        let (w, h) = self.size;
+        self.scene.layout(Some(w as f32), Some(h as f32));
+        let list = self.scene.draw_list(1.0);
+        if let Backend::Nested(_) = self.backend {
+            self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
+            // Buffers the GPU is done with are heard of between frames too.
+            self.renderer.when_done(|| {});
+        }
+        self.backend.presented(now);
+        self.frames += 1;
+        let time = self.start.elapsed();
+        let output = self.server.output.clone();
+        for win in self.windows.values().filter(|w| w.mapped) {
+            send_frames_surface_tree(win.toplevel.wl_surface(), &output, time, None, |_, _| Some(output.clone()));
+        }
+        if motion.moving {
+            self.backend.redraw();
+        }
+    }
+}
