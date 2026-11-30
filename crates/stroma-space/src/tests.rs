@@ -150,6 +150,16 @@ fn the_window_at_a_point_is_found_on_the_plane() {
 }
 
 #[test]
+fn a_column_centred_sits_in_the_middle() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.center_column();
+    let r = s.arrange()[0].rect;
+    let room = s.room_rect(s.room_of(1).unwrap()).unwrap();
+    assert!((r.centre().x - room.centre().x).abs() < 0.5, "{r:?} in {room:?}");
+}
+
+#[test]
 fn a_room_shown_by_id_brings_its_focus_back() {
     let (mut s, m) = space();
     s.open(1);
@@ -163,4 +173,16 @@ fn a_room_shown_by_id_brings_its_focus_back() {
     assert_eq!((s.active_room(m), s.focused()), (Some(away), Some(2)));
     assert_eq!(s.monitors()[0].shown(), Some(away));
     assert_eq!(s.room_focus(home), Some(1));
+}
+
+#[test]
+fn windows_keep_out_of_what_a_bar_keeps() {
+    let (mut s, m) = space();
+    s.open(1);
+    let size = s.monitors()[0].size;
+    s.set_monitor_usable(m, Rect::new(0.0, 40.0, size.w, size.h - 40.0));
+    let r = s.arrange()[0].rect;
+    let room = s.room_rect(s.room_of(1).unwrap()).unwrap();
+    assert_eq!(r.y - room.y, 40.0 + s.settings.gap);
+    assert_eq!(r.h, size.h - 40.0 - 2.0 * s.settings.gap);
 }

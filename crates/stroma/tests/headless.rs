@@ -189,11 +189,11 @@ impl Stroma {
             .expect("the test client started");
         let out = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
+        // Read to the end even once nobody listens: a client whose stdout
+        // closes dies at its next line, and its window with it.
         std::thread::spawn(move || {
             for l in BufReader::new(out).lines().map_while(Result::ok) {
-                if tx.send(l).is_err() {
-                    break;
-                }
+                let _ = tx.send(l);
             }
         });
         self.clients.push(child);
@@ -474,4 +474,31 @@ fn the_event_stream_tells_rooms_windows_and_focus_as_they_change() {
     while events.try_recv().is_ok() {}
     std::thread::sleep(Duration::from_millis(500));
     assert!(events.try_recv().is_err(), "an event at rest");
+}
+
+#[test]
+fn windows_keep_out_of_a_bars_exclusive_zone() {
+    let mut s = Stroma::start();
+    let w = s.window();
+    let before = s.windows().into_iter().find(|x| x.id == w).unwrap().place;
+    s.client(&["--bar", "40"]);
+    s.settle();
+    let after = s.windows().into_iter().find(|x| x.id == w).unwrap().place;
+    assert_eq!(after[1], before[1] + 40.0, "moved down by the bar: {before:?} → {after:?}");
+    assert_eq!(after[3], before[3] - 40.0, "and shorter by it");
+    // The bar gone, the room is whole again.
+    let bar = s.clients.pop().unwrap();
+    drop(Killed(bar));
+    s.settle();
+    let again = s.windows().into_iter().find(|x| x.id == w).unwrap().place;
+    assert_eq!(again, before);
+}
+
+/// A child killed and reaped when dropped.
+struct Killed(Child);
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

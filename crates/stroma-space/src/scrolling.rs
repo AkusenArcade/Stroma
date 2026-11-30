@@ -140,6 +140,15 @@ impl Strip {
         }
     }
 
+    /// Scrolled so the focused column sits in the middle (it may then show
+    /// the strip's ends past its edges, as niri's centring does).
+    pub fn center(&mut self, length: f64, gap: f64) {
+        let Some(c) = self.columns.get(self.focused) else { return };
+        let start = self.start_of(self.focused, length, gap);
+        let len = c.width * (length - gap) - gap;
+        self.scroll = start + len / 2.0 - length / 2.0;
+    }
+
     /// A column's widths share what is left of the zone after the leading
     /// gap; each ends in its own gap, so columns adding up to 1 fill it.
     fn start_of(&self, column: usize, length: f64, gap: f64) -> f64 {

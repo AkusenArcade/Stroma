@@ -49,6 +49,7 @@ impl App {
         let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
         self.layer_parts.insert(root.id(), parts);
         self.layers_dirty = true;
+        self.work_area();
         self.backend.redraw();
     }
 
@@ -57,7 +58,21 @@ impl App {
         self.scene_protocol.forget_surface(&surface.id());
         self.surfaces.forget_surface(&self.renderer, surface);
         self.layers_dirty = true;
+        self.work_area();
         self.backend.redraw();
+    }
+
+    /// What bars and docks keep for themselves (their exclusive zones)
+    /// taken out of where windows are laid out; the windows placed again
+    /// when it changed.
+    pub fn work_area(&mut self) {
+        let zone = layer_map_for_output(&self.server.output).non_exclusive_zone();
+        let usable = stroma_space::Rect::new(zone.loc.x as f64, zone.loc.y as f64, zone.size.w as f64, zone.size.h as f64);
+        let monitor = self.monitor_id();
+        if self.space.monitors().iter().find(|m| m.id == monitor).is_some_and(|m| m.usable != usable) {
+            self.space.set_monitor_usable(monitor, usable);
+            self.arrange();
+        }
     }
 
     /// The layer surfaces of these layers drawn onto `list`, in order.

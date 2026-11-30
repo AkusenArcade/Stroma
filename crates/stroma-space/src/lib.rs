@@ -106,6 +106,10 @@ pub struct Monitor {
     pub name: String,
     /// Its size in logical units: every room on it has this size.
     pub size: Size,
+    /// What windows are laid out in, inside each of its rooms: the whole
+    /// room but what bars and docks keep for themselves (layer-shell's
+    /// exclusive zones).
+    pub usable: Rect,
     /// The axis its rooms scroll along; they line up across it.
     pub axis: Axis,
     rooms: Vec<RoomId>,
@@ -169,7 +173,7 @@ impl Space {
         let id = MonitorId(self.id());
         let room = RoomId(self.id());
         self.rooms.insert(room, Room::new(room, axis));
-        self.monitors.push(Monitor { id, name: name.to_owned(), size, axis, rooms: vec![room], active: 0 });
+        self.monitors.push(Monitor { id, name: name.to_owned(), size, usable: Rect::new(0.0, 0.0, size.w, size.h), axis, rooms: vec![room], active: 0 });
         self.active.get_or_insert(id);
         id
     }
@@ -193,6 +197,18 @@ impl Space {
     pub fn set_monitor_size(&mut self, id: MonitorId, size: Size) {
         if let Some(m) = self.monitor_mut(id) {
             m.size = size;
+            m.usable = Rect::new(0.0, 0.0, size.w, size.h);
+        }
+        if let Some(w) = self.focused {
+            self.focus(w);
+        }
+    }
+
+    /// What windows may use of a monitor's rooms (layer-shell's exclusive
+    /// zones taken away), from the room's corner. Set after its size.
+    pub fn set_monitor_usable(&mut self, id: MonitorId, usable: Rect) {
+        if let Some(m) = self.monitor_mut(id) {
+            m.usable = usable;
         }
         if let Some(w) = self.focused {
             self.focus(w);
@@ -278,7 +294,9 @@ impl Space {
             for id in &m.rooms {
                 let (Some(room), Some(rect)) = (self.rooms.get(id), self.room_rect(*id)) else { continue };
                 let axis = room.zones[0].axis;
-                for (zone, area) in room.zones.iter().zip(room.zone_areas(rect, axis)) {
+                let u = m.usable;
+                let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
+                for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
                     out.extend(zone.strip.arrange(area, zone.axis, gap).into_iter().map(|(window, rect)| Placed { window, rect, room: *id }));
                 }
             }
@@ -372,7 +390,7 @@ impl Space {
         let Some(place) = self.place(w) else { return };
         self.focused = Some(w);
         let gap = self.settings.gap;
-        let size = self.room_home(place.room).map(|(m, _)| self.monitors[m].size);
+        let size = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable);
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
         r.focused_zone = place.zone;
         let zone = &mut r.zones[place.zone];
@@ -385,6 +403,17 @@ impl Space {
         if let Some((m, i)) = self.room_home(place.room) {
             self.monitors[m].active = i;
         }
+    }
+
+    /// The focused column in the middle of its zone.
+    pub fn center_column(&mut self) {
+        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
+        let Some(size) = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable) else { return };
+        let gap = self.settings.gap;
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        let zone = &mut r.zones[place.zone];
+        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
+        zone.strip.center(length, gap);
     }
 
     /// The column `by` places away, in the focused window's zone, focused.

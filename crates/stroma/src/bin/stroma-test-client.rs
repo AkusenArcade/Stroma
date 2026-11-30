@@ -3,6 +3,11 @@
 //! measured without depending on any program installed.
 //!
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
+//!                      [--bar HEIGHT]
+//!
+//! `--bar` makes it a layer surface instead of a window: on the top layer,
+//! along the screen's top edge, keeping HEIGHT for itself (its exclusive
+//! zone), as a shell's bar would.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -18,6 +23,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     shell::{
         WaylandSurface,
+        wlr_layer::{Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
             XdgShell,
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
@@ -31,12 +37,31 @@ use smithay_client_toolkit::reexports::client::{
     protocol::{wl_output, wl_shm, wl_surface},
 };
 
+/// What the client is to the compositor.
+enum Shell {
+    Window(Window),
+    Bar(LayerSurface),
+}
+
+impl Shell {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Shell::Window(w) => w.wl_surface(),
+            Shell::Bar(l) => l.wl_surface(),
+        }
+    }
+
+    fn commit(&self) {
+        self.wl_surface().commit();
+    }
+}
+
 struct Client {
     registry: RegistryState,
     outputs: OutputState,
     shm: Shm,
     pool: SlotPool,
-    window: Window,
+    shell: Shell,
     size: (u32, u32),
     colour: [u8; 3],
     /// How long to animate, from the first picture; then until when, and
@@ -63,17 +88,32 @@ fn main() {
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let xdg = XdgShell::bind(&globals, &qh).expect("xdg_wm_base");
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
-    let window = xdg.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
-    window.set_title("Stroma test client");
-    window.set_app_id(app_id);
-    window.commit();
+    let bar = value("--bar").and_then(|h| h.parse::<u32>().ok());
+    let shell = match bar {
+        Some(height) => {
+            let layers = LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1");
+            let l = layers.create_layer_surface(&qh, compositor.create_surface(&qh), Layer::Top, Some("stroma-test-bar"), None);
+            l.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            l.set_size(0, height);
+            l.set_exclusive_zone(height as i32);
+            l.commit();
+            Shell::Bar(l)
+        }
+        None => {
+            let window = xdg.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
+            window.set_title("Stroma test client");
+            window.set_app_id(app_id);
+            window.commit();
+            Shell::Window(window)
+        }
+    };
     let pool = SlotPool::new(256 * 256 * 4, &shm).expect("a shm pool");
     let mut client = Client {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         shm,
         pool,
-        window,
+        shell,
         size: (256, 256),
         colour,
         animate_for: animate,
@@ -107,7 +147,7 @@ impl Client {
             canvas.copy_within(..n, filled);
             filled += n;
         }
-        let surface = self.window.wl_surface();
+        let surface = self.shell.wl_surface();
         surface.damage_buffer(0, 0, w as i32, h as i32);
         // Animating, the next callback is asked for even past the end: its
         // coming is what says the animation is over.
@@ -115,7 +155,7 @@ impl Client {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         }
         buffer.attach_to(surface).expect("attached");
-        self.window.commit();
+        self.shell.commit();
     }
 }
 
@@ -154,6 +194,24 @@ impl WindowHandler for Client {
     fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &Window, configure: WindowConfigure, _: u32) {
         let w = configure.new_size.0.map_or(256, |v| v.get());
         let h = configure.new_size.1.map_or(256, |v| v.get());
+        self.configured(qh, w, h);
+    }
+}
+
+impl LayerShellHandler for Client {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        println!("closed");
+        self.exit = true;
+    }
+
+    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        let (w, h) = configure.new_size;
+        self.configured(qh, w.max(1), h.max(1));
+    }
+}
+
+impl Client {
+    fn configured(&mut self, qh: &QueueHandle<Client>, w: u32, h: u32) {
         println!("configured {w} {h}");
         let first = !self.configured;
         self.configured = true;

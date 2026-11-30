@@ -385,7 +385,12 @@ impl App {
         num(&mut self.ground, self.back, Prop::Height, h as f32, None);
         self.ground.layout(Some(w as f32), Some(h as f32));
         crate::layers::arrange(&self.server.output);
+        self.work_area();
         self.arrange();
+    }
+
+    pub fn monitor_id(&self) -> MonitorId {
+        self.monitor
     }
 
     /// The keyboard to the space's focused window.
@@ -560,6 +565,10 @@ impl App {
                 }
             }
             Action::ShowRoom(id) => self.space.show_room(stroma_space::RoomId(id)),
+            Action::CenterColumn => self.space.center_column(),
+            // Nested and headless there are no monitors of Stroma's own to
+            // power: the screens come in phase 2.
+            Action::PowerMonitors(on) => log::info!("power-monitors {}: no monitors of Stroma's own yet", if on { "on" } else { "off" }),
             Action::SwitchLayout(to) => {
                 if let Some(k) = self.server.seat.get_keyboard() {
                     k.with_xkb_state(self, |mut c| match to.as_str() {
@@ -605,8 +614,15 @@ impl App {
             .arg(format!("{cmd} &"))
             .env("WAYLAND_DISPLAY", &self.server.socket)
             .env(stroma_ipc::SOCKET_ENV, &self.socket_path)
+            .env("XDG_CURRENT_DESKTOP", "Stroma")
+            .env("XDG_SESSION_DESKTOP", "Stroma")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_SOCKET")
+            // Nested, the compositor around is not this one's programs'.
+            .env_remove("NIRI_SOCKET")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env_remove("UMBRIEL_SOCKET")
+            .env_remove("SWAYSOCK")
             .spawn();
         match child {
             Ok(mut c) => {

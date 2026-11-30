@@ -32,6 +32,10 @@ pub enum Action {
     ShowRoom(u64),
     /// The keyboard layout: `next`, `prev`, or its index from 0.
     SwitchLayout(String),
+    /// The focused column in the middle of the screen.
+    CenterColumn,
+    /// The monitors' power: off blanks them, the session still running.
+    PowerMonitors(bool),
     /// The column so many places away; negative is left (or up).
     FocusColumn(i32),
     MoveColumn(i32),
@@ -59,6 +63,8 @@ impl Action {
             Action::FocusWindow(_) => "focus-window",
             Action::ShowRoom(_) => "show-room",
             Action::SwitchLayout(_) => "switch-layout",
+            Action::CenterColumn => "center-column",
+            Action::PowerMonitors(_) => "power-monitors",
             Action::FocusColumn(_) => "focus-column",
             Action::MoveColumn(_) => "move-column",
             Action::SwitchRoom(_) => "switch-room",
@@ -79,6 +85,7 @@ impl fmt::Display for Action {
         match self {
             Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
+            Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
             Action::FocusColumn(n) | Action::MoveColumn(n) | Action::SwitchRoom(n) | Action::SendToRoom(n) => write!(f, " {n}"),
             _ => Ok(()),
         }
@@ -102,6 +109,12 @@ impl FromStr for Action {
             "close-window" => Ok(Action::CloseWindow(Some(id()?))),
             "focus-window" => Ok(Action::FocusWindow(id()?)),
             "show-room" => Ok(Action::ShowRoom(id()?)),
+            "center-column" => none(Action::CenterColumn),
+            "power-monitors" => match rest {
+                "on" => Ok(Action::PowerMonitors(true)),
+                "off" => Ok(Action::PowerMonitors(false)),
+                _ => Err("`power-monitors` needs on or off".into()),
+            },
             "switch-layout" => {
                 let t = text("next, prev or a layout's index")?;
                 if t == "next" || t == "prev" || t.parse::<usize>().is_ok() { Ok(Action::SwitchLayout(t)) } else { Err(format!("`switch-layout {t}`: next, prev or an index")) }
@@ -317,6 +330,8 @@ mod tests {
             Action::FocusWindow(2),
             Action::ShowRoom(7),
             Action::SwitchLayout("next".into()),
+            Action::CenterColumn,
+            Action::PowerMonitors(false),
         ] {
             assert_eq!(a.to_string().parse::<Action>(), Ok(a));
         }
