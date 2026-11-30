@@ -60,14 +60,18 @@ needs to live in it first, then what nobody else has.
 - **The scene protocol experiment** (prototype.md: "the next thing to try,
   before KMS"): Bioma sends Stroma its scene, not pixels; one cell and one
   window drawn in one frame from two processes. It decides how Genoma's scene
-  crosses the process boundary.
+  crosses the process boundary. **Done 2026-11-30** (docs/scene-protocol.md):
+  the draw list crosses, by `stroma-scene-v1`; his Bioma ran on Stroma with
+  its glass over live windows; lists cost no more CPU than pixels and save
+  hundreds of MB of VRAM; the frost is the cost to bring down in phase 1.
 - Backends: nested (a window in the current session) and headless. **Done
   2026-11-30**: real clients (alacritty in shared memory, vkcube by dmabuf)
   tiled by the model, rooms switched by moving the camera, windows grown
   from the pointer; with a static client, no frame and no wake-up at rest.
   `stroma msg screenshot` draws the scene into a PNG, for tests.
 - Test harness: headless run with recorded input; a dropped frame or a frame
-  at rest is a failing test.
+  at rest is a failing test. *Still to do; by hand so far (`stroma msg
+  frames`, `stats`, `screenshot`).*
 - Config loader (TOML, include, last good config) and `stroma msg` with
   niri-like JSON. **Done 2026-11-30** (reload by action; watching the files
   comes in phase 1).
