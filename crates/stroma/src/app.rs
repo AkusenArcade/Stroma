@@ -99,6 +99,7 @@ pub struct App {
     /// The connections reading the event stream.
     pub subscribers: crate::ipc::Subscribers,
     pub popups: crate::popups::Popups,
+    pub protocols: crate::protocols::Protocols,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -129,7 +130,17 @@ pub(crate) const GLASS: f32 = 18.0;
 
 impl App {
     #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
-    pub fn new(server: Server, backend: Backend, renderer: Renderer, fonts: Fonts, surfaces: Surfaces, config: Keeper, socket_path: std::path::PathBuf, size: (u32, u32)) -> App {
+    pub fn new(
+        server: Server,
+        backend: Backend,
+        renderer: Renderer,
+        fonts: Fonts,
+        surfaces: Surfaces,
+        config: Keeper,
+        socket_path: std::path::PathBuf,
+        size: (u32, u32),
+        protocols: crate::protocols::Protocols,
+    ) -> App {
         let c = config.config();
         let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
         let axis = c.monitors.first().map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
@@ -187,6 +198,7 @@ impl App {
             rendered_tx: None,
             subscribers: Default::default(),
             popups: Default::default(),
+            protocols,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -269,6 +281,31 @@ impl App {
         self.arrange();
     }
 
+    /// A window's title and program, as its client last said ("" for none).
+    pub fn title_of(&self, surface: &WlSurface) -> (String, String) {
+        with_states(surface, |s| {
+            let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
+            Some((d.title.clone().unwrap_or_default(), d.app_id.clone().unwrap_or_default()))
+        })
+        .unwrap_or_default()
+    }
+
+    /// A window's title or program changed: the list of windows told.
+    pub fn retitled(&mut self, surface: &WlSurface) {
+        if self.window_of(surface).is_some_and(|id| self.windows[&id].mapped) {
+            let (title, app_id) = self.title_of(surface);
+            self.list_window(surface, &title, &app_id);
+        }
+    }
+
+    /// A window brought forward (activation): focused, its room shown.
+    pub fn activate(&mut self, surface: &WlSurface) {
+        let Some(id) = self.window_of(surface) else { return };
+        self.space.focus(id);
+        self.focus_keyboard();
+        self.arrange();
+    }
+
     /// Where a window's geometry has its corner on the screen, as last
     /// drawn (its frame may be moving).
     pub fn window_origin(&self, root: &WlSurface) -> Option<(f64, f64)> {
@@ -293,6 +330,7 @@ impl App {
     pub fn window_closed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
         let w = self.windows.remove(&id).expect("found above");
+        self.unlist_window(surface);
         self.surfaces.forget_surface(&self.renderer, surface);
         self.space.close(id);
         self.order();
@@ -345,6 +383,9 @@ impl App {
         }
         if !win.mapped && !parts.is_empty() {
             win.mapped = true;
+            let (title, app_id) = self.title_of(root);
+            self.list_window(root, &title, &app_id);
+            let win = self.windows.get_mut(&id).expect("found above");
             // Nothing appears from nowhere: it grows from the pointer.
             let f = win.frame;
             let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
@@ -425,6 +466,7 @@ impl App {
     /// An input event, from the backend's devices or from the socket (a
     /// test, a replay): recorded if asked, then taken as a device's.
     pub fn input(&mut self, input: Input) {
+        self.active();
         if let Some((file, t0)) = &mut self.recorder {
             use std::io::Write;
             let line = serde_json::to_string(&Recorded { at_ms: t0.elapsed().as_millis() as u64, input }).unwrap_or_default();
@@ -473,6 +515,9 @@ impl App {
     /// Escape leaves it.
     fn bound(&self, m: &ModifiersState, sym: Keysym) -> Option<Action> {
         let held = (m.shift as u8 * mods::SHIFT) | (m.ctrl as u8 * mods::CTRL) | (m.alt as u8 * mods::ALT) | (m.logo as u8 * mods::SUPER);
+        if self.shortcuts_inhibited() {
+            return None;
+        }
         let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym).map(|k| k.action.clone());
         match &self.mode {
             Some(name) => find(self.modes.get(name).map_or(&[][..], |v| v)).or_else(|| (sym == Keysym::Escape).then_some(Action::LeaveMode)),

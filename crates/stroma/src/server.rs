@@ -248,6 +248,12 @@ impl XdgShellHandler for App {
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.popup_gone(surface.wl_surface());
     }
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.retitled(surface.wl_surface());
+    }
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.retitled(surface.wl_surface());
+    }
 }
 
 // Stroma draws no decorations, ever: the client is told the server does,
@@ -297,7 +303,8 @@ impl SeatHandler for App {
     }
     fn focus_changed(&mut self, seat: &Seat<App>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|s| self.server.handle.get_client(s.id()).ok());
-        set_data_device_focus(&self.server.handle, seat, client);
+        set_data_device_focus(&self.server.handle, seat, client.clone());
+        smithay::wayland::selection::primary_selection::set_primary_focus(&self.server.handle, seat, client);
     }
     fn cursor_image(&mut self, _: &Seat<App>, _: pointer::CursorImageStatus) {}
 }

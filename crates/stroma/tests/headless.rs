@@ -550,3 +550,34 @@ fn a_grabbing_popup_closes_on_a_press_elsewhere() {
     click(&s, centre(&s, Some(first)));
     c.wait_for("popup done", Duration::from_secs(2));
 }
+
+/// wl-copy and wl-paste (wl-clipboard) through Stroma: the clipboard
+/// managers' protocol (data-control), no window needed. Skipped without
+/// wl-clipboard installed.
+#[test]
+fn the_clipboard_carries_between_programs() {
+    if Command::new("wl-copy").arg("--version").output().is_err() {
+        eprintln!("no wl-clipboard: skipped");
+        return;
+    }
+    let s = Stroma::start();
+    let env = |c: &mut Command| {
+        c.env_clear().env("XDG_RUNTIME_DIR", &s.dir).env("WAYLAND_DISPLAY", &s.display).env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    };
+    let mut copy = Command::new("wl-copy");
+    env(&mut copy);
+    let copier = Killed(copy.args(["--foreground", "a cell of Stroma"]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let until = Instant::now() + Duration::from_secs(5);
+    let pasted = loop {
+        let mut paste = Command::new("wl-paste");
+        env(&mut paste);
+        let out = paste.arg("--no-newline").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if text == "a cell of Stroma" || Instant::now() > until {
+            break (text, String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(copier);
+    assert_eq!(pasted.0, "a cell of Stroma", "wl-paste said: {}", pasted.1);
+}

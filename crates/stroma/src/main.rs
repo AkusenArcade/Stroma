@@ -11,6 +11,7 @@ mod feed;
 mod ipc;
 mod layers;
 mod popups;
+mod protocols;
 mod scene;
 mod server;
 mod surfaces;
@@ -113,7 +114,8 @@ fn run(o: Options) -> Result<(), String> {
     if o.headless.is_some() {
         renderer.offscreen(SCREEN);
     }
-    let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), size);
+    let protocols = protocols::Protocols::new(&server.handle, events.handle());
+    let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), size, protocols);
     let (rendered_tx, rendered) = channel::channel::<Instant>();
     events
         .handle()

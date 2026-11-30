@@ -1,0 +1,239 @@
+//! The protocols Smithay carries whole, each given what it needs from
+//! Stroma: the clipboard for clipboard managers (data-control, both
+//! tongues) and the middle click (primary selection); idleness and what
+//! holds it off; cursor shapes; fractional scale; keys a client may keep
+//! from Stroma's binds; pointer gestures, relative motion and constraints
+//! (games); text input; virtual keyboards; the list of windows for
+//! docks; and activation, with which a program started from Bioma comes to
+//! the front.
+
+use std::collections::{HashMap, HashSet};
+
+use smithay::{
+    delegate_cursor_shape, delegate_data_control, delegate_ext_data_control, delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
+    delegate_idle_notify, delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures, delegate_primary_selection,
+    delegate_relative_pointer, delegate_text_input_manager, delegate_virtual_keyboard_manager, delegate_xdg_activation,
+    input::pointer::PointerHandle,
+    reexports::{
+        calloop::LoopHandle,
+        wayland_server::{DisplayHandle, Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
+    },
+    utils::{Logical, Point},
+    wayland::{
+        cursor_shape::CursorShapeManagerState,
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
+        fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor},
+        pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState, with_pointer_constraint},
+        pointer_gestures::PointerGesturesState,
+        relative_pointer::RelativePointerManagerState,
+        selection::{
+            ext_data_control::{DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState},
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
+            wlr_data_control::{DataControlHandler, DataControlState},
+        },
+        text_input::TextInputManagerState,
+        virtual_keyboard::VirtualKeyboardManagerState,
+        xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
+    },
+};
+
+use crate::App;
+
+pub struct Protocols {
+    primary: PrimarySelectionState,
+    ext_data_control: ExtDataControlState,
+    data_control: DataControlState,
+    pub idle: IdleNotifierState<App>,
+    _idle_inhibit: IdleInhibitManagerState,
+    /// The surfaces holding idleness off now.
+    inhibiting: HashSet<ObjectId>,
+    _cursor_shape: CursorShapeManagerState,
+    _fractional: FractionalScaleManagerState,
+    shortcuts: KeyboardShortcutsInhibitState,
+    _gestures: PointerGesturesState,
+    _relative: RelativePointerManagerState,
+    _constraints: PointerConstraintsState,
+    _text_input: TextInputManagerState,
+    _virtual_keyboard: VirtualKeyboardManagerState,
+    toplevels: ForeignToplevelListState,
+    /// Each window's entry in the list of windows, by its surface.
+    pub listed: HashMap<ObjectId, ForeignToplevelHandle>,
+    activation: XdgActivationState,
+}
+
+impl Protocols {
+    pub fn new(dh: &DisplayHandle, events: LoopHandle<'static, App>) -> Protocols {
+        let primary = PrimarySelectionState::new::<App>(dh);
+        Protocols {
+            ext_data_control: ExtDataControlState::new::<App, _>(dh, Some(&primary), |_| true),
+            data_control: DataControlState::new::<App, _>(dh, Some(&primary), |_| true),
+            primary,
+            idle: IdleNotifierState::new(dh, events),
+            _idle_inhibit: IdleInhibitManagerState::new::<App>(dh),
+            inhibiting: HashSet::new(),
+            _cursor_shape: CursorShapeManagerState::new::<App>(dh),
+            _fractional: FractionalScaleManagerState::new::<App>(dh),
+            shortcuts: KeyboardShortcutsInhibitState::new::<App>(dh),
+            _gestures: PointerGesturesState::new::<App>(dh),
+            _relative: RelativePointerManagerState::new::<App>(dh),
+            _constraints: PointerConstraintsState::new::<App>(dh),
+            _text_input: TextInputManagerState::new::<App>(dh),
+            _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, |_| true),
+            toplevels: ForeignToplevelListState::new::<App>(dh),
+            listed: HashMap::new(),
+            activation: XdgActivationState::new::<App>(dh),
+        }
+    }
+}
+
+impl App {
+    /// A window into the list docks read, or its title or program again.
+    pub fn list_window(&mut self, surface: &WlSurface, title: &str, app_id: &str) {
+        let p = &mut self.protocols;
+        match p.listed.get(&surface.id()) {
+            Some(h) => {
+                h.send_title(title);
+                h.send_app_id(app_id);
+                h.send_done();
+            }
+            None => {
+                let h = p.toplevels.new_toplevel::<App>(title, app_id);
+                p.listed.insert(surface.id(), h);
+            }
+        }
+    }
+
+    pub fn unlist_window(&mut self, surface: &WlSurface) {
+        if let Some(h) = self.protocols.listed.remove(&surface.id()) {
+            self.protocols.toplevels.remove_toplevel(&h);
+        }
+    }
+
+    /// Whether the keyboard's surface keeps Stroma's binds from it now (a
+    /// remote desktop, a virtual machine): Escape-like keys still reach
+    /// the client, and nothing of Stroma's runs.
+    pub fn shortcuts_inhibited(&self) -> bool {
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        let Some(surface) = self.server.seat.get_keyboard().and_then(|k| k.current_focus()) else { return false };
+        self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&surface).is_some_and(|i| i.is_active())
+    }
+
+    /// Input happened: idleness starts over.
+    pub fn active(&mut self) {
+        let seat = self.server.seat.clone();
+        self.protocols.idle.notify_activity(&seat);
+    }
+}
+
+impl PrimarySelectionHandler for App {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.protocols.primary
+    }
+}
+impl ExtDataControlHandler for App {
+    fn data_control_state(&self) -> &ExtDataControlState {
+        &self.protocols.ext_data_control
+    }
+}
+impl DataControlHandler for App {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.protocols.data_control
+    }
+}
+
+impl IdleNotifierHandler for App {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<App> {
+        &mut self.protocols.idle
+    }
+}
+
+// A video playing, a game: no idleness while one asks.
+impl IdleInhibitHandler for App {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.protocols.inhibiting.insert(surface.id());
+        let on = !self.protocols.inhibiting.is_empty();
+        self.protocols.idle.set_is_inhibited(on);
+    }
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.protocols.inhibiting.remove(&surface.id());
+        let on = !self.protocols.inhibiting.is_empty();
+        self.protocols.idle.set_is_inhibited(on);
+    }
+}
+
+// Stroma's scale is 1 until outputs have their own (phase 2).
+impl FractionalScaleHandler for App {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        with_states_scale(&surface, 1.0);
+    }
+}
+
+fn with_states_scale(surface: &WlSurface, scale: f64) {
+    smithay::wayland::compositor::with_states(surface, |s| with_fractional_scale(s, |f| f.set_preferred_scale(scale)));
+}
+
+impl KeyboardShortcutsInhibitHandler for App {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.protocols.shortcuts
+    }
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        inhibitor.activate();
+    }
+}
+
+// Locked or confined, the pointer is the client's: a game's camera.
+impl PointerConstraintsHandler for App {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<App>) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            with_pointer_constraint(surface, pointer, |c| {
+                if let Some(c) = c {
+                    c.activate();
+                }
+            });
+        }
+    }
+    fn cursor_position_hint(&mut self, _: &WlSurface, _: &PointerHandle<App>, _: Point<f64, Logical>) {}
+}
+
+impl ForeignToplevelListHandler for App {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.protocols.toplevels
+    }
+}
+
+// A program started with a token (Bioma's launcher asks one) comes to the
+// front: its window focused, its room shown.
+impl XdgActivationHandler for App {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.protocols.activation
+    }
+    fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
+        // A token older than ten seconds is a stale one.
+        if data.timestamp.elapsed().as_secs() < 10 {
+            self.activate(&surface);
+        }
+        self.protocols.activation.remove_token(&token);
+    }
+}
+
+// Cursor shapes reach tablets too; Stroma has none to set a cursor on yet.
+impl smithay::wayland::tablet_manager::TabletSeatHandler for App {}
+
+delegate_primary_selection!(App);
+delegate_ext_data_control!(App);
+delegate_data_control!(App);
+delegate_idle_notify!(App);
+delegate_idle_inhibit!(App);
+delegate_cursor_shape!(App);
+delegate_fractional_scale!(App);
+delegate_keyboard_shortcuts_inhibit!(App);
+delegate_pointer_gestures!(App);
+delegate_relative_pointer!(App);
+delegate_pointer_constraints!(App);
+delegate_text_input_manager!(App);
+delegate_virtual_keyboard_manager!(App);
+delegate_foreign_toplevel_list!(App);
+delegate_xdg_activation!(App);
