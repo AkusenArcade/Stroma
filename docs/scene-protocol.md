@@ -225,6 +225,23 @@ card, 0.16 ms) that Bioma paid for itself before. Next candidates: fewer
 passes a glass (a Kawase pair per level, or the blur at a lower resolution
 still), and that card's texture kept instead of made each frame.
 
-VRAM read at the end of a run rose to about 500 MB for Stroma with glass
-(318 MB before); not yet understood (wgpu keeping freed blocks after the
-cell's animation is the first guess). Memory (PSS) is unchanged for Bioma.
+### VRAM (2026-11-30, the same night)
+
+Stroma's VRAM (the kernel's fdinfo, every 2 s) climbs in steps and holds:
+with glass about 310 MB at rest, 433 during the cell cycle, 471 with
+vkcube; without glass 253 / 259 / 277. It is not a leak: it settles, and
+wgpu's own allocator report says why it is not ours, 22–39 MB allocated in
+192 MB reserved, both steady, while the kernel's figure grows. GTT does not
+move (33 MB). Bisected: it goes with the blur passes (the glass without
+them stays at 267 / 284 / 302); not with bind groups made per frame (the
+surface's binding is made once), nor with compression (`RADV_DEBUG=nodcc`
+changes nothing). What the driver keeps for that work needs its own tools
+(root, `amdgpu_gem_info`), left for later; bounded, and on a 16 GB card.
+
+The first guess, textures made for each glass, was wrong but led to a
+better shape anyway (Genoma 4b0843e, see its changelog): **one frost chain a
+surface**, textures at its size halved, made once and shared by all its
+glasses, each blurring its own region through viewports, read straight
+from the canvas without a copy, a level's regions in one pass. CPU after it,
+same conditions: **6.4 / 11.1 / 8.0 %** (at rest / cell cycle / vkcube),
+against 6.6 / 11.9 / 8.9 before it and Umbriel's 6.3 / 8.3 / 6.2.
