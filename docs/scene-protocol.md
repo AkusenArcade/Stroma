@@ -245,3 +245,39 @@ glasses, each blurring its own region through viewports, read straight
 from the canvas without a copy, a level's regions in one pass. CPU after it,
 same conditions: **6.4 / 11.1 / 8.0 %** (at rest / cell cycle / vkcube),
 against 6.6 / 11.9 / 8.9 before it and Umbriel's 6.3 / 8.3 / 6.2.
+
+### Level with Umbriel (2026-12-01, past midnight)
+
+His word: "vorrei almeno essere al pari di Umbriel prima di proseguire".
+Found by timing Stroma's render thread phase by phase and by what each
+group of Bioma's is (Genoma 007965c, Stroma this commit):
+
+- **One submission a frame.** Bioma's groups (the CPU/RAM card and its
+  effect, the organisms blurred behind an open cell) were each drawn and
+  submitted on their own, because the pipelines' buffers were written
+  through the queue, all before a submission runs. They are written in the
+  encoder now, in order (a staging belt), so the groups go in the frame's
+  submission; their textures come from a pool.
+- **Frosts gathered.** A glass need wait only for the layers that paint
+  into its area: the bar's cells, each its own layer, are frosted at one
+  point instead of one each. The main submission fell from 0.77 to 0.45 ms
+  a frame during the cell cycle.
+- **A changed rectangle draws only the layers that reach it.**
+- **A still surface is one picture** (Stroma, layers.rs): a Bioma surface
+  whose list has not changed for two frames is drawn once into a texture
+  and composited, so a change under its glass redraws one image, not every
+  item of the panel. Pixel-identical to drawing it directly.
+
+Measured alternately with Umbriel (the machine in use, load 2–3; two runs
+each, averaged; CPU compositor + Bioma):
+
+| Phase | Umbriel + Bioma | **Stroma + Bioma** |
+|---|---|---|
+| at rest | 7.2 % | **5.9 %** |
+| clock cell cycle | 9.1 % | **9.1 %** |
+| vkcube under the cells | 6.9 % | **6.8 %** |
+
+Level or better in every phase, and less memory (Stroma 47 MB PSS). Bioma
+drawing itself with the new Genoma looks the same as with the old (398
+pixels apart, all animated). The glass is still not free; what is left is
+wgpu's own cost a submission.

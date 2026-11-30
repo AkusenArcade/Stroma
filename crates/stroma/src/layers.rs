@@ -4,7 +4,7 @@
 //! a list (`stroma-scene-v1`) is drawn from it, its glass over what is under
 //! it in this same frame; any other from its buffer.
 
-use genoma_render::{DrawList, Image, Rect};
+use genoma_render::{DrawList, Group, Image, Rect};
 use smithay::{
     desktop::{WindowSurfaceType, layer_map_for_output},
     output::Output,
@@ -38,6 +38,10 @@ pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSur
     }
     None
 }
+
+/// Frames a surface's list must stay the same before it is kept as a
+/// picture: one that changes every frame is drawn straight.
+const STILL: u32 = 2;
 
 impl App {
     /// A layer surface drawing its own buffer committed.
@@ -74,7 +78,41 @@ impl App {
                     }
                     list.split();
                     // `shifted` takes away: the list's corner goes to the surface's.
-                    list.append(shown.list.clone().shifted(-gx, -gy));
+                    let mut own = shown.list.clone().shifted(-gx, -gy);
+                    let bounds = [gx.max(0.0), gy.max(0.0), (gx + geo.size.w as f32).min(viewport[0]), (gy + geo.size.h as f32).min(viewport[1])];
+                    if shown.still >= STILL && bounds[2] > bounds[0] && bounds[3] > bounds[1] {
+                        // Still: drawn once into a picture of its own and shown as
+                        // that, so a change under its glass redraws one image,
+                        // not every item of the surface. Its groups stay at the
+                        // top, where the renderer draws groups.
+                        let key = {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            ("stroma still surface", shown.fingerprint, bounds.map(f32::to_bits)).hash(&mut h);
+                            h.finish() | (1 << 63)
+                        };
+                        list.groups.append(&mut own.groups);
+                        list.groups.push(Group { key, list: own, bounds, sigma: 0.0, passes: Vec::new(), live: false });
+                        list.push_image(Image {
+                            key,
+                            pixels: Default::default(),
+                            width: (bounds[2] - bounds[0]) as u32,
+                            height: (bounds[3] - bounds[1]) as u32,
+                            origin: [bounds[0], bounds[1]],
+                            size: [bounds[2] - bounds[0], bounds[3] - bounds[1]],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            radius: 0.0,
+                            alpha: 1.0,
+                            clip: Rect::NO_CLIP,
+                            fade: [0.0; 4],
+                            transform: Rect::IDENTITY,
+                            filter: Image::NO_FILTER,
+                            mask: None,
+                            blend: 0,
+                        });
+                    } else {
+                        list.append(own);
+                    }
                 } else if let Some(parts) = self.layer_parts.get(&id) {
                     for p in parts {
                         list.push_image(Image {

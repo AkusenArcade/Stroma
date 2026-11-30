@@ -664,6 +664,9 @@ impl App {
         }
         self.backend.presented(now);
         self.frames += 1;
+        for s in self.scene_protocol.shown.values_mut() {
+            s.still = s.still.saturating_add(1);
+        }
         // The render thread's last frame: one behind, as good for an average.
         let render = self.renderer.stats().surfaces.get(&SCREEN).map_or(0.0, |s| s.render_ms);
         self.tally.0 += 1;

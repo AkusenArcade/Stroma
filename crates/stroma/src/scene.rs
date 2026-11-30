@@ -33,6 +33,11 @@ use protocol::{stroma_scene_manager_v1::StromaSceneManagerV1, stroma_scene_v1::S
 /// A surface's list, as its last commit made it.
 pub struct Shown {
     pub list: DrawList,
+    /// What the list draws, as one number: the same is the same picture.
+    pub fingerprint: u64,
+    /// Frames drawn since it last changed: one that stays still is kept as
+    /// a picture of its own instead of being drawn item by item.
+    pub still: u32,
     /// Glass shapes, logical units from the surface's corner: x, y, w, h,
     /// radius.
     pub blurs: Vec<[f32; 5]>,
@@ -86,7 +91,8 @@ fn parse(decoder: &mut Decoder, b: &[u8]) -> Result<Shown, String> {
     let shapes = b.get(4..list_at).ok_or("shapes cut short")?;
     let f = |i: usize| f32::from_le_bytes(shapes[i..i + 4].try_into().expect("four bytes"));
     let blurs = (0..n).map(|i| [0, 1, 2, 3, 4].map(|k| f(i * 20 + k * 4))).collect();
-    Ok(Shown { list: decoder.decode(&b[list_at..])?, blurs })
+    let list = decoder.decode(&b[list_at..])?;
+    Ok(Shown { fingerprint: list.fingerprint(), list, blurs, still: 0 })
 }
 
 /// A sealed memfd's bytes, read from its start whatever its offset.
