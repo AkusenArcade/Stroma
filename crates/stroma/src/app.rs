@@ -100,6 +100,10 @@ pub struct App {
     pub subscribers: crate::ipc::Subscribers,
     pub popups: crate::popups::Popups,
     pub protocols: crate::protocols::Protocols,
+    pub lock: crate::lock::Lock,
+    /// What a locked screen shows under the lock surface: black.
+    pub black: Scene,
+    black_node: NodeId,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -161,6 +165,16 @@ impl App {
         let root = ground.root();
         ground.set_children(root, &[back]);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
+        let lock = crate::lock::Lock::new(&server.handle);
+        let mut black = Scene::new(fonts.clone());
+        let black_node = black.create(Kind::Capsule, Role::None);
+        overlay(&mut black, black_node);
+        num(&mut black, black_node, Prop::Radius, 0.0, None);
+        col(&mut black, black_node, Prop::Fill, [0.0, 0.0, 0.0, 1.0]);
+        col(&mut black, black_node, Prop::RimTop, CLEAR);
+        col(&mut black, black_node, Prop::RimBottom, CLEAR);
+        let black_root = black.root();
+        black.set_children(black_root, &[black_node]);
         let mut app = App {
             server,
             backend,
@@ -199,6 +213,9 @@ impl App {
             subscribers: Default::default(),
             popups: Default::default(),
             protocols,
+            lock,
+            black,
+            black_node,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -444,6 +461,10 @@ impl App {
         num(&mut self.ground, self.back, Prop::Width, w as f32, None);
         num(&mut self.ground, self.back, Prop::Height, h as f32, None);
         self.ground.layout(Some(w as f32), Some(h as f32));
+        num(&mut self.black, self.black_node, Prop::Width, w as f32, None);
+        num(&mut self.black, self.black_node, Prop::Height, h as f32, None);
+        self.black.layout(Some(w as f32), Some(h as f32));
+        self.resize_lock();
         crate::layers::arrange(&self.server.output);
         self.work_area();
         self.arrange();
@@ -453,8 +474,21 @@ impl App {
         self.monitor
     }
 
-    /// The keyboard to the space's focused window.
+    /// The keyboard back where it belongs (the session unlocked).
+    pub fn refocus(&mut self) {
+        self.focus_keyboard();
+    }
+
+    /// The keyboard to the space's focused window; locked, to the lock
+    /// surface and nowhere else.
     fn focus_keyboard(&mut self) {
+        if self.lock.is_locked() {
+            let surface = self.lock.surface().cloned();
+            if let Some(k) = self.server.seat.get_keyboard() {
+                k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            }
+            return;
+        }
         let surface = self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone());
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
@@ -515,7 +549,8 @@ impl App {
     /// Escape leaves it.
     fn bound(&self, m: &ModifiersState, sym: Keysym) -> Option<Action> {
         let held = (m.shift as u8 * mods::SHIFT) | (m.ctrl as u8 * mods::CTRL) | (m.alt as u8 * mods::ALT) | (m.logo as u8 * mods::SUPER);
-        if self.shortcuts_inhibited() {
+        // Locked, no bind runs: the keys are the lock surface's alone.
+        if self.shortcuts_inhibited() || self.lock.is_locked() {
             return None;
         }
         let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym).map(|k| k.action.clone());
@@ -531,6 +566,14 @@ impl App {
         self.space.set_active_monitor(self.monitor);
         // Over the windows: overlay and top layers; then the windows; then
         // what is under them.
+        if self.lock.is_locked() {
+            let target = self.lock.surface().cloned().map(|s| (s, (0.0, 0.0).into()));
+            if let Some(p) = self.server.seat.get_pointer() {
+                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+                p.frame(self);
+            }
+            return;
+        }
         let output = self.server.output.clone();
         let popup = self.popup_under(x, y);
         let target = match popup.or_else(|| crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]).map(|(s, at, _)| (s, at))) {
@@ -559,7 +602,7 @@ impl App {
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
-        if pressed && self.popup_under(x, y).is_none() {
+        if pressed && !self.lock.is_locked() && self.popup_under(x, y).is_none() {
             let output = self.server.output.clone();
             match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
                 // A layer surface that takes the keyboard (a launcher, a
@@ -827,6 +870,9 @@ impl App {
         use smithay::wayland::shell::wlr_layer::Layer;
         let (w, h) = self.size;
         self.forget_popup_places();
+        if self.lock.is_locked() {
+            return self.locked_frame();
+        }
         let mut list = self.ground.draw_list(1.0);
         self.draw_layers(&mut list, &[Layer::Background, Layer::Bottom]);
         self.scene.layout(Some(w as f32), Some(h as f32));
@@ -920,6 +966,7 @@ impl App {
         }
         self.last_frame = Some((now, motion.moving));
         self.backend.presented(now);
+        self.lock_drawn();
         self.frames += 1;
         for s in self.scene_protocol.shown.values_mut() {
             s.still = s.still.saturating_add(1);

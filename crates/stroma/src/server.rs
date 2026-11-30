@@ -191,7 +191,7 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
-        if self.popup_committed(&root) {
+        if self.lock_committed(&root) || self.popup_committed(&root) {
             return;
         }
         // A layer surface: placed again by its anchors, margins and size,

@@ -3,7 +3,7 @@
 //! measured without depending on any program installed.
 //!
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
-//!                      [--bar HEIGHT] [--popup W H [--grab]]
+//!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -13,6 +13,9 @@
 //! place from the window's corner) at each configure, and `popup done`
 //! when the compositor closes it. With `--grab` the popup waits for a press
 //! on the window and grabs with it, as a menu does (`pressed` is said).
+//! `--lock` locks the session instead (ext-session-lock): `locked` once the
+//! compositor says so and its lock surface is drawn, and a press on that
+//! surface unlocks (`unlocked`), as typing a password would.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -36,6 +39,7 @@ use smithay_client_toolkit::{
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
+    session_lock::{SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface, SessionLockSurfaceConfigure},
     seat::{
         Capability, SeatHandler, SeatState,
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
@@ -51,6 +55,8 @@ use smithay_client_toolkit::reexports::client::{
 enum Shell {
     Window(Window),
     Bar(LayerSurface),
+    /// The lock, and its surface once the session is locked.
+    Lock(SessionLock, Option<SessionLockSurface>),
 }
 
 impl Shell {
@@ -58,6 +64,7 @@ impl Shell {
         match self {
             Shell::Window(w) => w.wl_surface(),
             Shell::Bar(l) => l.wl_surface(),
+            Shell::Lock(_, s) => s.as_ref().expect("a lock surface, once locked").wl_surface(),
         }
     }
 
@@ -108,7 +115,9 @@ fn main() {
     let xdg = XdgShell::bind(&globals, &qh).expect("xdg_wm_base");
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let bar = value("--bar").and_then(|h| h.parse::<u32>().ok());
+    let lock = args.iter().any(|a| a == "--lock").then(|| SessionLockState::new(&globals, &qh));
     let shell = match bar {
+        _ if lock.is_some() => Shell::Lock(lock.as_ref().unwrap().lock(&qh).expect("ext_session_lock_manager_v1"), None),
         Some(height) => {
             let layers = LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1");
             let l = layers.create_layer_surface(&qh, compositor.create_surface(&qh), Layer::Top, Some("stroma-test-bar"), None);
@@ -310,7 +319,15 @@ impl SeatHandler for Client {
 impl PointerHandler for Client {
     fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            if let (PointerEventKind::Press { .. }, Shell::Lock(lock, Some(s))) = (&e.kind, &self.shell)
+                && &e.surface == s.wl_surface()
+            {
+                lock.unlock();
+                println!("unlocked");
+                continue;
+            }
             if let PointerEventKind::Press { serial, .. } = e.kind
+                && !matches!(self.shell, Shell::Lock(..))
                 && &e.surface == self.shell.wl_surface()
             {
                 println!("pressed");
@@ -322,6 +339,28 @@ impl PointerHandler for Client {
                     }
                 }
             }
+        }
+    }
+}
+
+impl SessionLockHandler for Client {
+    fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, lock: SessionLock) {
+        let output = self.outputs.outputs().next().expect("an output");
+        let surface = self.compositor.create_surface(qh);
+        let on = lock.create_lock_surface(surface, &output, qh);
+        if let Shell::Lock(_, s) = &mut self.shell {
+            *s = Some(on);
+        }
+    }
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        println!("refused");
+        self.exit = true;
+    }
+    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: SessionLockSurface, c: SessionLockSurfaceConfigure, _: u32) {
+        let first = !self.configured;
+        self.configured(qh, c.new_size.0.max(1), c.new_size.1.max(1));
+        if first {
+            println!("locked");
         }
     }
 }

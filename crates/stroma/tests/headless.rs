@@ -581,3 +581,65 @@ fn the_clipboard_carries_between_programs() {
     drop(copier);
     assert_eq!(pasted.0, "a cell of Stroma", "wl-paste said: {}", pasted.1);
 }
+
+impl Stroma {
+    /// The screen's pixel at a point, drawn again now.
+    fn pixel(&self, x: f64, y: f64) -> [u8; 3] {
+        let shot = self.dir.join("pixel.png");
+        self.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let px = image::open(&shot).unwrap().to_rgba8().get_pixel(x as u32, y as u32).0;
+        [px[0], px[1], px[2]]
+    }
+}
+
+#[test]
+fn locked_nothing_of_the_session_shows_or_hears() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let first = s.windows()[0].id;
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.id == first).unwrap();
+    let (x, y) = (w.place[0] + 100.0, w.place[1] + 100.0);
+    assert_eq!(s.pixel(x, y), ORANGE);
+    let focused = s.focused();
+
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    assert_eq!(s.pixel(x, y), BLUE, "the lock surface, not the window");
+    // No bind runs: Super+Left leaves the focus where it was.
+    s.key(SUPER, true);
+    s.key(LEFT, true);
+    s.key(LEFT, false);
+    s.key(SUPER, false);
+    assert_eq!(s.focused(), focused);
+    // The lock surface has the pointer: a press there unlocks.
+    s.input(Input::Motion { x, y });
+    s.input(Input::Button { button: 272, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.pixel(x, y), ORANGE, "the session back");
+
+    // A lock whose program dies stays locked: black, nothing shown.
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    drop(Killed(s.clients.pop().unwrap()));
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    assert_eq!(s.pixel(x, y), [0, 0, 0], "still locked");
+    // Another lock program takes over, and unlocks.
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    s.input(Input::Motion { x: x + 1.0, y });
+    s.input(Input::Button { button: 272, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.pixel(x, y), ORANGE, "the session back after a new lock");
+}
