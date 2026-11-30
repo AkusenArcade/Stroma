@@ -110,6 +110,8 @@ pub enum Request {
     Monitors,
     /// Frames drawn since the start: at rest the count stands still.
     Frames,
+    /// What drawing has cost since the last time this was asked.
+    Stats,
     /// What the screen shows, drawn again and written as a PNG at this path.
     Screenshot(String),
     Action(Action),
@@ -142,7 +144,19 @@ pub enum Reply {
     Windows(Vec<Window>),
     Monitors(Vec<Monitor>),
     Frames(u64),
+    Stats(Stats),
     Done,
+}
+
+/// Since the last `stats` request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    pub frames: u64,
+    pub seconds: f64,
+    /// The render thread's time a frame, on average, milliseconds.
+    pub render_ms: f64,
+    pub textures: usize,
+    pub texture_bytes: u64,
 }
 
 pub type Answer = Result<Reply, String>;

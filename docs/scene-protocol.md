@@ -112,4 +112,35 @@ shaped again in Stroma, with the same font files.
    reserves space), popups and windows as lists, the client's decoder
    dropped when it disconnects, the surface's scale against the output's.
 4. **Bioma on it**, nested: every cell drawn by Stroma; measured against
-   Bioma drawing its own surfaces (frame time, memory, CPU).
+   Bioma drawing its own surfaces (frame time, memory, CPU). **Done
+   2026-11-30.** His Bioma configuration, isolated, on a release Stroma
+   maximised in a 1920×1080 headless Umbriel, the discrete GPU; ten
+   seconds a phase; CPU is a share of one core, the process with its
+   threads. "Lists" is `stroma-scene-v1`; "itself" is `GENOMA_NO_SCENE=1`,
+   Bioma drawing its surfaces and Stroma compositing their buffers, which
+   has no glass yet (Stroma does not offer `ext-background-effect`). So the
+   fair pair is lists without glass (`STROMA_NO_GLASS=1`) against itself.
+
+   | Phase | Lists, glass | Lists, no glass | Itself, no glass |
+   |---|---|---|---|
+   | at rest (organisms moving) | 7.1 + 0.9 = 8.0 % | 3.3 + 1.4 = **4.7 %** | 2.1 + 3.2 = **5.3 %** |
+   | clock cell opening and closing | 11.0 + 2.2 = 13.2 % | 4.9 + 3.4 = **8.3 %** | 2.5 + 6.0 = **8.5 %** |
+   | a live window (vkcube) under the cells | 9.4 + 0.9 = 10.3 % | 4.2 + 1.5 = **5.7 %** | 3.2 + 3.3 = **6.5 %** |
+   | Stroma's render thread a frame | 1.04–1.65 ms | 0.38–0.61 ms | 0.22–0.34 ms (Bioma draws the rest) |
+   | VRAM, Stroma + Bioma | 287 + 194 MB | 146 + 2 MB | 578 + 537 MB |
+   | memory (PSS), Stroma + Bioma | 51 + 82 MB | 39 + 82 MB | 24 + 87 MB |
+
+   (Stroma + Bioma CPU; VRAM from the processes' DRM fdinfo, where a buffer
+   imported by Stroma from Bioma counts in both, so "itself" is inflated;
+   Bioma's 194 MB with glass against 2 MB without is unexplained yet.)
+
+   What it says. **Lists cost no more than pixels**: a little less CPU in
+   all, the work moved from Bioma to Stroma. **VRAM drops by hundreds of
+   megabytes**: Bioma keeps no swapchains for its full-screen surfaces.
+   **The glass is what costs**, 3.5–6 % of a core and about 0.7 ms on the
+   GPU a frame, because the frost is made again on every frame in which
+   what is under it moved (here the organisms) and its key is found by
+   walking the list under it each frame. It is also what Bioma cannot have
+   on its own; making it cheap is phase 1's work (the frost kept while what
+   is under it holds still, the walk replaced by damage Stroma already
+   knows, the blur at a lower resolution as compositors do).

@@ -54,7 +54,7 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | screenshot <file.png> | action <action …>";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | screenshot <file.png> | action <action …>";
 
 /// `stroma msg …`: the request sent, the answer printed as JSON.
 pub fn client(args: &[String]) -> i32 {
@@ -63,6 +63,7 @@ pub fn client(args: &[String]) -> i32 {
         Some("windows") => Request::Windows,
         Some("monitors") => Request::Monitors,
         Some("frames") => Request::Frames,
+        Some("stats") => Request::Stats,
         Some("screenshot") if args.len() == 2 => {
             let p = std::path::Path::new(&args[1]);
             let p = if p.is_absolute() { p.to_owned() } else { std::env::current_dir().unwrap_or_default().join(p) };

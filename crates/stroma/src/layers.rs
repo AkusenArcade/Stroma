@@ -66,7 +66,9 @@ impl App {
                 let (gx, gy) = (geo.loc.x as f32, geo.loc.y as f32);
                 let id = layer.wl_surface().id();
                 if let Some(shown) = self.scene_protocol.shown.get(&id) {
-                    for b in &shown.blurs {
+                    // STROMA_NO_GLASS: for measuring what the frost costs.
+                    let blurs = if std::env::var_os("STROMA_NO_GLASS").is_some() { &[][..] } else { &shown.blurs[..] };
+                    for b in blurs {
                         crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], crate::app::GLASS);
                     }
                     list.split();

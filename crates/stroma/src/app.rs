@@ -82,6 +82,8 @@ pub struct App {
     grow: Timing,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
+    /// For `stats`: frames, render time summed, since when.
+    tally: (u64, f64, Instant),
 }
 
 fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
@@ -158,6 +160,7 @@ impl App {
             // Until the timing set comes from Bioma (phase 5): its spring.
             grow: Timing { duration: 0.0, curve: Curve::LINEAR, delay: 0.0, spring: Some(Spring { stiffness: 180.0, damping: 22.0, mass: 1.0 }) },
             frames: 0,
+            tally: (0, 0.0, Instant::now()),
         };
         app.bind_keys();
         app.resize(size.0, size.1);
@@ -585,6 +588,17 @@ impl App {
                     .collect(),
             )),
             Request::Frames => Ok(Reply::Frames(self.frames)),
+            Request::Stats => {
+                let s = self.renderer.stats();
+                let (frames, render, since) = std::mem::replace(&mut self.tally, (0, 0.0, Instant::now()));
+                Ok(Reply::Stats(stroma_ipc::Stats {
+                    frames,
+                    seconds: since.elapsed().as_secs_f64(),
+                    render_ms: render / frames.max(1) as f64,
+                    textures: s.textures,
+                    texture_bytes: s.texture_bytes,
+                }))
+            }
             Request::Screenshot(path) => self.screenshot(&path).map(|_| Reply::Done),
             Request::Action(a) => {
                 self.run(a);
@@ -649,6 +663,10 @@ impl App {
         }
         self.backend.presented(now);
         self.frames += 1;
+        // The render thread's last frame: one behind, as good for an average.
+        let render = self.renderer.stats().surfaces.get(&SCREEN).map_or(0.0, |s| s.render_ms);
+        self.tally.0 += 1;
+        self.tally.1 += f64::from(render);
         let time = self.start.elapsed();
         let output = self.server.output.clone();
         for win in self.windows.values().filter(|w| w.mapped) {
