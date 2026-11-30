@@ -502,3 +502,51 @@ impl Drop for Killed {
         let _ = self.0.wait();
     }
 }
+
+#[test]
+fn a_popup_past_the_screens_edge_is_flipped_and_drawn() {
+    let mut s = Stroma::start();
+    s.window();
+    let c = s.client(&["--popup", "300", "200"]);
+    let line = c.wait_for("popup ", Duration::from_secs(5));
+    let n: Vec<f64> = line.split_whitespace().skip(1).map(|v| v.parse().unwrap()).collect();
+    s.settle();
+    let win = s.windows().into_iter().find(|w| w.focused).unwrap();
+    let (x, y) = (win.place[0] + n[0], win.place[1] + n[1]);
+    // Anchored at the window's right edge it would end past the screen's;
+    // flipped, it grows leftwards from there instead.
+    assert_eq!((n[2], n[3]), (300.0, 200.0));
+    assert!(x + n[2] <= 1920.0, "kept on the screen: {line}, window at {:?}", win.place);
+    assert!(n[0] < win.place[2] - 1.0, "flipped to the left of its anchor: {line}");
+    // Drawn where it was placed, over its window.
+    let shot = s.dir.join("shot.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgba8();
+    let px = img.get_pixel((x + 150.0) as u32, (y + 100.0) as u32).0;
+    assert_eq!(&px[..3], &[0x40, 0xc0, 0x40], "the popup's green at its centre");
+}
+
+#[test]
+fn a_grabbing_popup_closes_on_a_press_elsewhere() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start();
+    let first = s.window();
+    let c = s.client(&["--popup", "200", "150", "--grab"]);
+    s.settle();
+    let centre = |s: &Stroma, id: Option<u64>| {
+        let w = s.windows().into_iter().find(|w| id.map_or(w.focused, |id| w.id == id)).unwrap();
+        (w.place[0] + w.place[2] / 2.0, w.place[1] + w.place[3] / 2.0)
+    };
+    let click = |s: &Stroma, (x, y): (f64, f64)| {
+        s.input(Input::Motion { x, y });
+        s.input(Input::Button { button: BTN_LEFT, pressed: true });
+        s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    };
+    click(&s, centre(&s, None));
+    c.wait_for("pressed", Duration::from_secs(2));
+    c.wait_for("popup ", Duration::from_secs(2));
+    s.settle();
+    // A press on the other window: the grab ends, the popup is dismissed.
+    click(&s, centre(&s, Some(first)));
+    c.wait_for("popup done", Duration::from_secs(2));
+}

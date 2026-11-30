@@ -3,11 +3,16 @@
 //! measured without depending on any program installed.
 //!
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
-//!                      [--bar HEIGHT]
+//!                      [--bar HEIGHT] [--popup W H [--grab]]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
-//! zone), as a shell's bar would.
+//! zone), as a shell's bar would. `--popup` opens a popup of W × H once
+//! the window is configured, anchored at its right edge 20 down, growing
+//! right and down, allowed to flip and slide: it says `popup X Y W H` (its
+//! place from the window's corner) at each configure, and `popup done`
+//! when the compositor closes it. With `--grab` the popup waits for a press
+//! on the window and grabs with it, as a menu does (`pressed` is said).
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -25,16 +30,21 @@ use smithay_client_toolkit::{
         WaylandSurface,
         wlr_layer::{Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
-            XdgShell,
+            XdgPositioner, XdgShell, XdgSurface,
+            popup::{Popup, PopupConfigure, PopupHandler},
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
+    seat::{
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
 };
 use smithay_client_toolkit::reexports::client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_output, wl_shm, wl_surface},
+    protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
 /// What the client is to the compositor.
@@ -71,6 +81,15 @@ struct Client {
     animated: u64,
     configured: bool,
     exit: bool,
+    compositor: CompositorState,
+    xdg: XdgShell,
+    /// The popup to open, its size; then the popup and the size it got.
+    popup_wanted: Option<(u32, u32)>,
+    popup: Option<(Popup, (u32, u32))>,
+    /// `--grab`: the popup opens on a press and grabs with it.
+    grab: bool,
+    seats: SeatState,
+    pointer: Option<wl_pointer::WlPointer>,
 }
 
 fn main() {
@@ -108,6 +127,7 @@ fn main() {
         }
     };
     let pool = SlotPool::new(256 * 256 * 4, &shm).expect("a shm pool");
+    let popup_wanted = args.iter().position(|a| a == "--popup").and_then(|i| Some((args.get(i + 1)?.parse().ok()?, args.get(i + 2)?.parse().ok()?)));
     let mut client = Client {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -121,6 +141,13 @@ fn main() {
         animated: 0,
         configured: false,
         exit: false,
+        compositor,
+        xdg,
+        popup_wanted,
+        popup: None,
+        grab: args.iter().any(|a| a == "--grab"),
+        seats: SeatState::new(&globals, &qh),
+        pointer: None,
     };
     while !client.exit {
         if queue.blocking_dispatch(&mut client).is_err() {
@@ -221,7 +248,96 @@ impl Client {
                 self.animate = self.animate_for.map(|d| Instant::now() + d);
             }
             self.draw(qh);
+            if first && !self.grab {
+                self.open_popup(qh, None);
+            }
         }
+    }
+}
+
+impl Client {
+    fn open_popup(&mut self, qh: &QueueHandle<Client>, grab: Option<(&wl_seat::WlSeat, u32)>) {
+        use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity};
+        let (Some((w, h)), Shell::Window(window)) = (self.popup_wanted.take(), &self.shell) else { return };
+        let p = XdgPositioner::new(&self.xdg).expect("a positioner");
+        p.set_size(w as i32, h as i32);
+        p.set_anchor_rect(self.size.0 as i32 - 1, 20, 1, 1);
+        p.set_anchor(A::TopRight);
+        p.set_gravity(Gravity::BottomRight);
+        p.set_constraint_adjustment(C::FlipX | C::SlideY | C::SlideX);
+        // The grab goes before the first commit, as the protocol wants.
+        let surface = smithay_client_toolkit::compositor::Surface::new(&self.compositor, qh).expect("a surface");
+        let popup = Popup::from_surface(Some(window.xdg_surface()), &p, qh, surface, &self.xdg).expect("a popup");
+        if let Some((seat, serial)) = grab {
+            popup.xdg_popup().grab(seat, serial);
+        }
+        popup.wl_surface().commit();
+        self.popup = Some((popup, (w, h)));
+    }
+
+    fn draw_popup(&mut self) {
+        let Some((popup, (w, h))) = &self.popup else { return };
+        let (w, h) = (*w, *h);
+        let (buffer, canvas) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).expect("a buffer");
+        canvas[..4].copy_from_slice(&[0x40, 0xc0, 0x40, 0xff]);
+        let mut filled = 4;
+        while filled < canvas.len() {
+            let n = filled.min(canvas.len() - filled);
+            canvas.copy_within(..n, filled);
+            filled += n;
+        }
+        let surface = popup.wl_surface();
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        buffer.attach_to(surface).expect("attached");
+        surface.commit();
+    }
+}
+
+impl SeatHandler for Client {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, c: Capability) {
+        if c == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, _: Capability) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for Client {
+    fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for e in events {
+            if let PointerEventKind::Press { serial, .. } = e.kind
+                && &e.surface == self.shell.wl_surface()
+            {
+                println!("pressed");
+                if self.grab && self.popup.is_none() && self.popup_wanted.is_some() {
+                    let seat = self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer));
+                    let _ = pointer;
+                    if let Some(seat) = seat {
+                        self.open_popup(qh, Some((&seat, serial)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl PopupHandler for Client {
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup, c: PopupConfigure) {
+        println!("popup {} {} {} {}", c.position.0, c.position.1, c.width, c.height);
+        if let Some((_, size)) = &mut self.popup {
+            *size = (c.width.max(1) as u32, c.height.max(1) as u32);
+        }
+        self.draw_popup();
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup) {
+        println!("popup done");
+        self.popup = None;
     }
 }
 
@@ -236,6 +352,6 @@ impl ProvidesRegistryState for Client {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 smithay_client_toolkit::delegate_dispatch2!(Client);

@@ -10,6 +10,7 @@ mod backend;
 mod feed;
 mod ipc;
 mod layers;
+mod popups;
 mod scene;
 mod server;
 mod surfaces;

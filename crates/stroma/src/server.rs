@@ -191,6 +191,9 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
+        if self.popup_committed(&root) {
+            return;
+        }
         // A layer surface: placed again by its anchors, margins and size,
         // and configured the first time.
         let output = self.server.output.clone();
@@ -232,11 +235,19 @@ impl XdgShellHandler for App {
         self.window_closed(surface.wl_surface());
     }
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
-        let _ = surface.send_configure();
+        App::new_popup(self, surface, positioner);
     }
-    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
-    fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+        if let Some(seat) = Seat::<App>::from_resource(&seat) {
+            self.grab_popup(surface, &seat, serial);
+        }
+    }
+    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+        self.reposition_popup(surface, positioner, token);
+    }
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.popup_gone(surface.wl_surface());
+    }
 }
 
 // Stroma draws no decorations, ever: the client is told the server does,

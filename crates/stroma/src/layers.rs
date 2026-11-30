@@ -136,25 +136,10 @@ impl App {
                     }
                 } else if let Some(parts) = self.layer_parts.get(&id) {
                     for p in parts {
-                        list.push_image(Image {
-                            key: p.key,
-                            pixels: Default::default(),
-                            width: p.size.0 as u32,
-                            height: p.size.1 as u32,
-                            origin: [gx + p.at.0, gy + p.at.1],
-                            size: [p.size.0, p.size.1],
-                            uv: [0.0, 0.0, 1.0, 1.0],
-                            radius: 0.0,
-                            alpha: 1.0,
-                            clip: Rect::NO_CLIP,
-                            fade: [0.0; 4],
-                            transform: Rect::IDENTITY,
-                            filter: Image::NO_FILTER,
-                            mask: None,
-                            blend: if p.opaque { Image::OPAQUE } else { 0 },
-                        });
+                        crate::popups::push_part(list, p, (gx, gy));
                     }
                 }
+                self.draw_popups(list, layer.wl_surface(), Some((gx as f64, gy as f64)));
             }
         }
     }

@@ -98,6 +98,7 @@ pub struct App {
     pub rendered_tx: Option<smithay::reexports::calloop::channel::Sender<Instant>>,
     /// The connections reading the event stream.
     pub subscribers: crate::ipc::Subscribers,
+    pub popups: crate::popups::Popups,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -185,6 +186,7 @@ impl App {
             last_frame: None,
             rendered_tx: None,
             subscribers: Default::default(),
+            popups: Default::default(),
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -265,6 +267,23 @@ impl App {
         self.space.open(id);
         self.order();
         self.arrange();
+    }
+
+    /// Where a window's geometry has its corner on the screen, as last
+    /// drawn (its frame may be moving).
+    pub fn window_origin(&self, root: &WlSurface) -> Option<(f64, f64)> {
+        let w = &self.windows[&self.window_of(root)?];
+        let e = self.scene.extent(w.frame)?;
+        Some((e[0] as f64, e[1] as f64))
+    }
+
+    /// Where a window's geometry will have its corner on the screen once
+    /// its frame has arrived: where the layout puts it.
+    pub fn window_home(&self, root: &WlSurface) -> Option<(f64, f64)> {
+        let id = self.window_of(root)?;
+        let view = self.view();
+        let r = self.space.arrange().into_iter().find(|p| p.window == id)?.rect;
+        Some(((r.x - view.x).round(), (r.y - view.y).round()))
     }
 
     fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
@@ -468,8 +487,9 @@ impl App {
         // Over the windows: overlay and top layers; then the windows; then
         // what is under them.
         let output = self.server.output.clone();
-        let target = match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
-            Some((surface, at, _)) => Some((surface, at)),
+        let popup = self.popup_under(x, y);
+        let target = match popup.or_else(|| crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]).map(|(s, at, _)| (s, at))) {
+            Some((surface, at)) => Some((surface, at)),
             None => {
                 let under = self.under(x, y);
                 if self.config.config().input.focus_follows_mouse
@@ -494,7 +514,7 @@ impl App {
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
-        if pressed {
+        if pressed && self.popup_under(x, y).is_none() {
             let output = self.server.output.clone();
             match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
                 // A layer surface that takes the keyboard (a launcher, a
@@ -761,11 +781,17 @@ impl App {
     fn composed(&mut self) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
         let (w, h) = self.size;
+        self.forget_popup_places();
         let mut list = self.ground.draw_list(1.0);
         self.draw_layers(&mut list, &[Layer::Background, Layer::Bottom]);
         self.scene.layout(Some(w as f32), Some(h as f32));
         list.split();
         list.append(self.scene.draw_list(1.0));
+        // The windows' popups over every window, under the top layers.
+        let roots: Vec<WlSurface> = self.windows.values().filter(|w| w.mapped).map(|w| w.toplevel.wl_surface().clone()).collect();
+        for root in &roots {
+            self.draw_popups(&mut list, root, None);
+        }
         self.draw_layers(&mut list, &[Layer::Top, Layer::Overlay]);
         if let Some(fed) = &self.feed.list {
             let [x, y] = self.feed.at;
