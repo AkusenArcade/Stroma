@@ -1,0 +1,25 @@
+[package]
+name = "protoma-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+genoma-core = { path = "../genoma/crates/genoma-core" }
+genoma-scene = { path = "../genoma/crates/genoma-scene" }
+genoma-render = { path = "../genoma/crates/genoma-render" }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop"] }
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+env_logger = "0.11"
+log = "0.4"
+gbm = { version = "0.18", features = ["drm-support"] }
+drm = "0.14"
+rustix = { version = "1", features = ["event", "fs"] }
+
+[workspace]
+
+[profile.release]
+debug = "line-tables-only"
+
+[patch.crates-io]
+taffy = { path = "../genoma/vendor/taffy" }

@@ -1,0 +1,4 @@
+# The prototype's Genoma: a git worktree of the Genoma repository (branch
+# protoma-prototype), not part of this repository.
+/genoma/
+target/

@@ -1,0 +1,245 @@
+# Stroma — the plan
+
+2026-11-30. Written from `questions.md` (nine rounds, all answered) and
+`prototype.md`. Where this plan and an answer there disagree, the answer wins
+and this file is wrong.
+
+Stroma is the suite's compositor: the supporting tissue the windows and
+Bioma's cells live in. Smithay speaks the protocols, Genoma's renderer draws
+the pixels, Bioma is a separate process that sends its scene. It is made
+above all for gaming, streaming and content creation, and it is the fourth
+peer of niri, Hyprland and Umbriel: Bioma has here only what is impossible
+elsewhere.
+
+## Principles that shape every phase
+
+- **The model is designed in from the start, even where it is shown later.**
+  Retrofitting it would mean redoing the core, as an override layer would
+  have meant redoing Bioma's config loading:
+  - *Space*: one plane; monitors are cameras on it; workspaces are rooms on
+    the plane, in a line across the monitor's scrolling axis. Phase 1 shows
+    one camera per monitor sitting still on one room, but positions are plane
+    coordinates from the first line of code. This is what the map (phase 8)
+    needs.
+  - *Layout*: a room holds **zones**, each with a layout, an orientation and a
+    share; a layout is code that places windows inside one zone. Phase 1 has
+    one zone and scrolling; nothing assumes there is only one.
+  - *Changes*: every placement change (move, resize, send, bind, zone change)
+    is a recorded transaction, so undo (phase 9) is a walk back the log, not a
+    rewrite.
+  - *Selection*: what an action applies to is a set of windows, usually of
+    one. Multi-selection and tissues (phase 9) then cost no new paths.
+- **At rest: zero frames, zero wake-ups. In motion: never a dropped frame at
+  165 Hz.** Measured in tests, not hoped for.
+- **Everything works without Bioma.** Keybinds, config, pointer, wallpaper
+  (a plain image), permissions fall back to Stroma's own. If Bioma dies, the
+  session goes on.
+- **Config is declarative TOML.** Bioma's Settings write their own included
+  file; the user's file wins; a broken file keeps the last good config and
+  says so. Luau comes later, for layouts as scripts.
+- **Gestures follow the fingers and take flicks**; the travel of a gesture is
+  fixed in finger distance, never scaled by what it moves.
+- **Each phase ends with something he can try**, nested first, then on the
+  machine. Nothing is merged that has not been measured.
+
+## Phases
+
+Estimates are working weeks, offscreen verification included; his own test
+stays his. The total is many months, as round 1 said; the order puts what he
+needs to live in it first, then what nobody else has.
+
+### 0. Foundations — 2 weeks
+
+- Repository, GPL-3, crate layout: `stroma` (the compositor), `stroma-msg`
+  (IPC client), `stroma-config`.
+- **Genoma cut in two**: its renderer usable in-process by a compositor, with
+  no Wayland client side (the prototype's `external.rs` lands in Genoma's main
+  branch as a real feature; the `protoma-prototype` branch is then retired).
+- **The scene protocol experiment** (prototype.md: "the next thing to try,
+  before KMS"): Bioma sends Stroma its scene, not pixels; one cell and one
+  window drawn in one frame from two processes. It decides how Genoma's scene
+  crosses the process boundary.
+- Backends: nested (a window in the current session) and headless.
+- Test harness: headless run with recorded input; a dropped frame or a frame
+  at rest is a failing test.
+- Config loader (TOML, include, last good config) and `stroma msg` with
+  niri-like JSON.
+
+### 1. A desktop, nested — 3 weeks
+
+- xdg-shell complete (popups, positioners, constraints), layer-shell,
+  viewporter, fractional scale, decorations refused (none, ever).
+- The space model with one zone of **scrolling** per room; dynamic rooms,
+  named ones declared in config.
+- Keyboard: any xkb layout, compose, num lock on by default; keybinds from
+  config, hot-reloaded; **modes** (submaps) for families such as resize and
+  move.
+- Pointer: focus follows mouse and warp (both on, both settable), XCursor
+  theme drawn by Stroma.
+- New windows open where the pointer is, unless a rule says otherwise;
+  floating windows above the tiling, centred, moved by hand.
+- **Every protocol Bioma uses**: `ext-background-effect`, layer-shell,
+  data-control, session-lock, idle notify and inhibit, gamma, output
+  management, foreign-toplevel, screencopy / image-copy-capture, virtual
+  keyboard and pointer.
+- Bioma's `services/compositor` gains Stroma as its fourth peer (IPC, events).
+- **Done when**: Bioma runs nested on Stroma with its cells, glass and
+  keybinds, and nothing in it says "unsupported".
+
+### 2. On the machine — 4 weeks
+
+- DRM/KMS through Smithay with libseat and udev: hotplug, several monitors,
+  modes, fractional scale per monitor, rotation, page flips paced at 165 Hz
+  and 120 Hz side by side without slowing each other.
+- **Explicit sync**: the client's fence waited without blocking the frame,
+  the buffer's fence handed to the display (raw Vulkan through wgpu-hal: the
+  one hard part the prototype left).
+- Direct scanout of fullscreen windows, hardware cursor plane, tearing per
+  window (`tearing-control`), VRR per monitor: off, always, fullscreen only.
+- Render GPU: the discrete one on desktops. Multi-plane modifiers.
+- Session: a greeter entry, systemd units, the lock as its own process with
+  its guard (as Bioma does now).
+- **Done when**: he logs into Stroma from the greeter and works an hour on
+  both screens with no dropped frame and nothing at rest.
+
+### 3. Living in it — 4 weeks
+
+This phase ends with the **daily driver**: the point from which he can use
+Stroma instead of niri/Umbriel, and the first public test package.
+
+- **XWayland built in**, started at the first X11 client (Smithay's xwayland
+  + X11Wm), sharp at fractional scale (Xft.dpi / GDK_SCALE set by Stroma);
+  clipboard and drag between X11 and Wayland.
+- **dwindle** beside scrolling; layout chosen per monitor and per room;
+  layout orientation independent of monitor orientation.
+- Window rules in config (app id, title, kind, monitor), written by a STROMA
+  page in Bioma's Settings, as for the other compositors.
+- **Games**: pointer lock and confine honoured by default, a keybind that
+  always frees the pointer; relative pointer; fifo, commit timing,
+  content type, presentation time; fullscreen at start, at the right
+  resolution (round 1: Proton's Wayland driver, Street Fighter's locked frame
+  rate). Parity on every path: native Wayland, XWayland, Proton, gamescope
+  nested, emulators; overlays (MangoHud, Steam, Discord) work.
+- **Capture**: Stroma's own portal backend for ScreenCast, RemoteDesktop and
+  GlobalShortcuts, its picker drawn by Bioma; **hidden windows captured at
+  60 fps at least**, at their own size; obs-vkcapture and per-app audio
+  checked; libei, wayvnc, lan-mouse work.
+- Permissions (capture, input injection, clipboard) asked by dialogs Bioma
+  draws, like its polkit agent; Stroma's own when Bioma is absent.
+- Optional session restore (applications and places).
+- **Done when** the five things of round 1 work: games hold their frame rate
+  and the mouse natively; a file dragged through the overview lands where he
+  means; a vertical strip on a vertical screen; touch lands on the touch
+  screen; Bioma loses nothing.
+
+### 4. HDR, colour, GPUs — 3 weeks
+
+- Genoma's pipelines by format (one HDR screen beside an SDR one), 10-bit
+  scanout, PQ / BT.2020 with metadata, `color-management-v1` for clients,
+  SDR brightness per monitor. Umbriel's handling is the reference.
+- Captures of an HDR screen tone-mapped to SDR, so they look as the screen
+  does.
+- ICC profiles per monitor.
+- Hybrid laptops: integrated GPU on battery, discrete on mains, the renderer
+  rebuilt and every client buffer re-imported on the switch (to be measured
+  on the RTX 3060 laptop, whose panel hangs off the iGPU). NVIDIA.
+
+### 5. Bioma's look on windows — 3 weeks
+
+- Windows drawn as cells: frosted glass, the lit coloured border, Bioma's
+  radius; the focused window less transparent with its border at full colour
+  (settable); gaps from Settings or config.
+- Windows grow from the pointer and leave toward it; content leaves before
+  its shape.
+- One timing source shared with Bioma; settable in Stroma's config alone.
+- **Resize trials (question 24)**: stretched old frame, crossfade, hold, and
+  shape-first with content fading in, side by side; he chooses.
+- The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
+  texture); a plain image or colour without Bioma.
+
+### 6. Gestures, touch, zoom — 2 weeks
+
+- Trackpad: two-finger scroll, pinch zoom, three-finger swipe between columns,
+  four-finger swipe to the overview, three-finger tap opens the scratchpad,
+  four-finger tap free. All following the fingers, all taking flicks.
+- Touch: edge swipe for the scratchpad, three fingers for columns, drag, long
+  press for the right button, four fingers up for the overview, pinch zoom.
+- **Native zoom** following the pointer, driven from Bioma's utility cell and
+  a keybind (the zoom postponed on the other compositors arrives here first).
+- The accessibility list written and scheduled (sticky keys, colour filters,
+  screen reader, reduced motion).
+
+### 7. Stroma's layouts — 4 weeks
+
+- **Zones** made visible: two layouts side by side in a room (a dwindle beside
+  a narrow vertical strip), the border between them dragged, windows moved
+  between zones by drag or keybind.
+- **Center Focus**: a main window of fixed width in the centre, two wings of
+  vertical stacks; a wing window taking focus swaps with the centre.
+- **Stage**: one window at an exact pixel size (the game, OBS's scene, e.g.
+  1920×1080 unscaled), the rest around it.
+- **Rack**: a parent application's child windows (plugins, palettes) lined up
+  beside it instead of floating, leaving with it.
+- **Reference**: a zone of live thumbnails that grow under the pointer
+  without taking focus.
+- **Scratchpad**: a layer from the left edge (the bottom on a vertical
+  screen), about half the screen, scrolling inside, several of them, the same
+  on every monitor; over the room, never pushing it; while a window is dragged
+  it shrinks to a strip or turns transparent so the window can land anywhere
+  below; a game's pointer grab taken away while it is open and given back.
+- Tabs and window groups, managed by Stroma so every shell has them.
+
+### 8. The map — 4 weeks
+
+The candidate killer feature.
+
+- The plane shown: a continuous zoom from one window to every room of every
+  monitor, by wheel with a keybind or by pinch, stopping anywhere.
+- The camera moves only when asked: a dragged window near the screen's edge,
+  a pan gesture or key, focus going to a window out of view. Never by
+  following the pointer at rest.
+- Rooms with Bioma's radius on the wallpaper; a number on each window to
+  focus it by key; type to find a window; scratchpads shown; windows moved by
+  drag between rooms.
+- **Borders lit by the dragged window** as it nears them: the light says how
+  close.
+- The overview of the other compositors is simply the far end of the zoom.
+
+### 9. Tissues, undo, capture of a room — 3 weeks
+
+- **Multi-selection**: several windows moved together, in place or to another
+  room.
+- **Tissues of windows**: a keybind binds the selected windows into a tissue
+  moved and resized as one; binding looks like cells fusing, unbinding like
+  mitosis.
+- **Compositor undo**: placement and layout changes walked back step by step.
+- **A room as a capture source**: Stroma renders a chosen room offscreen at
+  its own resolution and offers it as a PipeWire stream, shown or not; with
+  Stage and OBS Touch Control.
+
+## Later, or maybe
+
+- Activity memory: things used together drawn near; "as yesterday at 18"
+  (explore in detail when it is built).
+- Focus that breathes (maybe). Per-app retint by shader (needs examples).
+- Layouts as Luau scripts, hot-reloaded (not v1).
+- A game kept visible as a live picture in a Bioma cell. Gamescope's features
+  (FSR, integer scaling) if ever needed. A compositor game mode only if
+  Bioma's performance mode proves not enough.
+- Exclusion from capture. Pen, gamepad, MIDI and macro pads beyond what
+  applications already do.
+- Windows contracted into capsules: dropped unless users ask.
+
+## Outside Stroma, from the same rounds
+
+In Bioma's "Nuove idee" (his vault), so they work on every compositor: the
+latency cell; presenter tools in the utility cell (drawing on the screen,
+pointer highlight, keys shown).
+
+## Open questions carried forward
+
+- What Genoma's cut looks like (phase 0 decides it).
+- Changing the render GPU at runtime: cost to measure (phase 4).
+- Resize behaviour (phase 5 trials).
+- How tabs are drawn when Bioma is absent (phase 7).
+- The repository's publication date and the AUR package (from phase 3).
