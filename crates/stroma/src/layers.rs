@@ -1,0 +1,99 @@
+//! Layer surfaces (bars, cells, wallpapers, launchers): placed by their
+//! anchors and margins on the output, drawn under the windows (background,
+//! bottom) or over them (top, overlay). A surface that sends its content as
+//! a list (`stroma-scene-v1`) is drawn from it, its glass over what is under
+//! it in this same frame; any other from its buffer.
+
+use genoma_render::{DrawList, Image, Rect};
+use smithay::{
+    desktop::{WindowSurfaceType, layer_map_for_output},
+    output::Output,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    wayland::shell::wlr_layer::Layer,
+};
+
+use crate::App;
+
+/// Every layer surface placed again (the output changed size).
+pub fn arrange(output: &Output) {
+    layer_map_for_output(output).arrange();
+}
+
+pub fn surfaces(output: &Output) -> Vec<WlSurface> {
+    layer_map_for_output(output).layers().map(|l| l.wl_surface().clone()).collect()
+}
+
+/// The layer surface at a point of the screen in these layers, the first
+/// listed first: the surface (perhaps a subsurface), its corner on the
+/// screen, and whether it takes the keyboard.
+pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSurface, (f64, f64), bool)> {
+    let map = layer_map_for_output(output);
+    for kind in layers {
+        let Some(layer) = map.layer_under(*kind, (x, y)) else { continue };
+        let Some(geo) = map.layer_geometry(layer) else { continue };
+        let local = (x - geo.loc.x as f64, y - geo.loc.y as f64);
+        if let Some((surface, at)) = layer.surface_under(local, WindowSurfaceType::ALL) {
+            return Some((surface, ((geo.loc.x + at.x) as f64, (geo.loc.y + at.y) as f64), layer.can_receive_keyboard_focus()));
+        }
+    }
+    None
+}
+
+impl App {
+    /// A layer surface drawing its own buffer committed.
+    pub fn layer_committed(&mut self, root: &WlSurface) {
+        let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
+        self.layer_parts.insert(root.id(), parts);
+        self.layers_dirty = true;
+        self.backend.redraw();
+    }
+
+    pub fn layer_gone(&mut self, surface: &WlSurface) {
+        self.layer_parts.remove(&surface.id());
+        self.scene_protocol.forget_surface(&surface.id());
+        self.surfaces.forget_surface(&self.renderer, surface);
+        self.layers_dirty = true;
+        self.backend.redraw();
+    }
+
+    /// The layer surfaces of these layers drawn onto `list`, in order.
+    pub fn draw_layers(&self, list: &mut DrawList, which: &[Layer]) {
+        let viewport = [self.size.0 as f32, self.size.1 as f32];
+        let map = layer_map_for_output(&self.server.output);
+        for kind in which {
+            for layer in map.layers_on(*kind) {
+                let Some(geo) = map.layer_geometry(layer) else { continue };
+                let (gx, gy) = (geo.loc.x as f32, geo.loc.y as f32);
+                let id = layer.wl_surface().id();
+                if let Some(shown) = self.scene_protocol.shown.get(&id) {
+                    for b in &shown.blurs {
+                        crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], crate::app::GLASS);
+                    }
+                    list.split();
+                    // `shifted` takes away: the list's corner goes to the surface's.
+                    list.append(shown.list.clone().shifted(-gx, -gy));
+                } else if let Some(parts) = self.layer_parts.get(&id) {
+                    for p in parts {
+                        list.push_image(Image {
+                            key: p.key,
+                            pixels: Default::default(),
+                            width: p.size.0 as u32,
+                            height: p.size.1 as u32,
+                            origin: [gx + p.at.0, gy + p.at.1],
+                            size: [p.size.0, p.size.1],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            radius: 0.0,
+                            alpha: 1.0,
+                            clip: Rect::NO_CLIP,
+                            fade: [0.0; 4],
+                            transform: Rect::IDENTITY,
+                            filter: Image::NO_FILTER,
+                            mask: None,
+                            blend: if p.opaque { Image::OPAQUE } else { 0 },
+                        });
+                    }
+                }
+            }
+        }
+    }
+}

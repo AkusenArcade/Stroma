@@ -9,6 +9,8 @@ mod app;
 mod backend;
 mod feed;
 mod ipc;
+mod layers;
+mod scene;
 mod server;
 mod surfaces;
 
@@ -19,7 +21,6 @@ use std::{
 
 pub use app::App;
 use genoma_render::{Renderer, SurfaceId, cosmic_text::FontSystem};
-use genoma_scene::Scene;
 use smithay::reexports::{
     calloop::{EventLoop, channel},
     wayland_server::{Display, protocol::wl_buffer::WlBuffer},
@@ -103,8 +104,7 @@ fn run(o: Options) -> Result<(), String> {
     let socket_path = stroma_ipc::socket_path(&server.socket);
     let startup = config.config().startup.clone();
     let feed_path = socket_path.with_file_name(format!("stroma-scene.{}.sock", server.socket));
-    let feed = feed::Feed::new(fonts.clone());
-    let mut app = App::new(server, backend, renderer, Scene::new(fonts), surfaces::Surfaces::new(done), config, socket_path.clone(), feed, size);
+    let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), size);
     ipc::listen(&events.handle(), &socket_path)?;
     feed::listen(&events.handle(), &feed_path)?;
     log::info!("scene feed: {}", feed_path.display());

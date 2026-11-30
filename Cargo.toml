@@ -26,6 +26,9 @@ log = "0.4"
 rustix = { version = "1", features = ["event", "fs"] }
 # Smithay's own, with signals: SIGTERM and SIGINT end the loop cleanly.
 calloop = { version = "0.14", features = ["signals"] }
+# The scene protocol's code, made from protocol/stroma-scene-v1.xml.
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
 
 [profile.release]
 debug = "line-tables-only"

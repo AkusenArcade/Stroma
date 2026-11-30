@@ -5,6 +5,7 @@ use smithay::{
     backend::allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
     delegate_xdg_shell,
+    desktop::{LayerSurface as MappedLayer, WindowSurfaceType, layer_map_for_output},
     input::{Seat, SeatHandler, SeatState, keyboard::XkbConfig, pointer},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -178,6 +179,11 @@ impl CompositorHandler for App {
         &client.get_data::<ClientState>().expect("every client is inserted with its state").compositor
     }
     fn commit(&mut self, surface: &WlSurface) {
+        let client = self.server.handle.get_client(surface.id()).ok().map(|c| c.id());
+        if self.scene_protocol.commit(client, surface) {
+            self.layers_dirty = true;
+            self.backend.redraw();
+        }
         if is_sync_subsurface(surface) {
             return;
         }
@@ -185,6 +191,21 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
+        // A layer surface: placed again by its anchors, margins and size,
+        // and configured the first time.
+        let output = self.server.output.clone();
+        let mut map = layer_map_for_output(&output);
+        if let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL).cloned() {
+            map.arrange();
+            let first = !initial_sent(&layer);
+            if first {
+                layer.layer_surface().send_configure();
+            }
+            drop(map);
+            self.layer_committed(&root);
+            return;
+        }
+        drop(map);
         if let Some(t) = self.server.xdg.toplevel_surfaces().iter().find(|t| t.wl_surface() == &root).cloned()
             && !t.is_initial_configure_sent()
         {
@@ -284,14 +305,40 @@ impl ServerDndGrabHandler for App {
 }
 impl OutputHandler for App {}
 
-// Configured so Genoma's programs start; drawn in phase 1.
+// Bars, cells and wallpapers: placed by anchors and margins, drawn under or
+// over the windows by their layer.
 impl WlrLayerShellHandler for App {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.server.layers
     }
-    fn new_layer_surface(&mut self, surface: LayerSurface, _: Option<WlOutput>, _: Layer, _: String) {
-        surface.send_configure();
+    fn new_layer_surface(&mut self, surface: LayerSurface, _: Option<WlOutput>, _: Layer, namespace: String) {
+        // One output today: every layer surface goes on it. Configured on its
+        // first commit, once its size and anchors are known.
+        let layer = MappedLayer::new(surface, namespace);
+        if let Err(e) = layer_map_for_output(&self.server.output).map_layer(&layer) {
+            log::error!("layer surface: {e}");
+        }
     }
+
+    fn layer_destroyed(&mut self, surface: LayerSurface) {
+        let output = self.server.output.clone();
+        let mut map = layer_map_for_output(&output);
+        let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();
+        if let Some(layer) = layer {
+            map.unmap_layer(&layer);
+        }
+        drop(map);
+        self.layer_gone(surface.wl_surface());
+    }
+}
+
+/// Whether a layer surface has had its first configure.
+fn initial_sent(layer: &MappedLayer) -> bool {
+    smithay::wayland::compositor::with_states(layer.wl_surface(), |s| {
+        s.data_map
+            .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceData>()
+            .is_some_and(|d| d.lock().is_ok_and(|d| d.initial_configure_sent))
+    })
 }
 
 delegate_layer_shell!(App);

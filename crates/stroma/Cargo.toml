@@ -21,3 +21,5 @@ env_logger.workspace = true
 log.workspace = true
 rustix.workspace = true
 calloop.workspace = true
+wayland-scanner.workspace = true
+wayland-backend.workspace = true

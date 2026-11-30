@@ -1,0 +1,174 @@
+//! `stroma-scene-v1` (protocol/stroma-scene-v1.xml, docs/scene-protocol.md):
+//! a surface's content arriving as a Genoma draw list, drawn by Stroma in
+//! its own frame instead of the surface's buffer.
+
+use std::{collections::HashMap, os::unix::fs::FileExt};
+
+use genoma_render::{
+    DrawList, Fonts,
+    wire::{Decoder, Kind, Resource},
+};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource as _,
+    backend::{ClientId, ObjectId},
+    protocol::wl_surface::WlSurface,
+};
+
+use crate::App;
+
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, clippy::all)]
+pub mod protocol {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::protocol::*;
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocol/stroma-scene-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("../../protocol/stroma-scene-v1.xml");
+}
+
+use protocol::{stroma_scene_manager_v1::StromaSceneManagerV1, stroma_scene_v1::StromaSceneV1};
+
+/// A surface's list, as its last commit made it.
+pub struct Shown {
+    pub list: DrawList,
+    /// Glass shapes, logical units from the surface's corner: x, y, w, h,
+    /// radius.
+    pub blurs: Vec<[f32; 5]>,
+}
+
+pub struct SceneState {
+    fonts: Fonts,
+    /// Resources are a client's: one decoder each.
+    decoders: HashMap<ClientId, Decoder>,
+    /// Sent, waiting for the surface's commit.
+    pending: HashMap<ObjectId, Vec<u8>>,
+    pub shown: HashMap<ObjectId, Shown>,
+}
+
+impl SceneState {
+    pub fn new(display: &DisplayHandle, fonts: Fonts) -> SceneState {
+        display.create_global::<App, StromaSceneManagerV1, _>(1, ());
+        SceneState { fonts, decoders: HashMap::new(), pending: HashMap::new(), shown: HashMap::new() }
+    }
+
+    /// A surface committed: its pending list, if any, is what it shows now.
+    /// True when something changed.
+    pub fn commit(&mut self, client: Option<ClientId>, surface: &WlSurface) -> bool {
+        let Some(bytes) = self.pending.remove(&surface.id()) else { return false };
+        let Some(decoder) = client.and_then(|c| self.decoders.get_mut(&c)) else { return false };
+        match parse(decoder, &bytes) {
+            Ok(shown) => {
+                self.shown.insert(surface.id(), shown);
+                true
+            }
+            Err(e) => {
+                log::error!("scene: a list refused: {e}");
+                false
+            }
+        }
+    }
+
+    pub fn forget_surface(&mut self, surface: &ObjectId) {
+        self.pending.remove(surface);
+        self.shown.remove(surface);
+    }
+
+    pub fn forget_client(&mut self, client: &ClientId) {
+        self.decoders.remove(client);
+    }
+}
+
+fn parse(decoder: &mut Decoder, b: &[u8]) -> Result<Shown, String> {
+    let n = u32::from_le_bytes(b.get(0..4).ok_or("empty")?.try_into().expect("four bytes")) as usize;
+    let list_at = 4 + n.checked_mul(20).ok_or("too many shapes")?;
+    let shapes = b.get(4..list_at).ok_or("shapes cut short")?;
+    let f = |i: usize| f32::from_le_bytes(shapes[i..i + 4].try_into().expect("four bytes"));
+    let blurs = (0..n).map(|i| [0, 1, 2, 3, 4].map(|k| f(i * 20 + k * 4))).collect();
+    Ok(Shown { list: decoder.decode(&b[list_at..])?, blurs })
+}
+
+/// A sealed memfd's bytes, read from its start whatever its offset.
+fn read(fd: std::os::fd::OwnedFd, size: u32) -> Result<Vec<u8>, String> {
+    // A list is tens of kilobytes; a wallpaper's pixels some tens of MB.
+    if size > 256 << 20 {
+        return Err(format!("{size} bytes is too many"));
+    }
+    let file = std::fs::File::from(fd);
+    let mut buf = vec![0u8; size as usize];
+    file.read_exact_at(&mut buf, 0).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+impl GlobalDispatch<StromaSceneManagerV1, ()> for App {
+    fn bind(_: &mut App, _: &DisplayHandle, _: &Client, resource: New<StromaSceneManagerV1>, _: &(), data: &mut DataInit<'_, App>) {
+        data.init(resource, ());
+    }
+}
+
+impl Dispatch<StromaSceneManagerV1, ()> for App {
+    fn request(
+        app: &mut App,
+        client: &Client,
+        _: &StromaSceneManagerV1,
+        request: protocol::stroma_scene_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        data: &mut DataInit<'_, App>,
+    ) {
+        use protocol::stroma_scene_manager_v1::Request;
+        let scene = &mut app.scene_protocol;
+        match request {
+            Request::GetScene { id, surface } => {
+                data.init(id, surface);
+            }
+            Request::Resource { kind, key_hi, key_lo, fd, size } => {
+                let key = (u64::from(key_hi) << 32) | u64::from(key_lo);
+                let Some(kind) = Kind::from_u8(kind as u8) else {
+                    log::error!("scene: no resource kind {kind}");
+                    return;
+                };
+                let decoder = scene.decoders.entry(client.id()).or_insert_with(|| Decoder::new(scene.fonts.clone()));
+                match read(fd, size).and_then(|bytes| decoder.take(Resource { kind, key, bytes })) {
+                    Ok(()) => {}
+                    Err(e) => log::error!("scene: resource {key:#x}: {e}"),
+                }
+            }
+            Request::Forget { kind, key_hi, key_lo } => {
+                if let (Some(kind), Some(d)) = (Kind::from_u8(kind as u8), scene.decoders.get_mut(&client.id())) {
+                    d.forget(kind, (u64::from(key_hi) << 32) | u64::from(key_lo));
+                }
+            }
+            Request::Destroy => {}
+        }
+    }
+}
+
+impl Dispatch<StromaSceneV1, WlSurface> for App {
+    fn request(
+        app: &mut App,
+        _: &Client,
+        _: &StromaSceneV1,
+        request: protocol::stroma_scene_v1::Request,
+        surface: &WlSurface,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, App>,
+    ) {
+        use protocol::stroma_scene_v1::Request;
+        match request {
+            Request::SetList { fd, size, scale: _ } => match read(fd, size) {
+                Ok(b) => {
+                    app.scene_protocol.pending.insert(surface.id(), b);
+                }
+                Err(e) => log::error!("scene: a list unread: {e}"),
+            },
+            Request::Destroy => app.scene_protocol.forget_surface(&surface.id()),
+        }
+    }
+
+    fn destroyed(app: &mut App, _: ClientId, _: &StromaSceneV1, surface: &WlSurface) {
+        app.scene_protocol.forget_surface(&surface.id());
+        app.backend.redraw();
+    }
+}

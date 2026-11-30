@@ -7,7 +7,7 @@ use std::{
 };
 
 use genoma_core::timing::{Curve, Spring, Timing};
-use genoma_render::Renderer;
+use genoma_render::{Fonts, Renderer};
 use genoma_scene::{Kind, NodeId, Role, Scene, Value, schema::Prop};
 use smithay::{
     backend::input::{Axis as InputAxis, AxisSource, ButtonState, KeyState},
@@ -27,7 +27,7 @@ use stroma_config::{Action, Bind, Keeper, mods};
 use stroma_ipc::{Answer, Reply, Request};
 use stroma_space::{MonitorId, Point, Rect, Size, Space, WindowId};
 
-use crate::{SCREEN, backend::Backend, feed::Feed, server::Server, surfaces::Surfaces};
+use crate::{SCREEN, backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
 struct Win {
     toplevel: ToplevelSurface,
@@ -49,7 +49,17 @@ pub struct App {
     pub server: Server,
     pub backend: Backend,
     pub renderer: Renderer,
+    /// The windows.
     pub scene: Scene,
+    /// What is under everything: Stroma's own background, until Bioma's
+    /// wallpaper covers it.
+    ground: Scene,
+    /// Lists that surfaces send instead of buffers (`stroma-scene-v1`).
+    pub scene_protocol: SceneState,
+    /// A layer surface changed what it shows.
+    pub layers_dirty: bool,
+    /// What layer surfaces drawing their own buffers show.
+    pub layer_parts: HashMap<smithay::reexports::wayland_server::backend::ObjectId, Vec<crate::surfaces::Part>>,
     pub surfaces: Surfaces,
     pub space: Space,
     pub config: Keeper,
@@ -64,7 +74,7 @@ pub struct App {
     windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     monitor: MonitorId,
-    size: (u32, u32),
+    pub size: (u32, u32),
     back: NodeId,
     pointer: (f64, f64),
     pub exit: bool,
@@ -95,21 +105,10 @@ const RIM: [f32; 4] = [0.44, 0.49, 0.66, 1.0];
 const LINE: [f32; 4] = [0.24, 0.27, 0.40, 1.0];
 const CLEAR: [f32; 4] = [0.0; 4];
 /// The frost's Gaussian, physical pixels. A setting, later.
-const GLASS: f32 = 18.0;
+pub(crate) const GLASS: f32 = 18.0;
 
 impl App {
-    #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
-    pub fn new(
-        server: Server,
-        backend: Backend,
-        renderer: Renderer,
-        mut scene: Scene,
-        surfaces: Surfaces,
-        config: Keeper,
-        socket_path: std::path::PathBuf,
-        feed: Feed,
-        size: (u32, u32),
-    ) -> App {
+    pub fn new(server: Server, backend: Backend, renderer: Renderer, fonts: Fonts, surfaces: Surfaces, config: Keeper, socket_path: std::path::PathBuf, size: (u32, u32)) -> App {
         let c = config.config();
         let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
         let axis = c.monitors.first().map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
@@ -117,7 +116,9 @@ impl App {
             stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
         });
         let monitor = space.add_monitor(&server.output.name(), Size { w: size.0 as f64, h: size.1 as f64 }, axis);
-        let s = &mut scene;
+        let scene = Scene::new(fonts.clone());
+        let mut ground = Scene::new(fonts.clone());
+        let s = &mut ground;
         let back = s.create(Kind::Capsule, Role::None);
         overlay(s, back);
         num(s, back, Prop::Radius, 0.0, None);
@@ -125,18 +126,23 @@ impl App {
         col(s, back, Prop::FillBottom, [0.05, 0.055, 0.08, 1.0]);
         col(s, back, Prop::RimTop, CLEAR);
         col(s, back, Prop::RimBottom, CLEAR);
-        let root = scene.root();
-        scene.set_children(root, &[back]);
+        let root = ground.root();
+        ground.set_children(root, &[back]);
+        let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let mut app = App {
             server,
             backend,
             renderer,
             scene,
+            ground,
+            scene_protocol,
+            layers_dirty: false,
+            layer_parts: HashMap::new(),
             surfaces,
             space,
             config,
             socket_path,
-            feed,
+            feed: Feed::new(fonts),
             keys: Vec::new(),
             modes: HashMap::new(),
             mode: None,
@@ -239,10 +245,10 @@ impl App {
         self.arrange();
     }
 
-    /// The scene's order: the background, then the windows.
+    /// The scene's order: the windows, oldest first.
     fn order(&mut self) {
         let root = self.scene.root();
-        let mut all = vec![self.back];
+        let mut all = Vec::new();
         let mut ids: Vec<_> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         all.extend(ids.iter().map(|id| self.windows[id].frame));
@@ -338,8 +344,10 @@ impl App {
         self.size = (w, h);
         self.server.set_size(w, h);
         self.space.set_monitor_size(self.monitor, Size { w: w as f64, h: h as f64 });
-        num(&mut self.scene, self.back, Prop::Width, w as f32, None);
-        num(&mut self.scene, self.back, Prop::Height, h as f32, None);
+        num(&mut self.ground, self.back, Prop::Width, w as f32, None);
+        num(&mut self.ground, self.back, Prop::Height, h as f32, None);
+        self.ground.layout(Some(w as f32), Some(h as f32));
+        crate::layers::arrange(&self.server.output);
         self.arrange();
     }
 
@@ -389,29 +397,57 @@ impl App {
     }
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
+        use smithay::wayland::shell::wlr_layer::Layer;
         self.pointer = (x, y);
         self.space.set_active_monitor(self.monitor);
-        let under = self.under(x, y);
-        if self.config.config().input.focus_follows_mouse
-            && let Some((id, _)) = &under
-            && self.space.focused() != Some(*id)
-        {
-            self.space.focus(*id);
-            self.focus_keyboard();
-            self.arrange();
-        }
-        let under = under.map(|(id, at)| (self.windows[&id].toplevel.wl_surface().clone(), at.into()));
+        // Over the windows: overlay and top layers; then the windows; then
+        // what is under them.
+        let output = self.server.output.clone();
+        let target = match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
+            Some((surface, at, _)) => Some((surface, at)),
+            None => {
+                let under = self.under(x, y);
+                if self.config.config().input.focus_follows_mouse
+                    && let Some((id, _)) = &under
+                    && self.space.focused() != Some(*id)
+                {
+                    self.space.focus(*id);
+                    self.focus_keyboard();
+                    self.arrange();
+                }
+                under
+                    .map(|(id, at)| (self.windows[&id].toplevel.wl_surface().clone(), at))
+                    .or_else(|| crate::layers::under(&output, x, y, &[Layer::Bottom, Layer::Background]).map(|(s, at, _)| (s, at)))
+            }
+        };
+        let target = target.map(|(s, at)| (s, at.into()));
         if let Some(p) = self.server.seat.get_pointer() {
-            p.motion(self, under, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+            p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
             p.frame(self);
         }
     }
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
-        if pressed && let Some((id, _)) = self.under(x, y) {
-            self.space.focus(id);
-            self.focus_keyboard();
-            self.arrange();
+        use smithay::wayland::shell::wlr_layer::Layer;
+        if pressed {
+            let output = self.server.output.clone();
+            match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
+                // A layer surface that takes the keyboard (a launcher, a
+                // cell with a field) gets it when pressed.
+                Some((surface, _, true)) => {
+                    if let Some(k) = self.server.seat.get_keyboard() {
+                        k.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if let Some((id, _)) = self.under(x, y) {
+                        self.space.focus(id);
+                        self.focus_keyboard();
+                        self.arrange();
+                    }
+                }
+            }
         }
         if let Some(p) = self.server.seat.get_pointer() {
             let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
@@ -560,9 +596,14 @@ impl App {
     /// Stroma's own scene, then what the feed sends over it: under each of
     /// its glass shapes Stroma's windows frosted, in this same frame.
     fn composed(&mut self) -> genoma_render::DrawList {
+        use smithay::wayland::shell::wlr_layer::Layer;
         let (w, h) = self.size;
+        let mut list = self.ground.draw_list(1.0);
+        self.draw_layers(&mut list, &[Layer::Background, Layer::Bottom]);
         self.scene.layout(Some(w as f32), Some(h as f32));
-        let mut list = self.scene.draw_list(1.0);
+        list.split();
+        list.append(self.scene.draw_list(1.0));
+        self.draw_layers(&mut list, &[Layer::Top, Layer::Overlay]);
         if let Some(fed) = &self.feed.list {
             let [x, y] = self.feed.at;
             for b in &self.feed.blurs {
@@ -593,7 +634,7 @@ impl App {
     pub fn frame(&mut self) {
         let now = Instant::now();
         let motion = self.scene.advance(now, 1.0);
-        let dirty = std::mem::take(&mut self.feed.changed) | self.scene.take_dirty();
+        let dirty = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | self.ground.take_dirty() | self.scene.take_dirty();
         log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
         if !dirty && !motion.moving {
             self.backend.idle();
@@ -612,6 +653,9 @@ impl App {
         let output = self.server.output.clone();
         for win in self.windows.values().filter(|w| w.mapped) {
             send_frames_surface_tree(win.toplevel.wl_surface(), &output, time, None, |_, _| Some(output.clone()));
+        }
+        for surface in crate::layers::surfaces(&output) {
+            send_frames_surface_tree(&surface, &output, time, None, |_, _| Some(output.clone()));
         }
         if motion.moving {
             self.backend.redraw();

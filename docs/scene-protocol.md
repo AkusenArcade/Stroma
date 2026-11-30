@@ -94,5 +94,22 @@ shaped again in Stroma, with the same font files.
    corner to the origin): a list is placed with the offset negated.
 3. **The protocol**: Genoma sends lists for its surfaces when the global is
    there; Stroma maps them to layer surfaces and draws them where those are.
+   **Done 2026-11-30.** `protocol/stroma-scene-v1.xml` (the resources moved
+   to the manager: they are the client's, not a surface's). Genoma
+   (`wayland/scene_out.rs`): layer surfaces only, for now; windows and
+   popups draw themselves until Stroma draws lists for them too. Stroma:
+   `scene.rs` (lists applied on the surface's commit, a decoder a client),
+   `layers.rs` (Smithay's layer map: anchors and margins; background and
+   bottom under the windows, top and overlay over them; the pointer to
+   layer surfaces, the keyboard to one that takes it when pressed).
+   Bioma, his own configuration isolated, ran nested on Stroma: wallpaper,
+   cells and an opening clock cell all drawn by Stroma from lists, the
+   cell's glass frosting the wallpaper and a live vkcube window under it,
+   in one frame. Learnt: a pool's memfd must not be sealed against writing
+   (Smithay maps pools read-write); lists and resources are read with
+   `pread`, so theirs can be.
+   Left for phase 1: exclusive zones (windows still pass under a bar that
+   reserves space), popups and windows as lists, the client's decoder
+   dropped when it disconnects, the surface's scale against the output's.
 4. **Bioma on it**, nested: every cell drawn by Stroma; measured against
    Bioma drawing its own surfaces (frame time, memory, CPU).
