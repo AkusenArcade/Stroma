@@ -15,6 +15,7 @@ mod lock;
 mod popups;
 mod protocols;
 mod scene;
+mod screencopy;
 mod server;
 mod surfaces;
 

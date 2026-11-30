@@ -671,3 +671,36 @@ fn a_blur_region_frosts_what_is_under_it() {
     // Below the bar, the window as it is.
     assert_eq!(s.pixel(x, 200.0), ORANGE);
 }
+
+/// grim through Stroma (wlr-screencopy): the whole screen, and a region.
+/// Skipped without grim installed.
+#[test]
+fn grim_captures_the_screen_and_a_region() {
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: skipped");
+        return;
+    }
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].place;
+    let grim = |args: &[&str], out: &Path| {
+        let o = Command::new("grim")
+            .args(args)
+            .arg(out)
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &s.dir)
+            .env("WAYLAND_DISPLAY", &s.display)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "grim: {}", String::from_utf8_lossy(&o.stderr));
+        image::open(out).unwrap().to_rgb8()
+    };
+    let whole = grim(&[], &s.dir.join("grim.png"));
+    assert_eq!(whole.dimensions(), (1920, 1080));
+    assert_eq!(whole.get_pixel((w[0] + 50.0) as u32, (w[1] + 50.0) as u32).0, [0xc0, 0x60, 0x40]);
+    let g = format!("{},{} 40x30", w[0] + 10.0, w[1] + 10.0);
+    let part = grim(&["-g", &g], &s.dir.join("part.png"));
+    assert_eq!(part.dimensions(), (40, 30));
+    assert_eq!(part.get_pixel(20, 15).0, [0xc0, 0x60, 0x40]);
+}

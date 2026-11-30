@@ -1,0 +1,125 @@
+//! `wlr-screencopy`: the screen, or part of it, copied into a client's
+//! shared-memory buffer (grim, Genoma's capture, a colour picker). The frame
+//! is drawn again as it stands and read back; locked, that is the locked
+//! frame, so nothing of the session leaves through a capture.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use smithay::{
+    reexports::{
+        wayland_protocols_wlr::screencopy::v1::server::{
+            zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
+            zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
+        },
+        wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, protocol::wl_buffer::WlBuffer, protocol::wl_shm},
+    },
+    wayland::shm::with_buffer_contents_mut,
+};
+
+use crate::App;
+
+/// What a frame captures: a rectangle of the screen, physical pixels.
+pub struct FrameData {
+    rect: [u32; 4],
+    copied: AtomicBool,
+}
+
+pub fn global(dh: &DisplayHandle) {
+    dh.create_global::<App, ZwlrScreencopyManagerV1, _>(3, ());
+}
+
+impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for App {
+    fn bind(_: &mut App, _: &DisplayHandle, _: &Client, resource: New<ZwlrScreencopyManagerV1>, _: &(), data: &mut DataInit<'_, App>) {
+        data.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
+    fn request(app: &mut App, _: &Client, _: &ZwlrScreencopyManagerV1, request: zwlr_screencopy_manager_v1::Request, _: &(), _: &DisplayHandle, data: &mut DataInit<'_, App>) {
+        let (w, h) = app.size;
+        let (frame, rect) = match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, .. } => (frame, [0, 0, w, h]),
+            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, .. } => {
+                // Inside the screen, whatever was asked.
+                let (x0, y0) = (x.clamp(0, w as i32) as u32, y.clamp(0, h as i32) as u32);
+                let (x1, y1) = ((x + width).clamp(0, w as i32) as u32, (y + height).clamp(0, h as i32) as u32);
+                (frame, [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
+            }
+            _ => return,
+        };
+        let frame = data.init(frame, FrameData { rect, copied: AtomicBool::new(false) });
+        if rect[2] == 0 || rect[3] == 0 {
+            frame.failed();
+            return;
+        }
+        frame.buffer(wl_shm::Format::Xrgb8888, rect[2], rect[3], rect[2] * 4);
+        if frame.version() >= 3 {
+            frame.buffer_done();
+        }
+    }
+}
+
+impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
+    fn request(app: &mut App, _: &Client, frame: &ZwlrScreencopyFrameV1, request: zwlr_screencopy_frame_v1::Request, data: &FrameData, _: &DisplayHandle, _: &mut DataInit<'_, App>) {
+        let (buffer, damage) = match request {
+            zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
+            zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),
+            _ => return,
+        };
+        if data.copied.swap(true, Ordering::SeqCst) {
+            frame.post_error(zwlr_screencopy_frame_v1::Error::AlreadyUsed, "this frame was copied already");
+            return;
+        }
+        match app.copy_screen(&buffer, data.rect) {
+            Ok(()) => {
+                frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
+                if damage {
+                    frame.damage(0, 0, data.rect[2], data.rect[3]);
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                frame.ready((now.as_secs() >> 32) as u32, now.as_secs() as u32, now.subsec_nanos());
+            }
+            Err(e) => {
+                log::warn!("screencopy: {e}");
+                frame.failed();
+            }
+        }
+    }
+}
+
+impl App {
+    /// The screen drawn now, its `rect` written into a client's buffer as
+    /// XRGB (BGRX bytes).
+    fn copy_screen(&mut self, buffer: &WlBuffer, rect: [u32; 4]) -> Result<(), String> {
+        let (w, h) = self.size;
+        let list = self.composed();
+        let _ = h;
+        let rgba = self.renderer.snapshot(w, h, list)?;
+        with_buffer_contents_mut(buffer, |ptr, len, b| {
+            let [rx, ry, rw, rh] = rect;
+            if b.format != wl_shm::Format::Xrgb8888 && b.format != wl_shm::Format::Argb8888 {
+                return Err(format!("a {:?} buffer, not XRGB", b.format));
+            }
+            if b.width as u32 != rw || b.height as u32 != rh || (b.stride as u32) < rw * 4 {
+                return Err(format!("a {}×{} buffer for a {rw}×{rh} capture", b.width, b.height));
+            }
+            let end = b.offset as usize + b.stride as usize * rh as usize;
+            if end > len {
+                return Err("the buffer is shorter than it says".into());
+            }
+            // SAFETY: the pool is mapped for `len` bytes and the rows written
+            // end inside it, as checked above.
+            let out = unsafe { std::slice::from_raw_parts_mut(ptr.add(b.offset as usize), end - b.offset as usize) };
+            for row in 0..rh as usize {
+                let src = ((ry as usize + row) * w as usize + rx as usize) * 4;
+                let dst = row * b.stride as usize;
+                for col in 0..rw as usize {
+                    let p = &rgba[src + col * 4..src + col * 4 + 4];
+                    out[dst + col * 4..dst + col * 4 + 4].copy_from_slice(&[p[2], p[1], p[0], 0xff]);
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("{e:?}"))?
+    }
+}

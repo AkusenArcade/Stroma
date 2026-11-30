@@ -168,6 +168,7 @@ impl App {
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
+        crate::screencopy::global(&server.handle);
         let mut black = Scene::new(fonts.clone());
         let black_node = black.create(Kind::Capsule, Role::None);
         overlay(&mut black, black_node);
@@ -869,7 +870,7 @@ impl App {
 
     /// Stroma's own scene, then what the feed sends over it: under each of
     /// its glass shapes Stroma's windows frosted, in this same frame.
-    fn composed(&mut self) -> genoma_render::DrawList {
+    pub fn composed(&mut self) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
         let (w, h) = self.size;
         self.forget_popup_places();
