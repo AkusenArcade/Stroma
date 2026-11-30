@@ -73,11 +73,16 @@ fn run(o: Options) -> Result<(), String> {
     if let Some(p) = problem {
         log::error!("config: {p}; the defaults instead");
     }
+    let mut events: EventLoop<'static, App> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    // Asked to stop, Stroma stops as it would by `quit`: its socket goes.
+    // Blocked here, before any thread starts, so every thread inherits it
+    // and the loop is the one to hear it.
+    let signals = calloop::signals::Signals::new(&[calloop::signals::Signal::SIGTERM, calloop::signals::Signal::SIGINT]).map_err(|e| e.to_string())?;
+    events.handle().insert_source(signals, |_, _, app: &mut App| app.exit = true).map_err(|e| e.to_string())?;
     let fonts = Arc::new(Mutex::new(FontSystem::new()));
     let renderer = Renderer::spawn(std::env::var("STROMA_GPU").ok(), fonts.clone()).map_err(|e| format!("renderer: {e}"))?;
     log::info!("{} ({})", renderer.adapter_info().name, renderer.adapter_info().device_pci_bus_id);
 
-    let mut events: EventLoop<'static, App> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
     let (backend, size) = match o.headless {
         Some(size) => (backend::Backend::Headless(backend::headless::Headless::new(size)), size),
