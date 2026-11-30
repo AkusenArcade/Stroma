@@ -57,6 +57,10 @@ needs to live in it first, then what nobody else has.
 - **Genoma cut in two**: its renderer usable in-process by a compositor, with
   no Wayland client side (the prototype's `external.rs` lands in Genoma's main
   branch as a real feature; the `protoma-prototype` branch is then retired).
+  **Done**: `genoma-render`, `genoma-scene` and `genoma-core` carry no
+  Wayland client code, Stroma draws with them in-process, pictures come in
+  by `external` (shm, dmabuf) and frames go to a swapchain or an offscreen
+  target (2026-12-01); the prototype branch is gone.
 - **The scene protocol experiment** (prototype.md: "the next thing to try,
   before KMS"): Bioma sends Stroma its scene, not pixels; one cell and one
   window drawn in one frame from two processes. It decides how Genoma's scene
