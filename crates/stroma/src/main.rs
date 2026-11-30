@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod feed;
 mod ipc;
+mod effects;
 mod layers;
 mod lock;
 mod popups;

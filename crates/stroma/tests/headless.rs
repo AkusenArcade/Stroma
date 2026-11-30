@@ -643,3 +643,31 @@ fn locked_nothing_of_the_session_shows_or_hears() {
     s.settle();
     assert_eq!(s.pixel(x, y), ORANGE, "the session back after a new lock");
 }
+
+#[test]
+fn a_blur_region_frosts_what_is_under_it() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.client(&["--colour", "4080c0"]);
+    s.settle();
+    // Next to the edge between the two windows, under where the bar goes.
+    let left = s.windows().into_iter().min_by(|a, b| a.place[0].total_cmp(&b.place[0])).unwrap();
+    let (x, y) = (left.place[0] + left.place[2] - 4.0, 40.0);
+    assert_eq!(s.pixel(x, y), ORANGE);
+    // A clear bar over the windows: nothing changes.
+    s.client(&["--bar", "80", "--zone", "0", "--clear"]);
+    s.settle();
+    assert_eq!(s.pixel(x, y), ORANGE, "a clear bar without blur");
+    drop(Killed(s.clients.pop().unwrap()));
+    s.settle();
+    // Blurred: the orange runs into the gap and the blue beside it.
+    s.client(&["--bar", "80", "--zone", "0", "--clear", "--blur"]);
+    s.settle();
+    let frosted = s.pixel(x, y);
+    assert_ne!(frosted, ORANGE, "frosted under the bar");
+    assert!(frosted[2] > ORANGE[2], "the blue beside comes through: {frosted:?}");
+    // Below the bar, the window as it is.
+    assert_eq!(s.pixel(x, 200.0), ORANGE);
+}

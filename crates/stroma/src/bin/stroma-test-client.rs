@@ -4,6 +4,7 @@
 //!
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
+//!                      [--clear] [--blur] [--zone N]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -15,7 +16,9 @@
 //! on the window and grabs with it, as a menu does (`pressed` is said).
 //! `--lock` locks the session instead (ext-session-lock): `locked` once the
 //! compositor says so and its lock surface is drawn, and a press on that
-//! surface unlocks (`unlocked`), as typing a password would.
+//! surface unlocks (`unlocked`), as typing a password would. `--clear`
+//! draws nothing (a transparent surface); `--blur` asks for what is under
+//! the whole surface to be blurred (ext-background-effect).
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -73,6 +76,13 @@ impl Shell {
     }
 }
 
+/// User data for objects whose events say nothing the client needs.
+struct Ignore;
+
+impl<I: smithay_client_toolkit::reexports::client::Proxy> smithay_client_toolkit::dispatch2::Dispatch2<I, Client> for Ignore {
+    fn event(&self, _: &mut Client, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<Client>) {}
+}
+
 struct Client {
     registry: RegistryState,
     outputs: OutputState,
@@ -97,6 +107,9 @@ struct Client {
     grab: bool,
     seats: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
+    clear: bool,
+    /// `--blur`: the effect object, its region set at each new size.
+    blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
 }
 
 fn main() {
@@ -123,7 +136,9 @@ fn main() {
             let l = layers.create_layer_surface(&qh, compositor.create_surface(&qh), Layer::Top, Some("stroma-test-bar"), None);
             l.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
             l.set_size(0, height);
-            l.set_exclusive_zone(height as i32);
+            // `--zone N` keeps N instead of its height (0: over the windows).
+            let zone = value("--zone").and_then(|z| z.parse().ok()).unwrap_or(height as i32);
+            l.set_exclusive_zone(zone);
             l.commit();
             Shell::Bar(l)
         }
@@ -157,7 +172,14 @@ fn main() {
         grab: args.iter().any(|a| a == "--grab"),
         seats: SeatState::new(&globals, &qh),
         pointer: None,
+        clear: args.iter().any(|a| a == "--clear"),
+        blur: None,
     };
+    if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
+        use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+        let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");
+        client.blur = Some(manager.get_background_effect(client.shell.wl_surface(), &qh, Ignore));
+    }
     while !client.exit {
         if queue.blocking_dispatch(&mut client).is_err() {
             break;
@@ -174,9 +196,10 @@ impl Client {
         // is a different picture.
         let step = (self.animated % 64) as u8;
         let [r, g, b] = self.colour.map(|c| c.saturating_add(step));
+        let pixel = if self.clear { [0, 0, 0, 0] } else { [b, g, r, 0xff] };
         // One pixel, then copied onto twice as many each time: a few
         // copies, fast even unoptimised, so the client never paces the test.
-        canvas[..4].copy_from_slice(&[b, g, r, 0xff]);
+        canvas[..4].copy_from_slice(&pixel);
         let mut filled = 4;
         while filled < canvas.len() {
             let n = filled.min(canvas.len() - filled);
@@ -184,6 +207,11 @@ impl Client {
             filled += n;
         }
         let surface = self.shell.wl_surface();
+        if let Some(effect) = &self.blur {
+            let region = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
+            region.add(0, 0, w as i32, h as i32);
+            effect.set_blur_region(Some(region.wl_region()));
+        }
         surface.damage_buffer(0, 0, w as i32, h as i32);
         // Animating, the next callback is asked for even past the end: its
         // coming is what says the animation is over.

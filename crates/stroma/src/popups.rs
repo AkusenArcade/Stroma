@@ -95,6 +95,7 @@ impl App {
 
     pub fn popup_gone(&mut self, surface: &WlSurface) {
         self.popups.parts.remove(&surface.id());
+        self.effects.shapes.remove(&surface.id());
         self.surfaces.forget_surface(&self.renderer, surface);
         self.popups.manager.cleanup();
         self.layers_dirty = true;
@@ -135,6 +136,9 @@ impl App {
             let geo = popup.geometry();
             let at = (origin.0 + (offset.x - geo.loc.x) as f64, origin.1 + (offset.y - geo.loc.y) as f64);
             let Some(parts) = self.popups.parts.get(&popup.wl_surface().id()) else { continue };
+            if self.frost(list, &popup.wl_surface().id(), (at.0 as f32, at.1 as f32)) {
+                list.split();
+            }
             let mut far = (0.0f64, 0.0f64);
             for p in parts {
                 push_part(list, p, (at.0 as f32, at.1 as f32));

@@ -39,6 +39,39 @@ pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSur
     None
 }
 
+/// A shell's glass (`g.glass`) as the frost's blur and its image's filter:
+/// Stroma's own blur where it gives none.
+fn glass_of(glass: [f32; 5]) -> (f32, [f32; 8]) {
+    let [blur, saturation, contrast, brightness, _noise] = glass;
+    let sigma = if blur > 0.0 { blur } else { crate::app::GLASS };
+    (sigma, [saturation, contrast, brightness, 0.0, 0.0, 0.0, 0.0, 0.0])
+}
+
+impl App {
+    /// The glass the shell asked for, wherever it is drawn: from any
+    /// surface's list that says one, else Stroma's own.
+    pub fn shell_glass(&self) -> (f32, [f32; 8]) {
+        self.scene_protocol.shown.values().map(|s| s.glass).find(|g| g[0] > 0.0).map_or((crate::app::GLASS, Image::NO_FILTER), glass_of)
+    }
+
+    /// Frost under a surface's blur region (`ext-background-effect`), its
+    /// corner at `at`. True when any was laid: the caller splits the list
+    /// before drawing the surface, so the frost reads what is under it.
+    pub fn frost(&self, list: &mut DrawList, surface: &smithay::reexports::wayland_server::backend::ObjectId, at: (f32, f32)) -> bool {
+        let Some(shapes) = self.effects.shapes.get(surface) else { return false };
+        if std::env::var_os("STROMA_NO_GLASS").is_some() {
+            return false;
+        }
+        let viewport = [self.size.0 as f32, self.size.1 as f32];
+        let (sigma, filter) = self.shell_glass();
+        let base = (u64::from(surface.protocol_id()) << 16) | (1 << 62);
+        for (n, b) in shapes.iter().enumerate() {
+            crate::feed::backdrop(list, viewport, [b[0] + at.0, b[1] + at.1, b[2], b[3]], b[4], sigma, filter, base | n as u64);
+        }
+        true
+    }
+}
+
 /// Frames a surface's list must stay the same before it is kept as a
 /// picture: one that changes every frame is drawn straight.
 const STILL: u32 = 2;
@@ -55,6 +88,7 @@ impl App {
 
     pub fn layer_gone(&mut self, surface: &WlSurface) {
         self.layer_parts.remove(&surface.id());
+        self.effects.shapes.remove(&surface.id());
         self.scene_protocol.forget_surface(&surface.id());
         self.surfaces.forget_surface(&self.renderer, surface);
         self.layers_dirty = true;
@@ -90,9 +124,7 @@ impl App {
                     // The shell's glass: its blur (Stroma's own when it says
                     // none) and its tone, laid on the frost as the image's
                     // filter. Its grain waits for Genoma's blur to have one.
-                    let [blur, saturation, contrast, brightness, _noise] = shown.glass;
-                    let sigma = if blur > 0.0 { blur } else { crate::app::GLASS };
-                    let filter = [saturation, contrast, brightness, 0.0, 0.0, 0.0, 0.0, 0.0];
+                    let (sigma, filter) = glass_of(shown.glass);
                     for (n, b) in blurs.iter().enumerate() {
                         let name = (u64::from(id.protocol_id()) << 16) | n as u64;
                         crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], sigma, filter, name);
@@ -135,6 +167,9 @@ impl App {
                         list.append(own);
                     }
                 } else if let Some(parts) = self.layer_parts.get(&id) {
+                    if self.frost(list, &id, (gx, gy)) {
+                        list.split();
+                    }
                     for p in parts {
                         crate::popups::push_part(list, p, (gx, gy));
                     }

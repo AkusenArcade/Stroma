@@ -101,6 +101,7 @@ pub struct App {
     pub popups: crate::popups::Popups,
     pub protocols: crate::protocols::Protocols,
     pub lock: crate::lock::Lock,
+    pub effects: crate::effects::Effects,
     /// What a locked screen shows under the lock surface: black.
     pub black: Scene,
     black_node: NodeId,
@@ -166,6 +167,7 @@ impl App {
         ground.set_children(root, &[back]);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let lock = crate::lock::Lock::new(&server.handle);
+        let effects = crate::effects::Effects::new(&server.handle);
         let mut black = Scene::new(fonts.clone());
         let black_node = black.create(Kind::Capsule, Role::None);
         overlay(&mut black, black_node);
@@ -214,6 +216,7 @@ impl App {
             popups: Default::default(),
             protocols,
             lock,
+            effects,
             black,
             black_node,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {

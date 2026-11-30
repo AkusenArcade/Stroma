@@ -179,6 +179,10 @@ impl CompositorHandler for App {
         &client.get_data::<ClientState>().expect("every client is inserted with its state").compositor
     }
     fn commit(&mut self, surface: &WlSurface) {
+        if self.effects.commit(surface) {
+            self.layers_dirty = true;
+            self.backend.redraw();
+        }
         let client = self.server.handle.get_client(surface.id()).ok().map(|c| c.id());
         if self.scene_protocol.commit(client, surface) {
             self.layers_dirty = true;
