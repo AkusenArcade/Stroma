@@ -53,7 +53,7 @@ impl App {
             return;
         }
         let px = [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-        let key = 0x47414d_0000_0000 | (u64::from(px[0]) << 16) | (u64::from(px[1]) << 8) | u64::from(px[2]);
+        let key = 0x0047_414d_0000_0000 | (u64::from(px[0]) << 16) | (u64::from(px[1]) << 8) | u64::from(px[2]);
         list.split();
         list.push_image(Image {
             key,
