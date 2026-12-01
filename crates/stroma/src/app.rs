@@ -1366,8 +1366,9 @@ impl App {
                 self.renderer.when_done(|| {});
             }
             Backend::Tty(ref mut t) => {
-                if let Err(e) = t.draw(&self.renderer, list) {
-                    log::error!("frame: {e}");
+                let name = self.heads[head].name.clone();
+                if let Err(e) = t.draw(&name, &self.renderer, list) {
+                    log::error!("frame on {name}: {e}");
                 }
             }
             Backend::Headless(_) if std::env::var_os("STROMA_HEADLESS_INTO").is_some() => {
@@ -1399,15 +1400,29 @@ impl App {
             dirty |= h.ground.take_dirty();
         }
         log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
-        if !dirty && !motion.moving {
+        // What changed is every head's to show; each shows it when it can
+        // take a frame: on a terminal at its own vertical blank, so a 60 Hz
+        // monitor does not hold back a 165 Hz one.
+        if dirty || motion.moving {
+            for h in &mut self.heads {
+                h.pending = true;
+            }
+        }
+        if self.heads.iter().all(|h| !h.pending) {
             self.backend.idle();
             self.last_frame = None;
             return;
         }
-        self.forget_popup_places();
+        let drawn: Vec<usize> = (0..self.heads.len()).filter(|&i| self.heads[i].pending && self.backend.head_free(now, &self.heads[i].name)).collect();
+        if drawn.is_empty() {
+            // Waiting for a head's last frame: its end wakes the loop.
+            return;
+        }
         self.lay_out_windows();
-        for head in 0..self.heads.len() {
+        for &head in &drawn {
+            self.forget_popup_places_of(head);
             self.draw_head(head, now);
+            self.heads[head].pending = false;
         }
         // Stroma's own motion asked for this frame at the last: it is late
         // if it comes more than half a refresh after its time.
@@ -1418,9 +1433,9 @@ impl App {
             log::debug!("late: {:.1} ms after the last frame", now.duration_since(prev).as_secs_f64() * 1e3);
         }
         self.last_frame = Some((now, motion.moving));
-        let heads = self.heads.len();
-        self.backend.presented(now, heads);
-        self.lock_drawn();
+        let names: Vec<String> = drawn.iter().map(|&i| self.heads[i].name.clone()).collect();
+        self.backend.presented(now, &names);
+        self.lock_drawn(&names);
         self.frames += 1;
         for s in self.scene_protocol.shown.values_mut() {
             s.still = s.still.saturating_add(1);
@@ -1431,12 +1446,17 @@ impl App {
         self.tally.0 += 1;
         self.tally.1 += f64::from(render);
         let time = self.start.elapsed();
-        // Each surface told it may draw again, on the head it is on.
+        // Each surface on a head just drawn told it may draw again: a
+        // client draws at its own monitor's pace.
         let mut roots: Vec<(WlSurface, smithay::output::Output)> = Vec::new();
         for (id, win) in self.windows.iter().filter(|(_, w)| w.mapped) {
-            roots.push((win.toplevel.wl_surface().clone(), self.heads[self.head_of_window(*id)].output.clone()));
+            let head = self.head_of_window(*id);
+            if drawn.contains(&head) {
+                roots.push((win.toplevel.wl_surface().clone(), self.heads[head].output.clone()));
+            }
         }
-        for h in &self.heads {
+        for &i in &drawn {
+            let h = &self.heads[i];
             roots.extend(crate::layers::surfaces(&h.output).into_iter().map(|s| (s, h.output.clone())));
         }
         for (root, output) in &roots {
@@ -1447,11 +1467,14 @@ impl App {
                 send_frames_surface_tree(popup.wl_surface(), output, time, None, |_, _| Some(output.clone()));
             }
         }
-        // The lock screen's whole life, on every head.
-        for (output, lock) in self.lock.surfaces() {
+        // The lock screen's whole life, on every head drawn.
+        let outputs: Vec<smithay::output::Output> = drawn.iter().map(|&i| self.heads[i].output.clone()).collect();
+        for (output, lock) in self.lock.surfaces().into_iter().filter(|(o, _)| outputs.contains(o)) {
             send_frames_surface_tree(&lock, &output, time, None, |_, _| Some(output.clone()));
         }
-        if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status {
+        if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status
+            && drawn.contains(&self.pointer_head())
+        {
             let output = self.heads[self.pointer_head()].output.clone();
             send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
         }

@@ -3,12 +3,14 @@
 //! terminal switching), udev finds the GPU, KMS drives a monitor and
 //! libinput reads the keyboard and the pointer.
 //!
-//! Frames are drawn by Genoma into the monitor's own buffers (GBM, in a
+//! Every connected monitor is driven (or `STROMA_OUTPUT` alone, a
+//! connector's name: `DP-1`, `HDMI-A-1`), at its preferred mode, on a CRTC
+//! of its own; plugged in and out while Stroma runs, it comes and goes.
+//! Frames are drawn by Genoma into each monitor's own buffers (GBM, in a
 //! format and modifier both the display engine and the renderer take) and
-//! flipped at the monitor's vertical blank; the next is drawn once the last
-//! is on screen. Phase 2, first step: one monitor, the first connected one
-//! (or `STROMA_OUTPUT`, a connector's name: `DP-1`, `HDMI-A-1`), at its
-//! preferred mode; Genoma waits for the GPU before the flip (implicit sync).
+//! flipped at that monitor's vertical blank; its next is drawn once its last
+//! is on screen, whatever the others do. Genoma waits for the GPU before
+//! the flip (implicit sync).
 //!
 //! Always there, whatever the configuration: Ctrl+Alt+F1…F12 switch
 //! terminals, Ctrl+Alt+Backspace ends Stroma.
@@ -48,7 +50,8 @@ use stroma_ipc::Input;
 
 use crate::{App, backend::Backend};
 
-/// What the monitor driven is called and is.
+/// What a monitor driven is called and is.
+#[derive(Clone)]
 pub struct Screen {
     pub name: String,
     pub make: String,
@@ -57,6 +60,19 @@ pub struct Screen {
     pub physical: (i32, i32),
     pub size: (u32, u32),
     pub refresh: Duration,
+}
+
+impl Screen {
+    pub fn spec(&self) -> crate::heads::HeadSpec {
+        crate::heads::HeadSpec {
+            name: self.name.clone(),
+            make: self.make.clone(),
+            model: self.model.clone(),
+            physical: self.physical,
+            size: self.size,
+            refresh: (1000.0 / self.refresh.as_secs_f64()).round() as i32,
+        }
+    }
 }
 
 /// The seat taken, before anything is drawn: which GPU the renderer must
@@ -92,30 +108,46 @@ impl Seat {
     }
 }
 
-pub struct Tty {
-    session: LibSeatSession,
-    drm: DrmDevice,
-    /// The monitor's CRTC and connector, set back to plain colour each time
-    /// the seat comes back (`plain_colour`).
+/// One monitor driven: its CRTC and connector (set back to plain colour
+/// each time the seat comes back), its buffers, and where its frame is.
+struct Out {
+    screen: Screen,
     crtc: crtc::Handle,
     connector: connector::Handle,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
-    libinput: Libinput,
-    pub screen: Screen,
-    wanted: bool,
     /// A frame queued and not yet on screen.
     waiting: bool,
-    /// The seat is ours (not switched away from).
-    active: bool,
-    /// The monitor's buffers as the renderer keeps them, by the buffer's
-    /// identity (its dma-buf's device and inode): imported once, not at
-    /// every frame.
-    kept: HashMap<(u64, u64), u64>,
-    next_key: u64,
     /// A frame on the render thread: the buffer it draws into is queued
     /// when the renderer says it is done (`drawn`).
     drawing: bool,
-    drawn: smithay::reexports::calloop::channel::Sender<Result<Duration, String>>,
+    /// Its buffers as the renderer keeps them, by the buffer's identity
+    /// (its dma-buf's device and inode): imported once, not at every frame.
+    kept: HashMap<(u64, u64), u64>,
+}
+
+impl Out {
+    fn free(&self) -> bool {
+        !self.waiting && !self.drawing
+    }
+}
+
+pub struct Tty {
+    session: LibSeatSession,
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    /// The renderer's formats: what a monitor's buffers may be made in.
+    formats: Vec<Format>,
+    /// Its device number: udev's events for it.
+    device: u64,
+    outs: Vec<Out>,
+    /// STROMA_OUTPUT: this monitor alone.
+    only: Option<String>,
+    libinput: Libinput,
+    wanted: bool,
+    /// The seat is ours (not switched away from).
+    active: bool,
+    next_key: u64,
+    drawn: smithay::reexports::calloop::channel::Sender<(String, Result<Duration, String>)>,
 }
 
 impl Tty {
@@ -125,63 +157,44 @@ impl Tty {
             .open(&seat.card, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
             .map_err(|e| format!("{}: {e}", seat.card.display()))?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-        let (mut drm, drm_events) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("KMS: {e}"))?;
+        let device = smithay::reexports::rustix::fs::fstat(&fd).map_err(|e| e.to_string())?.st_rdev as u64;
+        let (drm, drm_events) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("KMS: {e}"))?;
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| format!("GBM: {e}"))?;
-
-        // The monitor: STROMA_OUTPUT, else the first connected.
-        let wanted = std::env::var("STROMA_OUTPUT").ok();
-        let resources = drm.resource_handles().map_err(|e| e.to_string())?;
-        let connected: Vec<connector::Info> = resources
-            .connectors()
-            .iter()
-            .filter_map(|c| drm.get_connector(*c, true).ok())
-            .filter(|c| c.state() == connector::State::Connected && !c.modes().is_empty())
+        let formats = renderer
+            .formats()
+            .into_iter()
+            .map(|(code, modifier)| Format { code: Fourcc::try_from(code).unwrap_or(Fourcc::Xrgb8888), modifier: Modifier::from(modifier) })
             .collect();
-        for c in &connected {
-            log::info!("monitor {}: {} modes", name_of(c), c.modes().len());
-        }
-        let conn = match &wanted {
-            Some(w) => connected.iter().find(|c| &name_of(c) == w),
-            None => connected.first(),
-        }
-        .ok_or_else(|| format!("no monitor{}", wanted.map(|w| format!(" {w}")).unwrap_or_default()))?
-        .clone();
-        let mode = *conn.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&conn.modes()[0]);
-        let crtc = crtc_for(&drm, &conn).ok_or("no CRTC free for the monitor")?;
-        plain_colour(&drm, crtc, conn.handle());
-        let drm_surface = drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
-        let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-        let formats = renderer.formats().into_iter().map(|(code, modifier)| Format {
-            code: Fourcc::try_from(code).unwrap_or(Fourcc::Xrgb8888),
-            modifier: Modifier::from(modifier),
-        });
-        let surface = GbmBufferedSurface::new(drm_surface, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats)
-            .map_err(|e| format!("buffers for the monitor: {e}"))?;
-        let (w, h) = mode.size();
-        let refresh = Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1)));
-        let (pw, ph) = conn.size().unwrap_or((0, 0));
-        let screen = Screen {
-            name: name_of(&conn),
-            make: "Unknown".into(),
-            model: "Unknown".into(),
-            physical: (pw as i32, ph as i32),
-            size: (u32::from(w), u32::from(h)),
-            refresh,
-        };
-        log::info!("{}: {}x{} at {} Hz", screen.name, w, h, mode.vrefresh());
 
-        // The frame on screen: the next may be drawn.
+        // A monitor's frame on screen: its next may be drawn.
         events
             .insert_source(drm_events, |event, _, app: &mut App| match event {
-                DrmEvent::VBlank(_) => {
-                    if let Backend::Tty(t) = &mut app.backend {
-                        if let Err(e) = t.surface.frame_submitted() {
-                            log::warn!("flip: {e}");
+                DrmEvent::VBlank(crtc) => {
+                    if let Backend::Tty(t) = &mut app.backend
+                        && let Some(o) = t.outs.iter_mut().find(|o| o.crtc == crtc)
+                    {
+                        if let Err(e) = o.surface.frame_submitted() {
+                            log::warn!("flip on {}: {e}", o.screen.name);
                         }
-                        t.waiting = false;
+                        o.waiting = false;
+                        // A head that waited for this one wakes the loop.
+                        t.wanted = true;
                     }
                 }
                 DrmEvent::Error(e) => log::error!("KMS: {e}"),
+            })
+            .map_err(|e| e.to_string())?;
+
+        // Monitors plugged in and out.
+        let udev = udev::UdevBackend::new(seat.session.seat()).map_err(|e| format!("udev: {e}"))?;
+        events
+            .insert_source(udev, |event, _, app: &mut App| {
+                if let udev::UdevEvent::Changed { device_id } = event
+                    && let Backend::Tty(t) = &app.backend
+                    && t.device == device_id
+                {
+                    app.monitors_changed();
+                }
             })
             .map_err(|e| e.to_string())?;
 
@@ -212,61 +225,137 @@ impl Tty {
                         if let Err(e) = t.drm.activate(false) {
                             log::error!("KMS: {e}");
                         }
-                        // The compositor on the other terminal may have put
-                        // the monitor in HDR again.
-                        plain_colour(&t.drm, t.crtc, t.connector);
-                        t.surface.reset_buffers();
-                        // Buffers made again: the old ones let go of.
-                        for (_, key) in t.kept.drain() {
-                            app.renderer.forget_target(key);
+                        for o in &mut t.outs {
+                            // The compositor on the other terminal may have
+                            // put the monitor in HDR again.
+                            plain_colour(&t.drm, o.crtc, o.connector);
+                            o.surface.reset_buffers();
+                            // Buffers made again: the old ones let go of.
+                            for (_, key) in o.kept.drain() {
+                                app.renderer.forget_target(key);
+                            }
+                            o.waiting = false;
                         }
                         t.active = true;
-                        t.waiting = false;
                         t.wanted = true;
                         app.layers_dirty = true;
+                        // Monitors may have come or gone meanwhile.
+                        app.monitors_changed();
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
 
-        // A frame the render thread has finished: its buffer to the monitor,
-        // at the next vertical blank. The loop went on meanwhile.
-        let (drawn, finished) = smithay::reexports::calloop::channel::channel::<Result<Duration, String>>();
+        // A frame the render thread has finished: its buffer to its
+        // monitor, at the next vertical blank. The loop went on meanwhile.
+        let (drawn, finished) = smithay::reexports::calloop::channel::channel::<(String, Result<Duration, String>)>();
         events
             .insert_source(finished, |event, _, app: &mut App| {
-                let smithay::reexports::calloop::channel::Event::Msg(result) = event else { return };
+                let smithay::reexports::calloop::channel::Event::Msg((name, result)) = event else { return };
                 let Backend::Tty(t) = &mut app.backend else { return };
-                t.drawing = false;
+                let active = t.active;
+                let Some(o) = t.outs.iter_mut().find(|o| o.screen.name == name) else { return };
+                o.drawing = false;
                 match result {
                     // Switched away meanwhile: the buffers are made again
                     // when the seat comes back.
-                    Ok(_) if !t.active => {}
-                    Ok(_) => match t.surface.queue_buffer(None, None, ()) {
-                        Ok(()) => t.waiting = true,
-                        Err(e) => log::error!("frame: {e}"),
+                    Ok(_) if !active => {}
+                    Ok(_) => match o.surface.queue_buffer(None, None, ()) {
+                        Ok(()) => o.waiting = true,
+                        Err(e) => log::error!("frame on {name}: {e}"),
                     },
-                    Err(e) => log::error!("frame: {e}"),
+                    Err(e) => log::error!("frame on {name}: {e}"),
                 }
             })
             .map_err(|e| e.to_string())?;
 
-        let connector = conn.handle();
-        Ok(Tty {
+        let mut tty = Tty {
             session: seat.session,
             drm,
-            crtc,
-            connector,
-            surface,
+            gbm,
+            formats,
+            device,
+            outs: Vec::new(),
+            only: std::env::var("STROMA_OUTPUT").ok(),
             libinput,
-            screen,
             wanted: true,
-            waiting: false,
             active: true,
-            kept: HashMap::new(),
             next_key: 0,
-            drawing: false,
             drawn,
-        })
+        };
+        let (added, _) = tty.scan();
+        if added.is_empty() {
+            return Err(format!("no monitor{}", tty.only.as_ref().map(|w| format!(" {w}")).unwrap_or_default()));
+        }
+        Ok(tty)
+    }
+
+    /// The monitors as they are now: every connected one driven (or
+    /// STROMA_OUTPUT alone), at its preferred mode, each on a CRTC of its
+    /// own; one unplugged let go. What came, and what went with the keys of
+    /// the buffers the renderer kept for it.
+    pub fn scan(&mut self) -> (Vec<Screen>, Vec<(String, Vec<u64>)>) {
+        let Ok(resources) = self.drm.resource_handles() else { return (Vec::new(), Vec::new()) };
+        let connected: Vec<connector::Info> = resources
+            .connectors()
+            .iter()
+            .filter_map(|c| self.drm.get_connector(*c, true).ok())
+            .filter(|c| c.state() == connector::State::Connected && !c.modes().is_empty())
+            .filter(|c| self.only.as_ref().is_none_or(|w| &name_of(c) == w))
+            .collect();
+        let mut gone = Vec::new();
+        self.outs.retain(|o| {
+            let keep = connected.iter().any(|c| c.handle() == o.connector);
+            if !keep {
+                log::info!("{} unplugged", o.screen.name);
+                gone.push((o.screen.name.clone(), o.kept.values().copied().collect()));
+            }
+            keep
+        });
+        let mut added = Vec::new();
+        for conn in &connected {
+            if self.outs.iter().any(|o| o.connector == conn.handle()) {
+                continue;
+            }
+            match self.drive(conn) {
+                Ok(o) => {
+                    added.push(o.screen.clone());
+                    self.outs.push(o);
+                }
+                Err(e) => log::error!("{}: {e}", name_of(conn)),
+            }
+        }
+        (added, gone)
+    }
+
+    /// A connected monitor driven: a free CRTC, its preferred mode, plain
+    /// colour, buffers both the display engine and the renderer take.
+    fn drive(&mut self, conn: &connector::Info) -> Result<Out, String> {
+        let used: Vec<crtc::Handle> = self.outs.iter().map(|o| o.crtc).collect();
+        let mode = *conn.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&conn.modes()[0]);
+        let crtc = crtc_for(&self.drm, conn, &used).ok_or("no CRTC free for it")?;
+        plain_colour(&self.drm, crtc, conn.handle());
+        let drm_surface = self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
+        let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let surface = GbmBufferedSurface::new(drm_surface, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.formats.iter().copied())
+            .map_err(|e| format!("buffers: {e}"))?;
+        let (w, h) = mode.size();
+        let (pw, ph) = conn.size().unwrap_or((0, 0));
+        let screen = Screen {
+            name: name_of(conn),
+            make: "Unknown".into(),
+            model: "Unknown".into(),
+            physical: (pw as i32, ph as i32),
+            size: (u32::from(w), u32::from(h)),
+            refresh: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
+        };
+        log::info!("{}: {}x{} at {} Hz", screen.name, w, h, mode.vrefresh());
+        Ok(Out { screen, crtc, connector: conn.handle(), surface, waiting: false, drawing: false, kept: HashMap::new() })
+    }
+
+    /// The monitors driven, in the order they were found.
+    pub fn screens(&self) -> Vec<Screen> {
+        self.outs.iter().map(|o| o.screen.clone()).collect()
     }
 
     pub fn redraw(&mut self) {
@@ -277,41 +366,53 @@ impl Tty {
         self.wanted = false;
     }
 
+    /// A frame is wanted and some monitor can take one.
     pub fn ready(&self) -> bool {
-        self.active && self.wanted && !self.waiting && !self.drawing
+        self.active && self.wanted && self.outs.iter().any(Out::free)
     }
 
-    pub fn presented(&mut self) {
+    pub fn head_free(&self, name: &str) -> bool {
+        self.active && self.outs.iter().any(|o| o.screen.name == name && o.free())
+    }
+
+    pub fn presented(&mut self, _: &[String]) {
         self.wanted = false;
     }
 
-    /// `list` drawn into the monitor's next buffer on the render thread;
-    /// queued for the next vertical blank once drawn. Stroma's loop does
-    /// not wait for the GPU: on Akusen's terminal it did, every frame, and
-    /// with a large surface opening (the launcher) input fell behind
-    /// ("your system is too slow") and the GPU ran out of memory.
-    pub fn draw(&mut self, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
-        let (buffer, _age) = self.surface.next_buffer().map_err(|e| e.to_string())?;
+    /// The fastest refresh driven: what a late frame is measured against.
+    pub fn fastest(&self) -> Option<Duration> {
+        self.outs.iter().map(|o| o.screen.refresh).min()
+    }
+
+    /// `list` drawn into the named monitor's next buffer on the render
+    /// thread; queued for its next vertical blank once drawn. Stroma's
+    /// loop does not wait for the GPU: on Akusen's terminal it did, every
+    /// frame, and with a large surface opening (the launcher) input fell
+    /// behind ("your system is too slow") and the GPU ran out of memory.
+    pub fn draw(&mut self, name: &str, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
+        let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
         let id = {
             let fd = buffer.handles().next().ok_or("a buffer without planes")?;
             let st = smithay::reexports::rustix::fs::fstat(fd).map_err(|e| e.to_string())?;
             (st.st_dev as u64, st.st_ino as u64)
         };
-        let key = match self.kept.get(&id) {
+        let key = match o.kept.get(&id) {
             Some(k) => *k,
             None => {
                 self.next_key += 1;
                 let k = (0x5754 << 48) | self.next_key;
                 renderer.keep_target(k, external(&buffer)?)?;
-                self.kept.insert(id, k);
-                log::debug!("monitor buffer {k:#x} kept ({} in all)", self.kept.len());
+                o.kept.insert(id, k);
+                log::debug!("{name}: buffer {k:#x} kept ({} in all)", o.kept.len());
                 k
             }
         };
-        self.drawing = true;
+        o.drawing = true;
         let drawn = self.drawn.clone();
+        let name = name.to_owned();
         renderer.draw_kept(key, list, move |r| {
-            let _ = drawn.send(r);
+            let _ = drawn.send((name, r));
         });
         Ok(())
     }
@@ -319,6 +420,31 @@ impl Tty {
     pub fn change_vt(&mut self, vt: i32) {
         if let Err(e) = self.session.change_vt(vt) {
             log::warn!("terminal {vt}: {e}");
+        }
+    }
+}
+
+impl App {
+    /// The monitors connected changed (udev, or back from another
+    /// terminal): heads made for those plugged in, dropped for those gone.
+    pub fn monitors_changed(&mut self) {
+        let Backend::Tty(t) = &mut self.backend else { return };
+        let (added, gone) = t.scan();
+        for (name, kept) in gone {
+            for k in kept {
+                self.renderer.forget_target(k);
+            }
+            self.remove_head(&name);
+        }
+        for s in added {
+            // The last monitor is kept while none is plugged in: the same
+            // one back takes its head again.
+            match self.heads.iter().position(|h| h.name == s.name) {
+                Some(i) => self.resize_head(i, s.size),
+                None => {
+                    self.add_head(s.spec());
+                }
+            }
         }
     }
 }
@@ -374,14 +500,15 @@ fn name_of(c: &connector::Info) -> String {
     format!("{}-{}", c.interface().as_str(), c.interface_id())
 }
 
-/// A CRTC one of the connector's encoders can drive.
-fn crtc_for(drm: &DrmDevice, conn: &connector::Info) -> Option<crtc::Handle> {
+/// A CRTC one of the connector's encoders can drive, and no other monitor
+/// uses.
+fn crtc_for(drm: &DrmDevice, conn: &connector::Info, used: &[crtc::Handle]) -> Option<crtc::Handle> {
     let resources = drm.resource_handles().ok()?;
     conn.encoders()
         .iter()
         .filter_map(|e| drm.get_encoder(*e).ok())
         .flat_map(|e| resources.filter_crtcs(e.possible_crtcs()))
-        .next()
+        .find(|c| !used.contains(c))
 }
 
 /// The monitor's buffer as Genoma's renderer takes it: one plane.

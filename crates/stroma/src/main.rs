@@ -142,16 +142,8 @@ fn run(o: Options) -> Result<(), String> {
     let (backend, heads) = match (o.headless, seat) {
         (_, Some(seat)) => {
             let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer)?;
-            let s = &tty.screen;
-            let spec = heads::HeadSpec {
-                name: s.name.clone(),
-                make: s.make.clone(),
-                model: s.model.clone(),
-                physical: s.physical,
-                size: s.size,
-                refresh: (1000.0 / s.refresh.as_secs_f64()).round() as i32,
-            };
-            (backend::Backend::Tty(Box::new(tty)), vec![spec])
+            let specs = tty.screens().iter().map(backend::tty::Screen::spec).collect();
+            (backend::Backend::Tty(Box::new(tty)), specs)
         }
         (Some(sizes), None) => {
             // A faster refresh than any frame can keep: how the tests make

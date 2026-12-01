@@ -50,12 +50,22 @@ impl Backend {
         }
     }
 
-    /// A frame of `heads` heads drawn: the backend paces the next.
-    pub fn presented(&mut self, now: Instant, heads: usize) {
+    /// Whether a head can take a frame now (its last is shown), wanted or
+    /// not. Nested and headless, the heads go together.
+    pub fn head_free(&self, now: Instant, name: &str) -> bool {
+        match self {
+            Backend::Nested(n) => n.free(),
+            Backend::Headless(h) => h.free(now),
+            Backend::Tty(t) => t.head_free(name),
+        }
+    }
+
+    /// These heads' frames drawn: the backend paces their next.
+    pub fn presented(&mut self, now: Instant, drawn: &[String]) {
         match self {
             Backend::Nested(n) => n.ask_frame(),
-            Backend::Headless(h) => h.presented(now, heads),
-            Backend::Tty(t) => t.presented(),
+            Backend::Headless(h) => h.presented(now, drawn.len()),
+            Backend::Tty(t) => t.presented(drawn),
         }
     }
 
@@ -73,7 +83,7 @@ impl Backend {
         match self {
             Backend::Nested(_) => None,
             Backend::Headless(h) => Some(h.interval),
-            Backend::Tty(t) => Some(t.screen.refresh),
+            Backend::Tty(t) => t.fastest(),
         }
     }
 

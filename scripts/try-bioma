@@ -7,9 +7,9 @@
 #     scripts/try-bioma --tty     from a virtual terminal (Ctrl+Alt+F3, log
 #                                 in): Stroma on the screens themselves
 #
-# On a terminal Stroma drives one monitor (the first connected, or
-# STROMA_OUTPUT=HDMI-A-1) at its preferred mode; your session stays on its
-# own terminal. Ctrl+Alt+F1…F12 switch terminals, Ctrl+Alt+Backspace ends
+# On a terminal Stroma drives every connected monitor (or STROMA_OUTPUT=
+# HDMI-A-1 alone) at its preferred mode, side by side in the order the
+# kernel lists them; your session stays on its own terminal. Ctrl+Alt+F1…F12 switch terminals, Ctrl+Alt+Backspace ends
 # the trial. Its copy of your configuration is its own (~/.cache/
 # stroma-try-tty), the membranes left on your monitors' names.
 #

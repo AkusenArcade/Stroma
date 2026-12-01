@@ -16,8 +16,9 @@ use smithay::{
 
 use crate::{App, surfaces::Part};
 
-/// A popup as last drawn: its surface, its corner and its size.
-type Hit = (WlSurface, (f64, f64), (f64, f64));
+/// A popup as last drawn: its surface, its corner in the layout, its size,
+/// and the head it was drawn on.
+type Hit = (WlSurface, (f64, f64), (f64, f64), usize);
 
 /// What the popups need between frames.
 #[derive(Default)]
@@ -150,13 +151,13 @@ impl App {
             }
             // Remembered where it is in the layout.
             let on = (at.0 + f64::from(corner.0), at.1 + f64::from(corner.1));
-            self.popups.hits.borrow_mut().push((popup.wl_surface().clone(), on, far));
+            self.popups.hits.borrow_mut().push((popup.wl_surface().clone(), on, far, head));
         }
     }
 
-    /// A new frame: the popups are about to be drawn again.
-    pub fn forget_popup_places(&self) {
-        self.popups.hits.borrow_mut().clear();
+    /// A head's new frame: its popups are about to be drawn again.
+    pub fn forget_popup_places_of(&self, head: usize) {
+        self.popups.hits.borrow_mut().retain(|h| h.3 != head);
     }
 
     /// The popup under a point of the layout, the topmost, and its corner.
@@ -166,8 +167,8 @@ impl App {
             .borrow()
             .iter()
             .rev()
-            .find(|(s, at, size)| s.alive() && x >= at.0 && y >= at.1 && x < at.0 + size.0 && y < at.1 + size.1)
-            .map(|(s, at, _)| (s.clone(), *at))
+            .find(|(s, at, size, _)| s.alive() && x >= at.0 && y >= at.1 && x < at.0 + size.0 && y < at.1 + size.1)
+            .map(|(s, at, _, _)| (s.clone(), *at))
     }
 }
 

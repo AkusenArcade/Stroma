@@ -254,9 +254,14 @@ Progress (2026-12-01):
   MONITOR`; five headless tests. His Bioma (isolated) on two headless
   heads: the top membrane and its organisms on the first, the dock and
   its organisms on the second.
-- Next: several monitors on a terminal (a CRTC for each connected
-  connector, each paced by its own vertical blank, hotplug), explicit
-  sync.
+- Several monitors, step 2 (on a terminal, awaiting his try): every
+  connected monitor driven on a CRTC of its own (or `STROMA_OUTPUT`
+  alone), plugged in and out while Stroma runs (udev). Each head keeps
+  what it has not shown yet; a frame draws only the heads whose last
+  frame is on screen, so each monitor goes at its own vertical blank, and
+  a surface is told it may draw again only by its own monitor's frame.
+  The lock is confirmed once every head has drawn a locked frame.
+- Next: his try on both screens, then explicit sync.
 
 ### 3. Living in it — 4 weeks
 

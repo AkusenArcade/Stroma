@@ -30,8 +30,10 @@ pub enum State {
 pub struct Lock {
     manager: SessionLockManagerState,
     pub state: State,
-    /// Told once the first locked frame is drawn.
+    /// Told once every head has drawn a locked frame.
     locker: Option<SessionLocker>,
+    /// The heads (by name) that have drawn a locked frame since locking.
+    drawn: std::collections::HashSet<String>,
     /// The lock surfaces, one for each head the client covers: its output,
     /// the surface and what it shows.
     shown: Vec<(Output, LockSurface, Vec<Part>)>,
@@ -39,7 +41,7 @@ pub struct Lock {
 
 impl Lock {
     pub fn new(dh: &DisplayHandle) -> Lock {
-        Lock { manager: SessionLockManagerState::new::<App, _>(dh, |_| true), state: State::Unlocked, locker: None, shown: Vec::new() }
+        Lock { manager: SessionLockManagerState::new::<App, _>(dh, |_| true), state: State::Unlocked, locker: None, drawn: Default::default(), shown: Vec::new() }
     }
 
     pub fn is_locked(&self) -> bool {
@@ -95,9 +97,15 @@ impl App {
         list
     }
 
-    /// A locked frame was drawn: the lock client may now be told.
-    pub fn lock_drawn(&mut self) {
-        if self.lock.state == State::Locking
+    /// These heads drew a frame: once every head has drawn a locked one,
+    /// the lock client may be told. Until then a head may still show the
+    /// session.
+    pub fn lock_drawn(&mut self, heads: &[String]) {
+        if self.lock.state != State::Locking {
+            return;
+        }
+        self.lock.drawn.extend(heads.iter().cloned());
+        if self.heads.iter().all(|h| self.lock.drawn.contains(&h.name))
             && let Some(locker) = self.lock.locker.take()
         {
             locker.lock();
@@ -139,6 +147,7 @@ impl SessionLockHandler for App {
         log::info!("session locking");
         self.lock.locker = Some(confirmation);
         self.lock.state = State::Locking;
+        self.lock.drawn.clear();
         // Nothing of the session keeps a grab or the focus.
         if let Some(p) = self.server.seat.get_pointer() {
             p.unset_grab(self, SERIAL_COUNTER.next_serial(), 0);

@@ -109,7 +109,12 @@ impl Nested {
     }
 
     pub fn ready(&self) -> bool {
-        self.configured && !self.waiting && self.wanted
+        self.free() && self.wanted
+    }
+
+    /// The window configured and its last frame shown.
+    pub fn free(&self) -> bool {
+        self.configured && !self.waiting
     }
 
     pub fn ask_frame(&mut self) {

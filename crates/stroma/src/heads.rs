@@ -77,6 +77,8 @@ pub struct Head {
     black_node: NodeId,
     /// STROMA_HEADLESS_INTO: its frames drawn as a terminal's are.
     pub into: Option<crate::into::Into>,
+    /// Something changed that it has not shown yet.
+    pub pending: bool,
 }
 
 impl Head {
@@ -166,6 +168,7 @@ impl App {
             black,
             black_node,
             into: None,
+            pending: true,
         };
         head.set_mode();
         head.lay_out();

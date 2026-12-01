@@ -36,7 +36,12 @@ impl Headless {
     }
 
     pub fn ready(&self, now: Instant) -> bool {
-        self.wanted && self.in_flight == 0 && self.next.is_none_or(|n| now >= n)
+        self.wanted && self.free(now)
+    }
+
+    /// The last frame finished and the next due.
+    pub fn free(&self, now: Instant) -> bool {
+        self.in_flight == 0 && self.next.is_none_or(|n| now >= n)
     }
 
     /// A frame of `heads` heads sent to be drawn.
