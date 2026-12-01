@@ -1187,3 +1187,48 @@ fn locked_every_head_hides_the_session() {
     s.settle();
     assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE, "the session back");
 }
+
+/// A window asking to be fullscreen before it is shown, as a game does,
+/// covers its whole monitor, the bar over it included, and is told the
+/// monitor's size; the other monitor goes on as it was.
+#[test]
+fn a_fullscreen_window_covers_its_monitor_and_its_bar() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    s.client(&["--bar", "40", "--colour", "20a040"]);
+    s.settle();
+    let game = s.client(&["--fullscreen", "--colour", "c06040"]);
+    s.settle();
+    let _ = game;
+    let w = s.windows().into_iter().find(|w| w.fullscreen).expect("a fullscreen window");
+    assert_eq!([w.rect[2], w.rect[3]], [1280.0, 720.0], "told the monitor's size");
+    assert_eq!(s.pixel_of("STROMA-2", 5.0, 5.0), ORANGE, "the bar shows over a fullscreen window");
+    assert_eq!(s.pixel_of("STROMA-2", 1275.0, 715.0), ORANGE, "not to the far corner");
+    assert_ne!(s.pixel_of("STROMA-1", 5.0, 5.0), ORANGE, "the other monitor covered too");
+    // The pointer over the bar's place reaches the window, not the bar.
+    s.input(Input::Motion { x: 2000.0, y: 10.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    assert_eq!(s.focused(), Some(w.id));
+}
+
+/// `toggle-fullscreen` takes the focused window over its monitor and back
+/// to its place in the tiles.
+#[test]
+fn toggle_fullscreen_goes_and_comes_back() {
+    let mut s = Stroma::start();
+    let id = s.window();
+    let place = |s: &Stroma| s.windows().into_iter().find(|w| w.id == id).unwrap();
+    let before = place(&s);
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let full = place(&s);
+    assert!(full.fullscreen);
+    assert_eq!([full.place[0], full.place[1], full.place[2], full.place[3]], [0.0, 0.0, 1920.0, 1080.0]);
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let back = place(&s);
+    assert!(!back.fullscreen);
+    assert_eq!(back.place, before.place);
+}

@@ -158,6 +158,19 @@ pub struct MonitorConfig {
     /// The axis its rooms scroll along.
     #[serde(default)]
     pub axis: Axis,
+    /// Variable refresh (FreeSync, G-Sync compatible), where the monitor
+    /// can: off, always on, or only while a window is fullscreen on it.
+    #[serde(default)]
+    pub vrr: Vrr,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Vrr {
+    #[default]
+    Off,
+    On,
+    Fullscreen,
 }
 
 /// Modifier bits of a chord.
@@ -283,6 +296,7 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+S" = "clear-selection"
 "Mod+Shift+C" = "reload-config"
 "Mod+V" = "toggle-floating"
+"Mod+F" = "toggle-fullscreen"
 "#;
 
 /// The file Stroma reads, unless told another.

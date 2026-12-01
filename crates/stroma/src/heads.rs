@@ -242,8 +242,32 @@ impl App {
         self.work_area();
         self.arrange();
         self.place_cursor();
+        self.apply_vrr();
         self.layers_dirty = true;
         self.backend.redraw();
+    }
+
+    /// Each head's variable refresh as its monitor's config says: on, off,
+    /// or on only while a window is fullscreen on it. The terminal sets it
+    /// where the monitor can.
+    pub fn apply_vrr(&mut self) {
+        let wants: Vec<(String, bool)> = (0..self.heads.len())
+            .map(|i| {
+                let name = self.heads[i].name.clone();
+                let mode = self.config.config().monitors.iter().find(|m| m.name == name).map_or(stroma_config::Vrr::Off, |m| m.vrr);
+                let on = match mode {
+                    stroma_config::Vrr::Off => false,
+                    stroma_config::Vrr::On => true,
+                    stroma_config::Vrr::Fullscreen => self.fullscreen_on(i),
+                };
+                (name, on)
+            })
+            .collect();
+        if let crate::backend::Backend::Tty(t) = &mut self.backend {
+            for (name, on) in wants {
+                t.want_vrr(&name, on);
+            }
+        }
     }
 
     /// The head under a point of the layout; outside them all, the nearest.

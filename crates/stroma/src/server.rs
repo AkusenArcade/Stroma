@@ -243,6 +243,14 @@ impl XdgShellHandler for App {
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.popup_gone(surface.wl_surface());
     }
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
+        // On the monitor it is on: a monitor of its choice waits for
+        // moving windows between monitors.
+        self.set_fullscreen(surface.wl_surface(), true);
+    }
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.set_fullscreen(surface.wl_surface(), false);
+    }
     fn title_changed(&mut self, surface: ToplevelSurface) {
         self.retitled(surface.wl_surface());
     }

@@ -41,6 +41,8 @@ struct Win {
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
     /// The origin of the head it was last put on (crate::heads).
     origin: Option<(f32, f32)>,
+    /// Over its whole monitor (xdg fullscreen, or `toggle-fullscreen`).
+    fullscreen: bool,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -334,6 +336,7 @@ impl App {
             self.declare_rooms(i);
         }
         self.arrange();
+        self.apply_vrr();
         log::info!("config reloaded");
     }
 
@@ -343,7 +346,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None, fullscreen: false });
         self.order();
     }
 
@@ -455,6 +458,63 @@ impl App {
     pub fn from_scene(&self, head: usize, x: f64, y: f64) -> (f64, f64) {
         let h = &self.heads[head];
         (x - f64::from(h.origin.0) + f64::from(h.at.0), y - f64::from(h.origin.1) + f64::from(h.at.1))
+    }
+
+    /// A window over its whole monitor, or back: told so (and its size),
+    /// its frame without rim or corners, over the other windows and the
+    /// bars; focused when it goes fullscreen.
+    pub fn set_fullscreen(&mut self, surface: &WlSurface, on: bool) {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+        let Some(id) = self.window_of(surface) else { return };
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        if win.fullscreen == on {
+            if win.toplevel.is_initial_configure_sent() {
+                win.toplevel.send_configure();
+            }
+            return;
+        }
+        win.fullscreen = on;
+        win.asked = None;
+        win.toplevel.with_pending_state(|s| {
+            if on {
+                s.states.set(State::Fullscreen);
+            } else {
+                s.states.unset(State::Fullscreen);
+            }
+        });
+        let f = win.frame;
+        let s = &mut self.scene;
+        num(s, f, Prop::Radius, if on { 0.0 } else { 18.0 }, None);
+        col(s, f, Prop::RimTop, if on { [0.0; 4] } else { RIM });
+        col(s, f, Prop::RimBottom, if on { [0.0; 4] } else { LINE });
+        log::info!("window {id} {}", if on { "fullscreen" } else { "back from fullscreen" });
+        if on {
+            self.space.focus(id);
+            self.layer_keys = None;
+            self.focus_keyboard();
+        }
+        self.order();
+        self.arrange();
+        // The size may be the same (a floating window the screen's size):
+        // the state goes all the same.
+        if let Some(win) = self.windows.get(&id)
+            && win.toplevel.is_initial_configure_sent()
+        {
+            win.toplevel.send_pending_configure();
+        }
+        self.apply_vrr();
+        self.layers_dirty = true;
+        self.backend.redraw();
+    }
+
+    /// The fullscreen window a head shows (in the room it shows), if any.
+    pub fn fullscreen_window(&self, head: usize) -> Option<WindowId> {
+        let room = self.space.active_room(self.heads.get(head)?.monitor)?;
+        self.windows.iter().filter(|(id, w)| w.fullscreen && w.mapped && self.space.room_of(**id) == Some(room)).map(|(id, _)| *id).max()
+    }
+
+    pub fn fullscreen_on(&self, head: usize) -> bool {
+        self.fullscreen_window(head).is_some()
     }
 
     /// The head a window's surface is on.
@@ -569,8 +629,10 @@ impl App {
         let mut ids: Vec<_> = self.windows.keys().copied().filter(|id| !floating.contains(id)).collect();
         ids.sort_unstable();
         // The tiles, oldest first, then the floating windows as stacked,
-        // then what is still leaving, over all of them.
+        // then the fullscreen ones, then what is still leaving, over all
+        // of them.
         ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
+        ids.sort_by_key(|id| self.windows[id].fullscreen);
         let mut all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame).collect();
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
         if all != self.stacked {
@@ -666,11 +728,16 @@ impl App {
         for p in self.space.arrange() {
             let monitor = self.space.monitor_of_room(p.room);
             let Some(&(_, view, origin)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
+            let room = self.space.room_rect(p.room);
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
-            let r = p.rect;
+            // Fullscreen: its whole room, exclusive zones and all.
+            let r = match room {
+                Some(room) if win.fullscreen => room,
+                _ => p.rect,
+            };
             let size = (r.w.round() as i32, r.h.round() as i32);
             // A floating window's size is its client's.
-            if !p.floating && win.asked != Some(size) {
+            if (!p.floating || win.fullscreen) && win.asked != Some(size) {
                 win.asked = Some(size);
                 win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
                 if win.toplevel.is_initial_configure_sent() {
@@ -691,6 +758,8 @@ impl App {
             }
         }
         self.order();
+        // A fullscreen window shown or gone: variable refresh with it.
+        self.apply_vrr();
         self.backend.redraw();
     }
 
@@ -862,7 +931,10 @@ impl App {
         let output = self.heads[head].output.clone();
         let on_layout = |(s, at, _): (WlSurface, (f64, f64), bool)| (s, (at.0 + corner.0, at.1 + corner.1));
         let popup = self.popup_under(x, y);
-        let target = match popup.or_else(|| crate::layers::under(&output, lx, ly, &[Layer::Overlay, Layer::Top]).map(on_layout)) {
+        // Under a fullscreen window the bars are hidden: only the overlay
+        // is over it.
+        let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+        let target = match popup.or_else(|| crate::layers::under(&output, lx, ly, over).map(on_layout)) {
             Some((surface, at)) => Some((surface, at)),
             None => {
                 let under = self.under(x, y);
@@ -914,7 +986,8 @@ impl App {
             let head = self.head_at(x, y);
             let output = self.heads[head].output.clone();
             let (lx, ly) = self.heads[head].local(x, y);
-            match crate::layers::under(&output, lx, ly, &[Layer::Overlay, Layer::Top]) {
+            let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+            match crate::layers::under(&output, lx, ly, over) {
                 // A layer surface that takes the keyboard (a launcher, a
                 // cell with a field) gets it when pressed.
                 Some((surface, _, true)) => {
@@ -956,6 +1029,14 @@ impl App {
         let head = self.head_at(x, y);
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);
+        // A fullscreen window takes the whole screen.
+        if let Some(id) = self.fullscreen_window(head) {
+            let win = &self.windows[&id];
+            let g = with_states(win.toplevel.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
+            let o = g.map_or((0, 0), |g| (g.loc.x, g.loc.y));
+            let at = self.heads[head].at;
+            return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));
+        }
         let p = Point { x: lx + view.x, y: ly + view.y };
         let id = self.space.window_at(p)?;
         // Only one its head shows.
@@ -997,6 +1078,14 @@ impl App {
             }
             Action::ShowRoom(id) => self.space.show_room(stroma_space::RoomId(id)),
             Action::CenterColumn => self.space.center_column(),
+            Action::ToggleFullscreen => {
+                if let Some(id) = self.space.focused()
+                    && let Some(w) = self.windows.get(&id)
+                {
+                    let (surface, on) = (w.toplevel.wl_surface().clone(), !w.fullscreen);
+                    self.set_fullscreen(&surface, on);
+                }
+            }
             Action::ToggleFloating => {
                 let placed = self.space.arrange();
                 for id in self.space.targets() {
@@ -1187,7 +1276,7 @@ impl App {
                 let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
                 let room = self.space.room_rect(p.room).unwrap_or_default();
                 let spot = self.space.place(p.window).map(|pl| pl.spot);
-                let Rect { x, y, w: width, h } = p.rect;
+                let Rect { x, y, w: width, h } = if w.fullscreen { room } else { p.rect };
                 Some(stroma_ipc::Window {
                     id: p.window,
                     app_id,
@@ -1202,6 +1291,7 @@ impl App {
                     pid,
                     floating: p.floating,
                     urgent: false,
+                    fullscreen: w.fullscreen,
                 })
             })
             .collect()
@@ -1266,7 +1356,11 @@ impl App {
             return list;
         }
         let mut list = self.heads[head].ground.draw_list(1.0);
-        self.draw_layers(&mut list, head, &[Layer::Background, Layer::Bottom]);
+        // A fullscreen window covers the bars (the top layer), not what
+        // is over everything (the overlay).
+        let fullscreen = self.fullscreen_on(head);
+        let under: &[Layer] = if fullscreen { &[Layer::Background, Layer::Bottom, Layer::Top] } else { &[Layer::Background, Layer::Bottom] };
+        self.draw_layers(&mut list, head, under);
         list.split();
         // `shifted` takes away: the head's origin goes to its corner.
         let o = self.heads[head].origin;
@@ -1278,7 +1372,8 @@ impl App {
                 self.draw_popups(&mut list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
             }
         }
-        self.draw_layers(&mut list, head, &[Layer::Top, Layer::Overlay]);
+        let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
+        self.draw_layers(&mut list, head, over);
         if let Some(fed) = self.feed.list.as_ref().filter(|_| head == 0) {
             let [x, y] = self.feed.at;
             for (n, b) in self.feed.blurs.iter().enumerate() {

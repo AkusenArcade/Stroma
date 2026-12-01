@@ -6,7 +6,7 @@
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
-//!                      [--ime TEXT] [--text] [--keys MODE]
+//!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -37,7 +37,8 @@
 //! keyboard (`exclusive`, `on_demand` or `none`) after the first configure,
 //! in a commit of its own, as a launcher does when its field takes the
 //! keys; the keyboard is listened to whatever the shell: `keys` when it
-//! enters the surface, `keys gone` when it leaves.
+//! enters the surface, `keys gone` when it leaves. `--fullscreen` asks for
+//! the window fullscreen before its first commit, as a game does.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -303,6 +304,9 @@ fn main() {
                 let (w, h): (u32, u32) = (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"));
                 window.set_min_size(Some((w, h)));
                 window.set_max_size(Some((w, h)));
+            }
+            if args.iter().any(|a| a == "--fullscreen") {
+                window.set_fullscreen(None);
             }
             window.commit();
             Shell::Window(window)

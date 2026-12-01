@@ -19,6 +19,7 @@ pub const CONFIG_ENV: &str = "STROMA_CONFIG";
 pub const PICKABLE: &[&str] = &[
     "close-window",
     "toggle-floating",
+    "toggle-fullscreen",
     "center-column",
     "focus-column -1",
     "focus-column 1",
@@ -63,6 +64,8 @@ pub enum Action {
     CenterColumn,
     /// The targets out of the tiles to float over them, or back.
     ToggleFloating,
+    /// The focused window over its whole monitor, or back.
+    ToggleFullscreen,
     /// The monitors' power: off blanks them, the session still running.
     PowerMonitors(bool),
     /// The column so many places away; negative is left (or up).
@@ -94,6 +97,7 @@ impl Action {
             Action::SwitchLayout(_) => "switch-layout",
             Action::CenterColumn => "center-column",
             Action::ToggleFloating => "toggle-floating",
+            Action::ToggleFullscreen => "toggle-fullscreen",
             Action::PowerMonitors(_) => "power-monitors",
             Action::FocusColumn(_) => "focus-column",
             Action::MoveColumn(_) => "move-column",
@@ -141,6 +145,7 @@ impl FromStr for Action {
             "show-room" => Ok(Action::ShowRoom(id()?)),
             "center-column" => none(Action::CenterColumn),
             "toggle-floating" => none(Action::ToggleFloating),
+            "toggle-fullscreen" => none(Action::ToggleFullscreen),
             "power-monitors" => match rest {
                 "on" => Ok(Action::PowerMonitors(true)),
                 "off" => Ok(Action::PowerMonitors(false)),
@@ -268,6 +273,9 @@ pub struct Window {
     pub pid: Option<i32>,
     pub floating: bool,
     pub urgent: bool,
+    /// Over its whole monitor.
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 /// A room as the event stream and `rooms` tell it.

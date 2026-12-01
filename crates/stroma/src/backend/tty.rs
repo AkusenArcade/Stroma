@@ -129,6 +129,11 @@ struct Out {
     cursor: Option<smithay::reexports::gbm::BufferObject<()>>,
     cursor_shape: Option<u64>,
     cursor_at: Option<(i32, i32)>,
+    /// Variable refresh: whether the monitor can, whether it is on, and
+    /// what was asked, set before its next frame (not while a flip waits).
+    vrr_capable: bool,
+    vrr_on: bool,
+    vrr_wanted: bool,
 }
 
 impl Out {
@@ -400,7 +405,37 @@ impl Tty {
             refresh: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
         };
         log::info!("{}: {}x{} at {} Hz", screen.name, w, h, mode.vrefresh());
-        Ok(Out { screen, crtc, connector: conn.handle(), surface, waiting: false, drawing: false, kept: HashMap::new(), cursor: None, cursor_shape: None, cursor_at: None })
+        let vrr_capable = property_value(&self.drm, conn.handle(), "vrr_capable") == Some(1);
+        let vrr_on = property_value(&self.drm, crtc, "VRR_ENABLED") == Some(1);
+        log::info!("{}: variable refresh {}", name_of(conn), if vrr_capable { "possible" } else { "not possible" });
+        Ok(Out {
+            screen,
+            crtc,
+            connector: conn.handle(),
+            surface,
+            waiting: false,
+            drawing: false,
+            kept: HashMap::new(),
+            cursor: None,
+            cursor_shape: None,
+            cursor_at: None,
+            vrr_capable,
+            vrr_on,
+            vrr_wanted: false,
+        })
+    }
+
+    /// Variable refresh asked on or off for a monitor; set before its
+    /// next frame, where it can.
+    pub fn want_vrr(&mut self, name: &str, on: bool) {
+        if let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name)
+            && o.vrr_wanted != on
+        {
+            o.vrr_wanted = on;
+            if o.vrr_capable {
+                self.wanted = true;
+            }
+        }
     }
 
     pub fn has_cursor_planes(&self) -> bool {
@@ -515,6 +550,10 @@ impl Tty {
     /// until explicit sync, holding every other monitor's frame behind it.
     pub fn draw(&mut self, name: &str, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
         let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
+        // Its last flip is done: a change of refresh goes in now.
+        if o.vrr_capable && o.vrr_on != o.vrr_wanted {
+            set_vrr(&self.drm, o);
+        }
         let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
         let id = {
             let fd = buffer.handles().next().ok_or("a buffer without planes")?;
@@ -615,6 +654,38 @@ fn plain_colour(drm: &DrmDevice, crtc: crtc::Handle, connector: connector::Handl
     match drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
         Ok(()) => log::info!("monitor colour made plain: {}", cleared.join(", ")),
         Err(e) => log::warn!("monitor colour left as found ({}): {e}", cleared.join(", ")),
+    }
+}
+
+/// A property's value on a KMS object, by its name.
+fn property_value<T: smithay::reexports::drm::control::ResourceHandle>(drm: &DrmDevice, object: T, name: &str) -> Option<u64> {
+    let props = drm.get_properties(object).ok()?;
+    props.iter().find_map(|(h, v)| drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == name.as_bytes()).map(|_| *v))
+}
+
+/// A monitor's CRTC told to vary its refresh, or not: without a modeset
+/// first, which amdgpu takes; with one if refused.
+fn set_vrr(drm: &DrmDevice, o: &mut Out) {
+    let Ok(props) = drm.get_properties(o.crtc) else { return };
+    let Some(handle) = props.iter().find_map(|(h, _)| drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == b"VRR_ENABLED").map(|_| *h)) else {
+        o.vrr_capable = false;
+        return;
+    };
+    let value = u64::from(o.vrr_wanted);
+    let commit = |flags| {
+        let mut req = AtomicModeReq::new();
+        req.add_raw_property(o.crtc.into(), handle, value);
+        drm.atomic_commit(flags, req)
+    };
+    match commit(AtomicCommitFlags::empty()).or_else(|_| commit(AtomicCommitFlags::ALLOW_MODESET)) {
+        Ok(()) => {
+            o.vrr_on = o.vrr_wanted;
+            log::info!("{}: variable refresh {}", o.screen.name, if o.vrr_on { "on" } else { "off" });
+        }
+        Err(e) => {
+            log::warn!("{}: variable refresh left {} ({e})", o.screen.name, if o.vrr_on { "on" } else { "off" });
+            o.vrr_wanted = o.vrr_on;
+        }
     }
 }
 

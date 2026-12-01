@@ -242,3 +242,10 @@ fn a_bind_taken_from_the_main_file_stays_as_a_comment() {
     assert!(text.contains("# \"Mod+Return\" = \"spawn foot\"  # the key is bioma-binds.toml's now"), "{text}");
     assert_eq!(load(&main).unwrap().config.keybinds.len(), 2);
 }
+
+#[test]
+fn a_monitor_says_its_variable_refresh() {
+    let c: Config = toml::from_str("[[monitor]]\nname = \"DP-1\"\nvrr = \"fullscreen\"\n\n[[monitor]]\nname = \"HDMI-A-1\"\n").unwrap();
+    assert_eq!(c.monitors[0].vrr, Vrr::Fullscreen);
+    assert_eq!(c.monitors[1].vrr, Vrr::Off);
+}

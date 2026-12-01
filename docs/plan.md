@@ -280,8 +280,21 @@ Progress (2026-12-01):
   display waits on it (`IN_FENCE_FD`). Neither the loop nor the render
   thread waits for the GPU now. A test draws three fenced frames into a
   kept buffer: each fenced, each right once its fence is signalled.
-- Next: his try on the terminal (a game or vkcube, both screens), then
-  the rest of phase 2: direct scanout, hardware cursor, VRR, tearing.
+- Hardware cursor: on a terminal the pointer goes on the cursor plane of
+  the monitor it is on (legacy cursor ioctls: an atomic commit for the
+  cursor alone is refused while a flip is pending), so its motion draws
+  no frame; a client's own cursor surface is still drawn with the frames,
+  as is everything when a plane is refused or `STROMA_SOFTWARE_CURSOR`.
+- Fullscreen windows (xdg fullscreen, `toggle-fullscreen` on Mod+F): over
+  the whole monitor, exclusive zones and the top layer (bars) under it,
+  the overlay still over it; the pointer finds it there. Two headless
+  tests.
+- Variable refresh per monitor: `vrr = "off" | "on" | "fullscreen"` in a
+  `[[monitor]]` table; on a terminal the CRTC's `VRR_ENABLED`, set between
+  flips, where the connector says `vrr_capable`.
+- Next: his try on the terminal of all of it; then direct scanout of a
+  fullscreen window, tearing (`tearing-control`), and the session (greeter
+  entry, units).
 
 ### 3. Living in it — 4 weeks
 
