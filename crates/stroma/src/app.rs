@@ -1726,6 +1726,25 @@ impl App {
             let output = self.heads[self.pointer_head()].output.clone();
             send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
         }
+        // What each head drew is told when it is on screen: on a terminal at
+        // its flip's vertical blank, else now (crate::presentation).
+        let tty = matches!(self.backend, Backend::Tty(_));
+        for &i in &drawn {
+            let output = self.heads[i].output.clone();
+            let mut shown: Vec<WlSurface> = Vec::new();
+            for (root, _) in roots.iter().filter(|(_, o)| *o == output) {
+                shown.push(root.clone());
+                shown.extend(smithay::desktop::PopupManager::popups_for_surface(root).map(|(p, _)| p.wl_surface().clone()));
+            }
+            shown.extend(self.lock.surfaces().into_iter().filter(|(o, _)| *o == output).map(|(_, s)| s));
+            self.take_feedback(i, &shown);
+            if !tty {
+                let h = &self.heads[i];
+                let refresh = std::time::Duration::from_secs_f64(1000.0 / f64::from(h.refresh.max(1)));
+                let (name, seq) = (h.name.clone(), h.frames);
+                self.head_presented(&name, None, seq, refresh, false, false);
+            }
+        }
         if motion.moving {
             self.backend.redraw();
         }

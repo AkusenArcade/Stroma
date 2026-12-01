@@ -65,6 +65,7 @@ delegate_drm_syncobj!(App);
 
 /// Every commit of a new surface held back until its buffer is ready.
 pub fn watch(surface: &WlSurface) {
+    hold_until_its_time(surface);
     add_pre_commit_hook::<App, _>(surface, |app, _, surface| {
         let (dmabuf, acquire) = with_states(surface, |s| {
             let acquire = s.cached_state.get::<DrmSyncobjCachedState>().pending().acquire_point.clone();
@@ -111,6 +112,41 @@ pub fn watch(surface: &WlSurface) {
                 .is_ok()
         {
             add_blocker(surface, blocker);
+        }
+    });
+}
+
+/// wp-commit-timing: a commit with a time set is held until that time
+/// (CLOCK_MONOTONIC), by a timer on the loop: drawn at the first vertical
+/// blank after it, never before. Held by Stroma itself rather than at the
+/// frames (Smithay's managed way), so a commit to a monitor at rest is not
+/// held for ever.
+fn hold_until_its_time(surface: &WlSurface) {
+    use smithay::{
+        reexports::calloop::timer::{TimeoutAction, Timer},
+        utils::{Clock, Monotonic, Time},
+        wayland::{
+            commit_timing::CommitTimerStateUserData,
+            compositor::Barrier,
+        },
+    };
+    add_pre_commit_hook::<App, _>(surface, |app, _, surface| {
+        let at = with_states(surface, |s| s.data_map.get::<CommitTimerStateUserData>().and_then(|t| t.borrow_mut().timestamp.take()));
+        let Some(at) = at else { return };
+        let at: std::time::Duration = Time::<Monotonic>::from(at).into();
+        let now: std::time::Duration = Clock::<Monotonic>::new().now().into();
+        let Some(wait) = at.checked_sub(now).filter(|w| !w.is_zero()) else { return };
+        let Some(client) = surface.client() else { return };
+        let barrier = Barrier::new(false);
+        let signal = barrier.clone();
+        let timer = app.server.events.insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+            signal.signal();
+            let dh = app.server.handle.clone();
+            app.client_compositor_state(&client).blocker_cleared(app, &dh);
+            TimeoutAction::Drop
+        });
+        if timer.is_ok() {
+            add_blocker(surface, barrier);
         }
     });
 }

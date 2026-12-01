@@ -26,6 +26,7 @@ mod layers;
 mod lock;
 mod output_management;
 mod popups;
+mod presentation;
 mod protocols;
 mod scene;
 mod screencopy;

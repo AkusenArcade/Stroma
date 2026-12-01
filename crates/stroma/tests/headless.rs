@@ -394,6 +394,59 @@ fn mod_escape_frees_a_locked_pointer_until_the_window_is_pressed() {
     game.wait_for("pointer locked", Duration::from_secs(5));
 }
 
+/// Each picture drawn is told presented (wp-presentation): with the
+/// monitor's refresh and a sequence that counts up. Xwayland, Mesa's
+/// present-wait (DXVK, vkd3d) and video players time frames by it.
+#[test]
+fn a_picture_drawn_is_told_presented() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--presentation", "--animate", "0.5"]);
+    let first = c.wait_for("presented", Duration::from_secs(5));
+    let words: Vec<u64> = first.split_whitespace().skip(1).map(|w| w.parse().unwrap()).collect();
+    // 60 Hz headless: 16.67 ms.
+    assert!((16_000_000..17_000_000).contains(&words[1]), "refresh {} ns", words[1]);
+    let later = c.wait_for("presented", Duration::from_secs(5));
+    let seq: u64 = later.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(seq > words[0], "sequence {seq} after {}", words[0]);
+}
+
+/// Mesa's FIFO present mode through wp-fifo and wp-commit-timing (vkcube
+/// asks for both): each frame waits on the last one's barrier and its own
+/// time, and none waits for ever: vkcube keeps the monitor's 60 frames a
+/// second.
+#[test]
+fn vkcube_keeps_its_pace_through_fifo_and_commit_timers() {
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("vkcube").is_file()));
+    if !found {
+        return;
+    }
+    let s = Stroma::start();
+    // Its protocol log to a file: a pipe nobody reads till the end fills
+    // and stops vkcube in the middle of a line.
+    let log_path = s.dir.join("vkcube.log");
+    let mut cube = Command::new("vkcube")
+        .args(["--wsi", "wayland"])
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("WAYLAND_DISPLAY", &s.display)
+        .env("WAYLAND_DEBUG", "client")
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log_path).expect("a log"))
+        .spawn()
+        .expect("vkcube started");
+    std::thread::sleep(Duration::from_secs(1));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_secs(2));
+    let drawn = s.frames() - before;
+    // Killed by its own handle: vkcube spins once its compositor is gone.
+    let _ = cube.kill();
+    let _ = cube.wait();
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(log.contains("wp_fifo_v1") && log.contains("set_timestamp"), "vkcube asked for neither FIFO nor commit timers");
+    let tail: Vec<&str> = log.lines().rev().take(25).collect();
+    assert!((100..=130).contains(&drawn), "{drawn} frames in two seconds; vkcube's last lines: {tail:#?}");
+}
+
 /// A layer surface over the windows that asks for the keyboard after it
 /// is shown (`on_demand`, as Bioma's launcher does when its field takes the
 /// keys) gets it without being pressed, and gives it back when a window is

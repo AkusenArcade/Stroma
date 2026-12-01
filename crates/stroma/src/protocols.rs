@@ -66,6 +66,9 @@ pub struct Protocols {
     /// Each window's entry in the list of windows, by its surface.
     pub listed: HashMap<ObjectId, ForeignToplevelHandle>,
     activation: XdgActivationState,
+    _presentation: smithay::wayland::presentation::PresentationState,
+    _fifo: smithay::wayland::fifo::FifoManagerState,
+    _commit_timing: smithay::wayland::commit_timing::CommitTimingManagerState,
 }
 
 impl Protocols {
@@ -88,6 +91,13 @@ impl Protocols {
             _input_method: InputMethodManagerState::new::<App, _>(dh, |_| true),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, |_| true),
             toplevels: ForeignToplevelListState::new::<App>(dh),
+            // CLOCK_MONOTONIC: the clock the vertical blanks are told in.
+            _presentation: smithay::wayland::presentation::PresentationState::new::<App>(dh, 1),
+            // FIFO: a commit waiting on its barrier is held until the
+            // picture that set it is on screen (crate::presentation).
+            _fifo: smithay::wayland::fifo::FifoManagerState::new::<App>(dh),
+            // Commit timers: held by Stroma until their time (crate::sync).
+            _commit_timing: smithay::wayland::commit_timing::CommitTimingManagerState::unmanaged::<App>(dh),
             listed: HashMap::new(),
             activation: XdgActivationState::new::<App>(dh),
         }
@@ -226,6 +236,9 @@ impl XdgActivationHandler for App {
 impl smithay::wayland::tablet_manager::TabletSeatHandler for App {}
 
 delegate_primary_selection!(App);
+smithay::delegate_presentation!(App);
+smithay::delegate_fifo!(App);
+smithay::delegate_commit_timing!(App);
 delegate_ext_data_control!(App);
 delegate_data_control!(App);
 delegate_idle_notify!(App);

@@ -211,8 +211,9 @@ impl Tty {
 
         // A monitor's frame on screen: its next may be drawn.
         events
-            .insert_source(drm_events, |event, _, app: &mut App| match event {
+            .insert_source(drm_events, |event, meta, app: &mut App| match event {
                 DrmEvent::VBlank(crtc) => {
+                    let mut shown = None;
                     if let Backend::Tty(t) = &mut app.backend
                         && let Some(o) = t.outs.iter_mut().find(|o| o.crtc == crtc)
                     {
@@ -222,6 +223,22 @@ impl Tty {
                         o.waiting = false;
                         // A head that waited for this one wakes the loop.
                         t.wanted = true;
+                        shown = Some((o.screen.name.clone(), o.screen.refresh, o.vrr_on));
+                    }
+                    // What its frame drew told on screen, at the display's
+                    // own time and count.
+                    if let Some((name, refresh, variable)) = shown {
+                        let (time, seq) = match meta.as_ref() {
+                            Some(m) => (
+                                match m.time {
+                                    smithay::backend::drm::DrmEventTime::Monotonic(d) => Some(d),
+                                    smithay::backend::drm::DrmEventTime::Realtime(_) => None,
+                                },
+                                u64::from(m.sequence),
+                            ),
+                            None => (None, 0),
+                        };
+                        app.head_presented(&name, time, seq, refresh, variable, time.is_some());
                     }
                 }
                 DrmEvent::Error(e) => log::error!("KMS: {e}"),

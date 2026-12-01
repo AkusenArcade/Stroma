@@ -117,6 +117,28 @@ use smithay_client_toolkit::reexports::protocols::wp::{
     },
 };
 
+use smithay_client_toolkit::reexports::protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation,
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
+
+/// `--presentation`: each picture's feedback asked for, and told:
+/// `presented SEQ REFRESH_NS FLAGS` or `discarded`.
+struct Feedback;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<WpPresentationFeedback, Client> for Feedback {
+    fn event(&self, _: &mut Client, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &Connection, _: &QueueHandle<Client>) {
+        match event {
+            wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, refresh, flags, .. } => {
+                let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
+                println!("presented {seq} {refresh} {}", flags.into_result().map_or(0, |f| f.bits()));
+            }
+            wp_presentation_feedback::Event::Discarded => println!("discarded"),
+            _ => {}
+        }
+    }
+}
+
 /// `--lock-pointer`: the pointer locked on the client's surface once it
 /// enters, and every movement told: what a game asks.
 struct Held;
@@ -184,6 +206,7 @@ struct Client {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// `--lock-pointer`: the two managers, and whether the lock was asked.
     hold: Option<(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, bool)>,
+    presentation: Option<WpPresentation>,
 }
 
 /// User data for the keyboard: says where the keys go, nothing of the keys.
@@ -503,6 +526,7 @@ fn main() {
             _ => KeyboardInteractivity::None,
         }),
         keyboard: None,
+        presentation: args.iter().any(|a| a == "--presentation").then(|| globals.bind(&qh, 1..=1, Ignore).expect("wp_presentation")),
         hold: args.iter().any(|a| a == "--lock-pointer").then(|| {
             (
                 globals.bind(&qh, 1..=1, Ignore).expect("zwp_pointer_constraints_v1"),
@@ -604,6 +628,9 @@ impl Client {
         // coming is what says the animation is over.
         if self.animate.is_some() {
             surface.frame(qh, FrameCallbackData(surface.clone()));
+        }
+        if let Some(p) = &self.presentation {
+            p.feedback(surface, qh, Feedback);
         }
         buffer.attach_to(surface).expect("attached");
         self.shell.commit();

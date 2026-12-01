@@ -81,6 +81,12 @@ pub struct Head {
     pub pending: bool,
     /// Frames drawn on it.
     pub frames: u64,
+    /// The presentation feedback of what its last frame drew, told when
+    /// that frame is on screen (crate::presentation).
+    pub feedback: Option<smithay::desktop::utils::OutputPresentationFeedback>,
+    /// The surfaces its last frame drew: their FIFO barriers are let go
+    /// when that frame is on screen.
+    pub shown: Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
 }
 
 impl Head {
@@ -172,6 +178,8 @@ impl App {
             into: None,
             pending: true,
             frames: 0,
+            feedback: None,
+            shown: Vec::new(),
         };
         head.set_mode();
         head.lay_out();
