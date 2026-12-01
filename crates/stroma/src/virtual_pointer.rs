@@ -45,10 +45,8 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for App {
                 let (x, y) = app.pointer_position();
                 app.input(Input::Motion { x: (x + dx).clamp(0.0, w - 1.0), y: (y + dy).clamp(0.0, h - 1.0) });
             }
-            Request::MotionAbsolute { x, y, x_extent, y_extent, .. } => {
-                if x_extent > 0 && y_extent > 0 {
-                    app.input(Input::Motion { x: f64::from(x) / f64::from(x_extent) * w, y: f64::from(y) / f64::from(y_extent) * h });
-                }
+            Request::MotionAbsolute { x, y, x_extent, y_extent, .. } if x_extent > 0 && y_extent > 0 => {
+                app.input(Input::Motion { x: f64::from(x) / f64::from(x_extent) * w, y: f64::from(y) / f64::from(y_extent) * h });
             }
             Request::Button { button, state, .. } => {
                 app.input(Input::Button { button, pressed: matches!(state, WEnum::Value(wl_pointer::ButtonState::Pressed)) });

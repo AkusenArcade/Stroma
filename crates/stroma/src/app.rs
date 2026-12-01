@@ -104,6 +104,7 @@ pub struct App {
     pub effects: crate::effects::Effects,
     pub output_management: crate::output_management::OutputManagement,
     pub gamma: crate::gamma::Gamma,
+    pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     /// What a locked screen shows under the lock surface: black.
     pub black: Scene,
     black_node: NodeId,
@@ -174,6 +175,7 @@ impl App {
         crate::output_management::global(&server.handle);
         crate::gamma::global(&server.handle);
         crate::virtual_pointer::global(&server.handle);
+        crate::foreign_toplevel::global(&server.handle);
         let mut black = Scene::new(fonts.clone());
         let black_node = black.create(Kind::Capsule, Role::None);
         overlay(&mut black, black_node);
@@ -225,6 +227,7 @@ impl App {
             effects,
             output_management: Default::default(),
             gamma: Default::default(),
+            foreign_toplevels: Default::default(),
             black,
             black_node,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {

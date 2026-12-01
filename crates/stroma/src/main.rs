@@ -8,6 +8,7 @@
 mod app;
 mod backend;
 mod feed;
+mod foreign_toplevel;
 mod ipc;
 mod effects;
 mod gamma;
@@ -156,6 +157,7 @@ fn run(o: Options) -> Result<(), String> {
             app.frame();
         }
         app.tell();
+        app.tell_toplevels();
         let _ = app.server.handle.flush_clients();
         app.backend.flush();
     }
