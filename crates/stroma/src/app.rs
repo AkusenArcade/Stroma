@@ -765,19 +765,43 @@ impl App {
             k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Intercept(()));
             return;
         }
-        let action = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |app, m, h| {
+        let tty = matches!(self.backend, Backend::Tty(_));
+        let took = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |app, m, h| {
             if !pressed {
                 return FilterResult::Forward;
             }
+            // On a terminal, before any bind and locked or not: the
+            // terminals are switched (xkb makes Ctrl+Alt+Fn these keysyms),
+            // and Ctrl+Alt+Backspace always ends Stroma.
+            if tty {
+                let vt = h.modified_sym().raw();
+                if (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw()).contains(&vt) {
+                    return FilterResult::Intercept(Took::Terminal((vt - Keysym::XF86_Switch_VT_1.raw() + 1) as i32));
+                }
+                if m.ctrl && m.alt && h.raw_latin_sym_or_raw_current_sym() == Some(Keysym::BackSpace) {
+                    return FilterResult::Intercept(Took::End);
+                }
+            }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
             match app.bound(m, sym) {
-                Some(a) => FilterResult::Intercept(a),
+                Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 None => FilterResult::Forward,
             }
         });
-        if let Some(a) = action {
+        if let Some(t) = took {
             self.suppressed.insert(code);
-            self.run(a);
+            match t {
+                Took::Bind(a) => self.run(a),
+                Took::Terminal(n) => {
+                    if let Backend::Tty(t) = &mut self.backend {
+                        t.change_vt(n);
+                    }
+                }
+                Took::End => {
+                    log::info!("Ctrl+Alt+Backspace: ending");
+                    self.exit = true;
+                }
+            }
         }
     }
 
@@ -1277,6 +1301,11 @@ impl App {
                 // Buffers the GPU is done with are heard of between frames too.
                 self.renderer.when_done(|| {});
             }
+            Backend::Tty(ref mut t) => {
+                if let Err(e) = t.draw(&self.renderer, list) {
+                    log::error!("frame: {e}");
+                }
+            }
             Backend::Headless(_) => {
                 let told = self.rendered_tx.clone();
                 self.renderer.draw(
@@ -1397,4 +1426,13 @@ fn slow(mut t: Timing) -> Timing {
         s.damping /= n;
     }
     t
+}
+
+/// What a key press was taken for, rather than given to a client.
+enum Took {
+    Bind(Action),
+    /// Ctrl+Alt+Fn on a terminal: that virtual terminal.
+    Terminal(i32),
+    /// Ctrl+Alt+Backspace on a terminal.
+    End,
 }

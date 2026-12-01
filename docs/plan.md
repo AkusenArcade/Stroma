@@ -178,6 +178,19 @@ Progress (2026-12-01):
 - **Done when**: he logs into Stroma from the greeter and works an hour on
   both screens with no dropped frame and nothing at rest.
 
+Progress (2026-12-01):
+- Step 1 written, awaiting his first try on a terminal: `stroma --tty`
+  (and `scripts/try-bioma --tty`) takes the seat by libseat, the GPU udev
+  names (the boot one, or `STROMA_GPU`; the renderer draws on it), drives
+  one monitor (the first connected, or `STROMA_OUTPUT`) at its preferred
+  mode with the connector's own name (DP-1), Genoma drawing into its GBM
+  buffers, flipped at each vertical blank; libinput for keys and pointer;
+  terminals switched (Ctrl+Alt+Fn) and the session paused and taken back;
+  Ctrl+Alt+Backspace always ends it. Genoma still waits for the GPU before
+  each flip, and imports the buffer each frame.
+- Next: what his try shows; then several monitors (Stroma has one screen
+  by construction today), the buffers imported once, explicit sync.
+
 ### 3. Living in it — 4 weeks
 
 This phase ends with the **daily driver**: the point from which he can use

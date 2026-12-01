@@ -4,6 +4,14 @@
 #
 #     scripts/try-bioma           Stroma's window, a Bioma of its own inside
 #     scripts/try-bioma --fresh   your Bioma configuration copied again first
+#     scripts/try-bioma --tty     from a virtual terminal (Ctrl+Alt+F3, log
+#                                 in): Stroma on the screens themselves
+#
+# On a terminal Stroma drives one monitor (the first connected, or
+# STROMA_OUTPUT=HDMI-A-1) at its preferred mode; your session stays on its
+# own terminal. Ctrl+Alt+F1…F12 switch terminals, Ctrl+Alt+Backspace ends
+# the trial. Its copy of your configuration is its own (~/.cache/
+# stroma-try-tty), the membranes left on your monitors' names.
 #
 # What is the trial's own, so your desktop stays as it is:
 #   - HOME and the XDG directories, under ~/.cache/stroma-try (dconf,
@@ -37,14 +45,22 @@ stroma_src="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 genoma_src="$stroma_src/../Genoma"
 try="$HOME/.cache/stroma-try"
 fresh=false
-case "${1:-}" in
-    --fresh) fresh=true ;;
-    "") ;;
-    *) sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
-esac
-
-if [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    echo "try-bioma: no Wayland session to nest in" >&2
+tty=false
+for a in "$@"; do
+    case "$a" in
+        --fresh) fresh=true ;;
+        --tty) tty=true ;;
+        *) sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    esac
+done
+if $tty; then
+    try="$HOME/.cache/stroma-try-tty"
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        echo "try-bioma --tty: run it from a virtual terminal (Ctrl+Alt+F3), not inside a session" >&2
+        exit 1
+    fi
+elif [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "try-bioma: no Wayland session to nest in (from a terminal: --tty)" >&2
     exit 1
 fi
 
@@ -69,12 +85,13 @@ if $fresh || [ ! -d "$config/bioma" ]; then
     cp -a "$HOME/.config/bioma" "$config/bioma"
     echo "copied    ~/.config/bioma into the trial"
 fi
-python3 - "$config/bioma/override.json" <<'PY'
+python3 - "$config/bioma/override.json" "$tty" <<'PY'
 import json, os, sys
-path = sys.argv[1]
+path, tty = sys.argv[1], sys.argv[2] == "true"
 d = json.load(open(path)) if os.path.exists(path) else {}
 for m in d.get("membranes", []):
-    m["monitor"] = "STROMA-1"
+    if not tty:
+        m["monitor"] = "STROMA-1"
 d.setdefault("polkit", {})["agent"] = False
 sounds = d.setdefault("sounds", {})
 for k in ("login", "notifications", "cells", "alerts"):
@@ -102,7 +119,7 @@ fi
 : > "$try/log"
 echo "starting  Stroma (log: $try/log)"
 exec dbus-run-session -- bash -c '
-    stroma >>"$0/log" 2>&1 &
+    stroma $2 >>"$0/log" 2>&1 &
     stroma_pid=$!
     sock=""
     for _ in $(seq 100); do
@@ -128,4 +145,4 @@ exec dbus-run-session -- bash -c '
     kill -TERM "$(cat "$0/bioma.pid" 2>/dev/null)" 2>/dev/null || true
     wait "$watcher" 2>/dev/null || true
     echo "trial over"
-' "$try" "$bioma"
+' "$try" "$bioma" "$($tty && echo --tty)"

@@ -1,15 +1,17 @@
-//! Where frames go and input comes from. Today a window in the session
-//! around (nested) or nowhere at all (headless, for tests); the screens
-//! themselves come in phase 2.
+//! Where frames go and input comes from: a window in the session around
+//! (nested), nowhere at all (headless, for tests), or the screens themselves,
+//! from a virtual terminal (tty).
 
 pub mod headless;
 pub mod nested;
+pub mod tty;
 
 use std::time::Instant;
 
 pub enum Backend {
     Nested(Box<nested::Nested>),
     Headless(headless::Headless),
+    Tty(Box<tty::Tty>),
 }
 
 impl Backend {
@@ -17,6 +19,7 @@ impl Backend {
         match self {
             Backend::Nested(_) => "nested",
             Backend::Headless(_) => "headless",
+            Backend::Tty(_) => "tty",
         }
     }
 
@@ -25,6 +28,7 @@ impl Backend {
         match self {
             Backend::Nested(n) => n.redraw(),
             Backend::Headless(h) => h.redraw(),
+            Backend::Tty(t) => t.redraw(),
         }
     }
 
@@ -33,6 +37,7 @@ impl Backend {
         match self {
             Backend::Nested(n) => n.idle(),
             Backend::Headless(h) => h.idle(),
+            Backend::Tty(t) => t.idle(),
         }
     }
 
@@ -41,6 +46,7 @@ impl Backend {
         match self {
             Backend::Nested(n) => n.ready(),
             Backend::Headless(h) => h.ready(now),
+            Backend::Tty(t) => t.ready(),
         }
     }
 
@@ -49,13 +55,14 @@ impl Backend {
         match self {
             Backend::Nested(n) => n.ask_frame(),
             Backend::Headless(h) => h.presented(now),
+            Backend::Tty(t) => t.presented(),
         }
     }
 
     /// How long the loop may sleep: forever unless a frame is due.
     pub fn timeout(&self, now: Instant) -> Option<std::time::Duration> {
         match self {
-            Backend::Nested(_) => None,
+            Backend::Nested(_) | Backend::Tty(_) => None,
             Backend::Headless(h) => h.timeout(now),
         }
     }
@@ -66,6 +73,7 @@ impl Backend {
         match self {
             Backend::Nested(_) => None,
             Backend::Headless(h) => Some(h.interval),
+            Backend::Tty(t) => Some(t.screen.refresh),
         }
     }
 
@@ -83,7 +91,7 @@ impl Backend {
         match self {
             Backend::Nested(n) if n.host_keys_through() => stroma_config::mods::SUPER,
             Backend::Nested(_) => stroma_config::mods::ALT,
-            Backend::Headless(_) => stroma_config::mods::SUPER,
+            Backend::Headless(_) | Backend::Tty(_) => stroma_config::mods::SUPER,
         }
     }
 }

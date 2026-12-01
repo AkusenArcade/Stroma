@@ -15,7 +15,18 @@ publish = false
 genoma-core = { path = "../Genoma/crates/genoma-core" }
 genoma-scene = { path = "../Genoma/crates/genoma-scene" }
 genoma-render = { path = "../Genoma/crates/genoma-render" }
-smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop"] }
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend",
+    "desktop",
+    # The screens themselves (phase 2): a seat, KMS, GBM buffers, libinput.
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_drm",
+    "backend_gbm",
+    "backend_gbm_has_create_with_modifiers2",
+    "backend_gbm_has_fd_for_plane",
+    "backend_libinput",
+] }
 smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

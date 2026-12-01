@@ -80,6 +80,7 @@ impl Server {
         renderer: &genoma_render::Renderer,
         keyboard: &stroma_config::Keyboard,
         size: (u32, u32),
+        screen: Option<&crate::backend::tty::Screen>,
     ) -> Result<Server, String> {
         let handle = display.handle();
         let mut seats = SeatState::new();
@@ -96,12 +97,21 @@ impl Server {
         let mut dmabuf = DmabufState::new();
         let global = dmabuf_global(&mut dmabuf, &handle, renderer);
 
-        let output = Output::new(
-            "STROMA-1".into(),
-            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Stroma".into(), model: "virtual".into() },
-        );
+        // A real monitor by its connector's name (DP-1), so a shell's
+        // configuration finds it; nested and headless, STROMA-1.
+        let output = match screen {
+            Some(s) => Output::new(
+                s.name.clone(),
+                PhysicalProperties { size: s.physical.into(), subpixel: Subpixel::Unknown, make: s.make.clone(), model: s.model.clone() },
+            ),
+            None => Output::new(
+                "STROMA-1".into(),
+                PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Stroma".into(), model: "virtual".into() },
+            ),
+        };
         output.create_global::<App>(&handle);
-        let mode = Mode { size: (size.0 as i32, size.1 as i32).into(), refresh: 60_000 };
+        let refresh = screen.map_or(60_000, |s| (1000.0 / s.refresh.as_secs_f64()).round() as i32);
+        let mode = Mode { size: (size.0 as i32, size.1 as i32).into(), refresh };
         output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
         output.set_preferred(mode);
 
