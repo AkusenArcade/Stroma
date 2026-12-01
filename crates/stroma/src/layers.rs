@@ -26,6 +26,11 @@ pub fn surfaces(output: &Output) -> Vec<WlSurface> {
     layer_map_for_output(output).layers().map(|l| l.wl_surface().clone()).collect()
 }
 
+/// The layer surfaces on a monitor in these layers.
+pub fn surfaces_in(output: &Output, layers: &[Layer]) -> Vec<WlSurface> {
+    layer_map_for_output(output).layers().filter(|l| layers.contains(&l.layer())).map(|l| l.wl_surface().clone()).collect()
+}
+
 /// The layer surface at a point of the screen in these layers, the first
 /// listed first, the topmost of a layer first: the surface, its corner on
 /// the screen, and whether it takes the keyboard.
@@ -118,7 +123,7 @@ impl App {
         let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
         self.layer_parts.insert(root.id(), parts);
         self.layer_keys_committed(root);
-        self.layers_dirty = true;
+        self.touch(root);
         self.work_area();
         self.backend.redraw();
     }

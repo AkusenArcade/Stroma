@@ -12,6 +12,7 @@
 mod app;
 mod backend;
 mod config_cli;
+mod constraints;
 mod feed;
 mod focus;
 mod foreign_toplevel;

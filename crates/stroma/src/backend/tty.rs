@@ -562,7 +562,7 @@ impl Tty {
         let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
         // Its last flip is done: a change of refresh goes in now.
         if o.vrr_capable && o.vrr_on != o.vrr_wanted {
-            set_vrr(&self.drm, o);
+            set_vrr(o);
         }
         let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
         let id = {
@@ -673,27 +673,20 @@ fn property_value<T: smithay::reexports::drm::control::ResourceHandle>(drm: &Drm
     props.iter().find_map(|(h, v)| drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == name.as_bytes()).map(|_| *v))
 }
 
-/// A monitor's CRTC told to vary its refresh, or not: without a modeset
-/// first, which amdgpu takes; with one if refused.
-fn set_vrr(drm: &DrmDevice, o: &mut Out) {
-    let Ok(props) = drm.get_properties(o.crtc) else { return };
-    let Some(handle) = props.iter().find_map(|(h, _)| drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == b"VRR_ENABLED").map(|_| *h)) else {
-        o.vrr_capable = false;
-        return;
-    };
-    let value = u64::from(o.vrr_wanted);
-    let commit = |flags| {
-        let mut req = AtomicModeReq::new();
-        req.add_raw_property(o.crtc.into(), handle, value);
-        drm.atomic_commit(flags, req)
-    };
-    match commit(AtomicCommitFlags::empty()).or_else(|_| commit(AtomicCommitFlags::ALLOW_MODESET)) {
+/// A monitor's CRTC told to vary its refresh, or not, through Smithay's
+/// surface: every flip it commits carries VRR_ENABLED as it holds it, so a
+/// commit of Stroma's own beside it was undone at the next frame (Akusen's
+/// first game on the terminal, 2026-12-01: "variable refresh on" in the
+/// log, a fixed 165 Hz on the monitor).
+fn set_vrr(o: &mut Out) {
+    match o.surface.use_vrr(o.vrr_wanted) {
         Ok(()) => {
             o.vrr_on = o.vrr_wanted;
             log::info!("{}: variable refresh {}", o.screen.name, if o.vrr_on { "on" } else { "off" });
         }
         Err(e) => {
             log::warn!("{}: variable refresh left {} ({e})", o.screen.name, if o.vrr_on { "on" } else { "off" });
+            o.vrr_capable = false;
             o.vrr_wanted = o.vrr_on;
         }
     }
@@ -743,10 +736,7 @@ impl App {
                 let code = event.key_code().raw().saturating_sub(8);
                 Input::Key { code, pressed: event.state() == KeyState::Pressed }
             }
-            InputEvent::PointerMotion { event } => {
-                let (x, y) = self.onto_heads(self.pointer.0 + event.delta_x(), self.pointer.1 + event.delta_y());
-                Input::Motion { x, y }
-            }
+            InputEvent::PointerMotion { event } => Input::Relative { dx: event.delta_x(), dy: event.delta_y(), ux: event.delta_x_unaccel(), uy: event.delta_y_unaccel() },
             InputEvent::PointerMotionAbsolute { event } => {
                 let (x, y) = self.onto_heads(event.x_transformed(w as i32), event.y_transformed(h as i32));
                 Input::Motion { x, y }

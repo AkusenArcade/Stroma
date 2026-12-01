@@ -173,21 +173,22 @@ impl CompositorHandler for App {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let mut root = surface.clone();
+        while let Some(p) = get_parent(&root) {
+            root = p;
+        }
+        // What a surface shows changed: the head showing it drawn again.
         if self.effects.commit(surface) {
-            self.layers_dirty = true;
+            self.touch(&root);
             self.backend.redraw();
         }
         let client = self.server.handle.get_client(surface.id()).ok().map(|c| c.id());
         if self.scene_protocol.commit(client, surface) {
-            self.layers_dirty = true;
+            self.touch(&root);
             self.backend.redraw();
         }
         if is_sync_subsurface(surface) {
             return;
-        }
-        let mut root = surface.clone();
-        while let Some(p) = get_parent(&root) {
-            root = p;
         }
         if self.lock_committed(&root) || self.cursor_committed(&root) || self.popup_committed(&root) || self.x11_overlay_committed(&root) {
             return;

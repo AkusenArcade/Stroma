@@ -106,6 +106,39 @@ impl Shell {
 /// User data for objects whose events say nothing the client needs.
 struct Ignore;
 
+use smithay_client_toolkit::reexports::protocols::wp::{
+    pointer_constraints::zv1::client::{
+        zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+        zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+    },
+    relative_pointer::zv1::client::{
+        zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+        zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+    },
+};
+
+/// `--lock-pointer`: the pointer locked on the client's surface once it
+/// enters, and every movement told: what a game asks.
+struct Held;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwpLockedPointerV1, Client> for Held {
+    fn event(&self, _: &mut Client, _: &ZwpLockedPointerV1, event: zwp_locked_pointer_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => println!("pointer locked"),
+            zwp_locked_pointer_v1::Event::Unlocked => println!("pointer unlocked"),
+            _ => {}
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwpRelativePointerV1, Client> for Held {
+    fn event(&self, _: &mut Client, _: &ZwpRelativePointerV1, event: zwp_relative_pointer_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx_unaccel, dy_unaccel, .. } = event {
+            println!("relative {dx_unaccel} {dy_unaccel}");
+        }
+    }
+}
+
 impl<I: smithay_client_toolkit::reexports::client::Proxy> smithay_client_toolkit::dispatch2::Dispatch2<I, Client> for Ignore {
     fn event(&self, _: &mut Client, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<Client>) {}
 }
@@ -149,6 +182,8 @@ struct Client {
     /// `--keys`: the keyboard interactivity a bar asks for once configured.
     keys_wanted: Option<KeyboardInteractivity>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// `--lock-pointer`: the two managers, and whether the lock was asked.
+    hold: Option<(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, bool)>,
 }
 
 /// User data for the keyboard: says where the keys go, nothing of the keys.
@@ -285,7 +320,9 @@ fn x11(args: &[String]) {
     let at: Option<(i16, i16)> = args.iter().position(|a| a == "--override").map(|i| (args[i + 1].parse().expect("an x"), args[i + 2].parse().expect("a y")));
     let (conn, n) = x11rb::connect(None).expect("an X display");
     let root = conn.setup().roots[n].root;
-    let (w, h) = if at.is_some() { (200, 100) } else { (400, 300) };
+    // `--size W H`: the size it asks for (a game asks for its monitor's).
+    let size: Option<(u16, u16)> = args.iter().position(|a| a == "--size").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height")));
+    let (w, h) = size.unwrap_or(if at.is_some() { (200, 100) } else { (400, 300) });
     let (x, y) = at.unwrap_or((0, 0));
     let win = conn.generate_id().expect("an id");
     let aux = CreateWindowAux::new()
@@ -298,11 +335,34 @@ fn x11(args: &[String]) {
     let protocols = conn.intern_atom(false, b"WM_PROTOCOLS").expect("asked").reply().expect("an atom").atom;
     let delete = conn.intern_atom(false, b"WM_DELETE_WINDOW").expect("asked").reply().expect("an atom").atom;
     conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete]).expect("its protocols");
+    // `--fullscreen-state`: fullscreen asked before it is mapped, by the
+    // state set on it (Wine's way), not by a request.
+    if args.iter().any(|a| a == "--fullscreen-state") {
+        let state = conn.intern_atom(false, b"_NET_WM_STATE").expect("asked").reply().expect("an atom").atom;
+        let full = conn.intern_atom(false, b"_NET_WM_STATE_FULLSCREEN").expect("asked").reply().expect("an atom").atom;
+        conn.change_property32(PropMode::REPLACE, win, state, AtomEnum::ATOM, &[full]).expect("its state");
+    }
+    // `--undecorated`: no decorations asked of the window manager (Motif).
+    if args.iter().any(|a| a == "--undecorated") {
+        let hints = conn.intern_atom(false, b"_MOTIF_WM_HINTS").expect("asked").reply().expect("an atom").atom;
+        conn.change_property32(PropMode::REPLACE, win, hints, hints, &[2, 0, 0, 0, 0]).expect("its hints");
+    }
     conn.map_window(win).expect("mapped");
     conn.flush().expect("flushed");
     loop {
         match conn.wait_for_event().expect("an event") {
-            Event::MapNotify(_) => println!("x11 mapped"),
+            Event::MapNotify(_) => {
+                println!("x11 mapped");
+                // `--repaint COLOUR`: painted again a moment after, as a
+                // menu does when the pointer moves over an item.
+                if let Some(c) = value("--repaint").and_then(|c| u32::from_str_radix(&c, 16).ok()) {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().background_pixel(c)).expect("repainted");
+                    conn.clear_area(false, win, 0, 0, 0, 0).expect("cleared");
+                    conn.flush().expect("flushed");
+                    println!("x11 repainted");
+                }
+            }
             Event::ConfigureNotify(e) if e.window == win => println!("x11 configured {} {} {} {}", e.x, e.y, e.width, e.height),
             Event::ClientMessage(e) if e.data.as_data32()[0] == delete => {
                 println!("closed");
@@ -398,6 +458,13 @@ fn main() {
             _ => KeyboardInteractivity::None,
         }),
         keyboard: None,
+        hold: args.iter().any(|a| a == "--lock-pointer").then(|| {
+            (
+                globals.bind(&qh, 1..=1, Ignore).expect("zwp_pointer_constraints_v1"),
+                globals.bind(&qh, 1..=1, Ignore).expect("zwp_relative_pointer_manager_v1"),
+                false,
+            )
+        }),
     };
     let gains: Option<Vec<f64>> = args.iter().position(|a| a == "--gamma").map(|i| args[i + 1..i + 4].iter().map(|v| v.parse().expect("a gain")).collect());
     if let Some(gains) = gains {
@@ -633,6 +700,19 @@ impl SeatHandler for Client {
 impl PointerHandler for Client {
     fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            if let (PointerEventKind::Enter { .. }, Some((constraints, relative, asked))) = (&e.kind, &mut self.hold)
+                && !*asked
+                && &e.surface == self.shell.wl_surface()
+            {
+                *asked = true;
+                constraints.lock_pointer(&e.surface, pointer, None, Lifetime::Persistent, qh, Held);
+                relative.get_relative_pointer(pointer, qh, Held);
+            }
+            if let (PointerEventKind::Motion { .. }, Some(_)) = (&e.kind, &self.hold)
+                && &e.surface == self.shell.wl_surface()
+            {
+                println!("motion {} {}", e.position.0, e.position.1);
+            }
             if let (PointerEventKind::Press { .. }, Shell::Lock(lock, Some(s))) = (&e.kind, &self.shell)
                 && &e.surface == s.wl_surface()
             {

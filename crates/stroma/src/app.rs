@@ -66,6 +66,11 @@ pub struct App {
     pub scene_protocol: SceneState,
     /// A layer surface changed what it shows.
     pub layers_dirty: bool,
+    /// Heads where something they show changed since their last frame:
+    /// what a head showing a fullscreen window is redrawn for, so it flips
+    /// at the pace of what it shows (variable refresh follows the game),
+    /// not at every change on the other heads or under that window.
+    pub touched: HashSet<usize>,
     /// What layer surfaces drawing their own buffers show.
     pub layer_parts: HashMap<smithay::reexports::wayland_server::backend::ObjectId, Vec<crate::surfaces::Part>>,
     /// The layer surface holding the keyboard because it was pressed or
@@ -89,6 +94,9 @@ pub struct App {
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
     pub pointer: (f64, f64),
+    /// The surface the pointer is over, and its corner in the layout:
+    /// what a pointer constraint holds the pointer to.
+    pub pointer_focus: Option<(WlSurface, (f64, f64))>,
     /// A floating window moved by hand (Mod and the left button): which,
     /// and where the pointer was.
     dragging: Option<(WindowId, (f64, f64))>,
@@ -206,6 +214,7 @@ impl App {
             fonts: fonts.clone(),
             scene_protocol,
             layers_dirty: false,
+            touched: HashSet::new(),
             layer_parts: HashMap::new(),
             layer_keys: None,
             layer_wants: HashMap::new(),
@@ -221,6 +230,7 @@ impl App {
             windows: HashMap::new(),
             next_window: 0,
             pointer: (0.0, 0.0),
+            pointer_focus: None,
             dragging: None,
             stacked: Vec::new(),
             exit: false,
@@ -556,6 +566,39 @@ impl App {
         self.windows.iter().find(|(_, w)| w.toplevel.wl_surface() == surface).map(|(id, _)| *id)
     }
 
+    /// A window's size as it shows (an X11 window's geometry, an xdg
+    /// window's own, else the one asked), None for a surface not a window's.
+    pub fn surface_extent(&self, surface: &WlSurface) -> Option<(f64, f64)> {
+        let win = &self.windows[&self.window_of(surface)?];
+        let size = match &win.toplevel {
+            crate::window::Toplevel::X11(x, _) => Some((x.geometry().size.w, x.geometry().size.h)),
+            t => t.geometry_size().or(win.asked),
+        }?;
+        Some((f64::from(size.0), f64::from(size.1)))
+    }
+
+    /// Something a surface shows changed: the head that shows it is to be
+    /// drawn again. A layer surface or a window hidden under a fullscreen
+    /// window touches nothing; a surface that is neither, every head.
+    pub fn touch(&mut self, root: &WlSurface) {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        if let Some(id) = self.window_of(root) {
+            let head = self.head_of_window(id);
+            if self.fullscreen_window(head).is_none_or(|f| f == id) {
+                self.touched.insert(head);
+            }
+        } else if let Some(head) = self.head_of_layer(root) {
+            let over = smithay::desktop::layer_map_for_output(&self.heads[head].output)
+                .layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL)
+                .is_some_and(|l| l.layer() == Layer::Overlay);
+            if over || !self.fullscreen_on(head) {
+                self.touched.insert(head);
+            }
+        } else {
+            self.layers_dirty = true;
+        }
+    }
+
     pub fn window_closed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
         let w = self.windows.remove(&id).expect("found above");
@@ -660,6 +703,7 @@ impl App {
         let (gx, gy) = self.windows[&id].toplevel.geometry_offset();
         let off = (gx as f32, gy as f32);
         let parts = self.surfaces.committed(&self.renderer, root, off);
+        self.touch(root);
         log::trace!("window {id}: commit, {} parts", parts.len());
         if parts.is_empty() && self.windows[&id].mapped {
             self.window_unmapped(id, root);
@@ -836,6 +880,12 @@ impl App {
         let time = self.start.elapsed().as_millis() as u32;
         match input {
             Input::Motion { x, y } => self.pointer_moved(x, y, time),
+            Input::Relative { dx, dy, ux, uy } => {
+                let utime = self.start.elapsed().as_micros() as u64;
+                if let Some((x, y)) = self.pointer_relative((dx, dy), (ux, uy), utime) {
+                    self.pointer_moved(x, y, time);
+                }
+            }
             Input::Button { button, pressed } => {
                 let (x, y) = self.pointer;
                 self.pointer_button(x, y, button, pressed, time);
@@ -946,7 +996,8 @@ impl App {
         // Over the windows: overlay and top layers; then the windows; then
         // what is under them.
         if self.lock.is_locked() {
-            let target = self.lock.surface_on(&self.heads[head].output).cloned().map(|s| (s, corner.into()));
+            self.pointer_focus = self.lock.surface_on(&self.heads[head].output).cloned().map(|s| (s, corner));
+            let target = self.pointer_focus.clone().map(|(s, at)| (s, at.into()));
             if let Some(p) = self.server.seat.get_pointer() {
                 p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
                 p.frame(self);
@@ -976,12 +1027,14 @@ impl App {
                     .or_else(|| crate::layers::under(&output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout))
             }
         };
+        self.pointer_focus = target.clone();
         let target: Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> = target.map(|(s, at)| (s, at.into()));
         log::debug!("pointer at {x:.0},{y:.0} over {:?}", target.as_ref().map(|t: &(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)| smithay::reexports::wayland_server::Resource::id(&t.0)));
         if let Some(p) = self.server.seat.get_pointer() {
             p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
             p.frame(self);
         }
+        self.constrain_pointer();
     }
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
@@ -1282,6 +1335,7 @@ impl App {
                         position: self.heads.iter().find(|h| h.monitor == m.id).map_or([0.0, 0.0], |h| [f64::from(h.at.0), f64::from(h.at.1)]),
                         rooms: m.rooms().iter().map(|r| r.0).collect(),
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
+                        frames: self.heads.iter().find(|h| h.monitor == m.id).map_or(0, |h| h.frames),
                     })
                     .collect(),
             )),
@@ -1556,16 +1610,23 @@ impl App {
         let now = Instant::now();
         self.sweep_closing(now);
         let motion = self.scene.advance(now, 1.0);
-        let mut dirty = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | self.scene.take_dirty();
-        for h in &mut self.heads {
-            dirty |= h.ground.take_dirty();
-        }
-        log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
+        // Changed for every head: Stroma's own scene, the feed, what is
+        // not one surface's. Changed for some: the surfaces touched.
+        let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty);
+        let scene = self.scene.take_dirty();
+        let touched = std::mem::take(&mut self.touched);
+        let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();
+        let fullscreen: Vec<bool> = (0..self.heads.len()).map(|i| self.fullscreen_on(i)).collect();
+        let any = all || scene || motion.moving || !touched.is_empty() || grounds.iter().any(|&g| g);
+        log::trace!("frame: all {all}, scene {scene}, touched {touched:?}, moving {}", motion.moving);
         // What changed is every head's to show; each shows it when it can
         // take a frame: on a terminal at its own vertical blank, so a 60 Hz
-        // monitor does not hold back a 165 Hz one.
-        if dirty || motion.moving {
-            for h in &mut self.heads {
+        // monitor does not hold back a 165 Hz one. A head showing a
+        // fullscreen window shows only it and the overlay: it is drawn when
+        // they change, at their pace, not at every change elsewhere.
+        for (i, h) in self.heads.iter_mut().enumerate() {
+            let wanted = if fullscreen[i] { all || motion.moving || grounds[i] || touched.contains(&i) } else { any };
+            if wanted {
                 h.pending = true;
             }
         }
@@ -1584,6 +1645,7 @@ impl App {
             self.forget_popup_places_of(head);
             self.draw_head(head, now);
             self.heads[head].pending = false;
+            self.heads[head].frames += 1;
         }
         // Stroma's own motion asked for this frame at the last: it is late
         // if it comes more than half a refresh after its time.
@@ -1618,7 +1680,18 @@ impl App {
         }
         for &i in &drawn {
             let h = &self.heads[i];
-            roots.extend(crate::layers::surfaces(&h.output).into_iter().map(|s| (s, h.output.clone())));
+            // Under a fullscreen window the layers below the overlay are
+            // hidden: not told to draw, they rest until it leaves.
+            let shown: Vec<WlSurface> = if self.fullscreen_on(i) {
+                crate::layers::surfaces_in(&h.output, &[smithay::wayland::shell::wlr_layer::Layer::Overlay])
+            } else {
+                crate::layers::surfaces(&h.output)
+            };
+            roots.extend(shown.into_iter().map(|s| (s, h.output.clone())));
+            // X11's menus and tooltips draw their next picture when told,
+            // as popups do: Xwayland waits for it, and a menu never told
+            // stayed at its first, black picture (Steam's, 2026-12-01).
+            roots.extend(self.x11_overlays_on(i).into_iter().map(|s| (s, h.output.clone())));
         }
         for (root, output) in &roots {
             send_frames_surface_tree(root, output, time, None, |_, _| Some(output.clone()));

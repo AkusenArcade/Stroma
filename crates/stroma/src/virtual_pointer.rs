@@ -42,10 +42,8 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for App {
         let (w, h) = app.extent();
         let vertical = |a: &WEnum<wl_pointer::Axis>| matches!(a, WEnum::Value(wl_pointer::Axis::VerticalScroll));
         match request {
-            Request::Motion { dx, dy, .. } => {
-                let (x, y) = app.pointer_position();
-                app.input(Input::Motion { x: (x + dx).clamp(0.0, w - 1.0), y: (y + dy).clamp(0.0, h - 1.0) });
-            }
+            // A movement, as a mouse's: a game under it turns by it.
+            Request::Motion { dx, dy, .. } => app.input(Input::Relative { dx, dy, ux: dx, uy: dy }),
             Request::MotionAbsolute { x, y, x_extent, y_extent, .. } if x_extent > 0 && y_extent > 0 => {
                 app.input(Input::Motion { x: f64::from(x) / f64::from(x_extent) * w, y: f64::from(y) / f64::from(y_extent) * h });
             }

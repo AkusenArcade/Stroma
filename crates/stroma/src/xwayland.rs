@@ -33,6 +33,9 @@ pub struct X11 {
     /// Xwayland on the loop: taken off at the end, which removes its
     /// display's lock and sockets (the loop itself is never dropped).
     source: Option<smithay::reexports::calloop::RegistrationToken>,
+    /// A connection of Stroma's own to its Xwayland, for what Smithay's
+    /// window manager does not read (a state a window set on itself).
+    reader: Option<x11rb::rust_connection::RustConnection>,
 }
 
 impl App {
@@ -76,6 +79,7 @@ impl App {
     /// Stroma ending: Xwayland let go, its display's lock and sockets
     /// removed (left behind, the next X server would skip that display).
     pub fn stop_xwayland(&mut self) {
+        self.x11.reader = None;
         self.xwm = None;
         if let Some(token) = self.x11.source.take() {
             self.server.events.remove(token);
@@ -99,8 +103,45 @@ impl App {
             return;
         }
         log::debug!("X11 window {:?} ({}) opened", window.window_id(), window.class());
-        self.window_opened(crate::window::Toplevel::X11(window, surface.clone()));
+        // Fullscreen from the start: asked before it was mapped (the state
+        // set on the window, no request; Wine's way, Chrono CCG's), or a
+        // window with no decorations the size of a monitor (X11's older
+        // fullscreen, as Mutter takes it too).
+        let g = window.geometry();
+        let monitor_sized = self.heads.iter().any(|h| (g.size.w, g.size.h) == (h.size.0 as i32, h.size.1 as i32));
+        // Smithay's `is_decorated`: the window asked (Motif hints) for no
+        // decorations of the window manager's.
+        let fullscreen = self.asked_fullscreen(&window) || (window.is_decorated() && monitor_sized && window.is_transient_for().is_none());
+        self.window_opened(crate::window::Toplevel::X11(window.clone(), surface.clone()));
         self.place_new(&surface);
+        if fullscreen {
+            log::info!("X11 window {:?} ({}) fullscreen from the start", window.window_id(), window.class());
+            self.set_fullscreen(&surface, true);
+        }
+    }
+
+    /// Whether an X11 window set itself fullscreen before it was mapped
+    /// (its own _NET_WM_STATE: Smithay keeps only the states it sets).
+    fn asked_fullscreen(&mut self, window: &X11Surface) -> bool {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+        let Some(d) = self.x11.display else { return false };
+        if self.x11.reader.is_none() {
+            match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{d}"))) {
+                Ok((c, _)) => self.x11.reader = Some(c),
+                Err(e) => {
+                    log::warn!("X11 states unread: {e}");
+                    return false;
+                }
+            }
+        }
+        let Some(c) = &self.x11.reader else { return false };
+        let atom = |name: &[u8]| c.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
+        let (Some(state), Some(full)) = (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN")) else { return false };
+        c.get_property(false, window.window_id(), state, AtomEnum::ATOM, 0, 32)
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .and_then(|r| r.value32().map(|mut v| v.any(|a| a == full)))
+            .unwrap_or(false)
     }
 
     /// An X11 window gone or unmapped: as a closed window.
@@ -143,6 +184,21 @@ impl App {
                 crate::popups::push_part(list, p, at);
             }
         }
+    }
+
+    /// The override-redirect windows' surfaces shown on a head.
+    pub fn x11_overlays_on(&self, head: usize) -> Vec<WlSurface> {
+        let h = &self.heads[head];
+        self.x11
+            .overlays
+            .iter()
+            .filter(|(w, _)| {
+                let g = w.geometry();
+                let at = (g.loc.x - h.at.0, g.loc.y - h.at.1);
+                at.0 < h.size.0 as i32 && at.1 < h.size.1 as i32 && at.0 + g.size.w > 0 && at.1 + g.size.h > 0
+            })
+            .filter_map(|(w, _)| w.wl_surface())
+            .collect()
     }
 
     /// The override-redirect window under a point of the layout, the
@@ -254,6 +310,7 @@ impl XwmHandler for App {
     fn disconnected(&mut self, _: XwmId) {
         log::warn!("Xwayland gone: X11 programs with it");
         self.xwm = None;
+        self.x11.reader = None;
         self.x11.display = None;
         let gone: Vec<WlSurface> = self.windows_x11().into_iter().map(|(_, s)| s).collect();
         for s in gone {

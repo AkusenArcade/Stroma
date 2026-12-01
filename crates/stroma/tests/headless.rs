@@ -345,6 +345,30 @@ fn keys_reach_the_binds_and_the_pointer_the_windows() {
     assert_eq!(s.focused(), Some(second));
 }
 
+/// A game's pointer: once its window locks it, every movement of the mouse
+/// is told to it as it came and the pointer stays where it is; before, the
+/// pointer ran to the monitor's edge and the camera stopped there (Crimson
+/// Desert in a Stroma session, 2026-12-01).
+#[test]
+fn a_locked_pointer_stays_and_tells_each_movement() {
+    let mut s = Stroma::start();
+    let game = s.client(&["--lock-pointer"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let centre = (w.rect[0] + w.rect[2] / 2.0, w.rect[1] + w.rect[3] / 2.0);
+    s.input(Input::Motion { x: centre.0, y: centre.1 });
+    game.wait_for("pointer locked", Duration::from_secs(5));
+    s.input(Input::Relative { dx: 4000.0, dy: -30.0, ux: 2000.0, uy: -15.0 });
+    assert_eq!(game.wait_for("relative", Duration::from_secs(5)), "relative 2000 -15");
+    s.input(Input::Relative { dx: 5.0, dy: 5.0, ux: 5.0, uy: 5.0 });
+    game.wait_for("relative 5 5", Duration::from_secs(5));
+    // Locked: the pointer where it was, so no motion told and the window
+    // never left (4000 to the right is off the monitor).
+    std::thread::sleep(Duration::from_millis(200));
+    let rest: Vec<String> = game.lines.try_iter().collect();
+    assert!(!rest.iter().any(|l| l.starts_with("motion") || l.starts_with("pointer unlocked")), "a locked pointer moved: {rest:?}");
+}
+
 /// A layer surface over the windows that asks for the keyboard after it
 /// is shown (`on_demand`, as Bioma's launcher does when its field takes the
 /// keys) gets it without being pressed, and gives it back when a window is
@@ -1242,6 +1266,45 @@ fn toggle_fullscreen_goes_and_comes_back() {
     assert_eq!(back.place, before.place);
 }
 
+/// A monitor showing a fullscreen window is drawn for that window and the
+/// overlay, not for what changes elsewhere or under it: a bar animating on
+/// the other monitor no longer redraws it, and a bar under it is not told
+/// to draw. With every change redrawing every monitor, a game's monitor
+/// flipped at its full rate and variable refresh had nothing to follow
+/// (2026-12-01).
+#[test]
+fn a_fullscreen_window_rests_its_monitor_from_what_it_hides() {
+    let mut s = Stroma::start_heads("1920x1080+1920x1080");
+    s.window();
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let frames = |s: &Stroma| s.monitors().iter().map(|m| m.frames).collect::<Vec<_>>();
+    // A bar on the other monitor (the pointer's), animating.
+    s.input(Input::Motion { x: 2500.0, y: 500.0 });
+    let other = s.client(&["--bar", "40", "--animate", "1"]);
+    let before = frames(&s);
+    other.wait_for("animated", Duration::from_secs(10));
+    let after = frames(&s);
+    assert!(after[1] - before[1] > 30, "the other monitor drew {} frames for its bar", after[1] - before[1]);
+    assert!(after[0] - before[0] <= 3, "the fullscreen monitor drew {} frames for the other's bar", after[0] - before[0]);
+    // A bar under the fullscreen window: never told to draw.
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    let under = s.client(&["--bar", "40", "--animate", "1"]);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(!under.said("animated"), "a bar under a fullscreen window was told to draw");
+}
+
+/// A fullscreen window drawing draws its monitor, at its own pace.
+#[test]
+fn a_fullscreen_window_drawing_draws_its_monitor() {
+    let mut s = Stroma::start();
+    let game = s.client(&["--animate", "2"]);
+    s.act(Action::ToggleFullscreen);
+    let drawn: u64 = game.wait_for("animated", Duration::from_secs(10))["animated ".len()..].parse().unwrap();
+    assert!(drawn >= 100, "{drawn} frames in two seconds of a fullscreen window");
+    assert!(s.windows()[0].fullscreen);
+}
+
 impl Stroma {
     /// Started with Xwayland (headless runs without, unless asked), and
     /// its display once it is ready; None where Xwayland is not installed.
@@ -1314,4 +1377,47 @@ fn an_x11_menu_is_drawn_where_x11_puts_it() {
     s.settle();
     assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
     assert!(s.windows().iter().all(|w| w.app_id.as_deref() != Some("stroma-x11")), "a menu laid out as a window");
+}
+
+/// An X11 window fullscreen from the start: by the state set before it was
+/// mapped (Wine's way: Chrono CCG opened in a window, 2026-12-01), or with
+/// no decorations at its monitor's size (X11's older way).
+#[test]
+fn an_x11_window_fullscreen_from_the_start_is() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    s.window();
+    let full = |s: &Stroma| s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).map(|w| w.fullscreen);
+    let state = s.client_x11(&display, &["--fullscreen-state"]);
+    state.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    assert_eq!(full(&s), Some(true), "fullscreen by its state");
+    s.act(Action::CloseWindow(None));
+    state.wait_for("closed", Duration::from_secs(5));
+    s.settle();
+    let sized = s.client_x11(&display, &["--undecorated", "--size", "1920", "1080"]);
+    sized.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    assert_eq!(full(&s), Some(true), "fullscreen by its size");
+    s.act(Action::CloseWindow(None));
+    sized.wait_for("closed", Duration::from_secs(5));
+    s.settle();
+    // Decorated at the same size, or undecorated smaller: a window.
+    let window = s.client_x11(&display, &["--undecorated", "--size", "800", "600"]);
+    window.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    assert_eq!(full(&s), Some(false));
+}
+
+/// A menu painted again shows its new picture: Xwayland sends it once the
+/// menu's surface is told it may draw, and a menu never told stayed at its
+/// first picture (Steam's menus all black, 2026-12-01).
+#[test]
+fn an_x11_menu_painted_again_shows_it() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    s.window();
+    let menu = s.client_x11(&display, &["--colour", "000000", "--override", "700", "400", "--repaint", "20a040"]);
+    menu.wait_for("x11 repainted", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
 }

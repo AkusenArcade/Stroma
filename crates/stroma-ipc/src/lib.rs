@@ -201,6 +201,10 @@ pub enum Request {
 pub enum Input {
     /// The pointer to this point of the screen, logical units.
     Motion { x: f64, y: f64 },
+    /// The mouse moved by this much, accelerated and as the device gave it
+    /// (`ux`, `uy`): told as it is to the surface under the pointer (a
+    /// game's camera), then the pointer moved unless a constraint holds it.
+    Relative { dx: f64, dy: f64, ux: f64, uy: f64 },
     Button { button: u32, pressed: bool },
     Key { code: u32, pressed: bool },
     /// A vertical scroll: its distance, and wheel steps in 120ths.
@@ -212,6 +216,7 @@ impl fmt::Display for Input {
         let state = |p: bool| if p { "press" } else { "release" };
         match self {
             Input::Motion { x, y } => write!(f, "motion {x} {y}"),
+            Input::Relative { dx, dy, ux, uy } => write!(f, "relative {dx} {dy} {ux} {uy}"),
             Input::Button { button, pressed } => write!(f, "button {button} {}", state(*pressed)),
             Input::Key { code, pressed } => write!(f, "key {code} {}", state(*pressed)),
             Input::Axis { dy, steps } => write!(f, "axis {dy} {steps}"),
@@ -222,7 +227,7 @@ impl fmt::Display for Input {
 impl FromStr for Input {
     type Err = String;
 
-    /// `motion 100 200`, `button 272 press`, `key 125 release`, `axis 15 120`.
+    /// `motion 100 200`, `relative 5 -3` (or `relative 5 -3 4 -2`, unaccelerated last), `button 272 press`, `key 125 release`, `axis 15 120`.
     fn from_str(s: &str) -> Result<Input, String> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let n = |i: usize| words.get(i).and_then(|w| w.parse::<f64>().ok()).ok_or_else(|| format!("`{s}`: a number at {}", i + 1));
@@ -232,11 +237,15 @@ impl FromStr for Input {
             Some(&"release") => Ok(false),
             _ => Err(format!("`{s}`: press or release")),
         };
+        if words.first() == Some(&"relative") && words.len() == 5 {
+            return Ok(Input::Relative { dx: n(1)?, dy: n(2)?, ux: n(3)?, uy: n(4)? });
+        }
         if words.len() != 3 {
-            return Err(format!("`{s}`: motion x y | button code press|release | key code press|release | axis dy steps"));
+            return Err(format!("`{s}`: motion x y | relative dx dy | button code press|release | key code press|release | axis dy steps"));
         }
         match words[0] {
             "motion" => Ok(Input::Motion { x: n(1)?, y: n(2)? }),
+            "relative" => Ok(Input::Relative { dx: n(1)?, dy: n(2)?, ux: n(1)?, uy: n(2)? }),
             "button" => Ok(Input::Button { button: code(1)?, pressed: pressed(2)? }),
             "key" => Ok(Input::Key { code: code(1)?, pressed: pressed(2)? }),
             "axis" => Ok(Input::Axis { dy: n(1)?, steps: n(2)? as i32 }),
@@ -325,6 +334,9 @@ pub struct Monitor {
     pub position: [f64; 2],
     pub rooms: Vec<u64>,
     pub active_room: u64,
+    /// Frames drawn on it since Stroma started.
+    #[serde(default)]
+    pub frames: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -79,6 +79,8 @@ pub struct Head {
     pub into: Option<crate::into::Into>,
     /// Something changed that it has not shown yet.
     pub pending: bool,
+    /// Frames drawn on it.
+    pub frames: u64,
 }
 
 impl Head {
@@ -169,6 +171,7 @@ impl App {
             black_node,
             into: None,
             pending: true,
+            frames: 0,
         };
         head.set_mode();
         head.lay_out();

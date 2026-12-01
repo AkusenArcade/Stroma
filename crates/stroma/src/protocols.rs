@@ -29,7 +29,7 @@ use smithay::{
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup},
         keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor},
-        pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState, with_pointer_constraint},
+        pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
         pointer_gestures::PointerGesturesState,
         relative_pointer::RelativePointerManagerState,
         selection::{
@@ -193,14 +193,12 @@ impl KeyboardShortcutsInhibitHandler for App {
 impl PointerConstraintsHandler for App {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<App>) {
         if pointer.current_focus().as_ref() == Some(surface) {
-            with_pointer_constraint(surface, pointer, |c| {
-                if let Some(c) = c {
-                    c.activate();
-                }
-            });
+            self.constrain_pointer();
         }
     }
-    fn cursor_position_hint(&mut self, _: &WlSurface, _: &PointerHandle<App>, _: Point<f64, Logical>) {}
+    fn cursor_position_hint(&mut self, surface: &WlSurface, _: &PointerHandle<App>, at: Point<f64, Logical>) {
+        self.pointer_hint(surface, at);
+    }
 }
 
 impl ForeignToplevelListHandler for App {
