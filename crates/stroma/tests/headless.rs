@@ -704,3 +704,23 @@ fn grim_captures_the_screen_and_a_region() {
     assert_eq!(part.dimensions(), (40, 30));
     assert_eq!(part.get_pixel(20, 15).0, [0xc0, 0x60, 0x40]);
 }
+
+#[test]
+fn gamma_ramps_tint_the_screen_while_their_client_lives() {
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].place;
+    let (x, y) = (w[0] + 50.0, w[1] + 50.0);
+    assert_eq!(s.pixel(x, y), [0xc0, 0x60, 0x40]);
+    let night = s.client(&["--bar", "10", "--zone", "0", "--gamma", "1", "0.5", "0.25"]);
+    night.wait_for("gamma", Duration::from_secs(5));
+    s.settle();
+    let [r, g, b] = s.pixel(x, y);
+    let near = |a: u8, e: f32| (f32::from(a) - e).abs() <= 2.0;
+    assert!(near(r, 192.0) && near(g, 48.0) && near(b, 16.0), "warmer: {:?}", [r, g, b]);
+    drop(Killed(s.clients.pop().unwrap()));
+    std::thread::sleep(Duration::from_millis(200));
+    s.settle();
+    assert_eq!(s.pixel(x, y), [0xc0, 0x60, 0x40], "the ramps gone with their client");
+}

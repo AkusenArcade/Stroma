@@ -4,7 +4,7 @@
 //!
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
-//!                      [--clear] [--blur] [--zone N]
+//!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -18,7 +18,9 @@
 //! compositor says so and its lock surface is drawn, and a press on that
 //! surface unlocks (`unlocked`), as typing a password would. `--clear`
 //! draws nothing (a transparent surface); `--blur` asks for what is under
-//! the whole surface to be blurred (ext-background-effect).
+//! the whole surface to be blurred (ext-background-effect). `--gamma` sets
+//! the output's ramps to straight lines ending at these gains, as a night
+//! light would (wlr-gamma-control), and says `gamma`.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -175,6 +177,28 @@ fn main() {
         clear: args.iter().any(|a| a == "--clear"),
         blur: None,
     };
+    let gains: Option<Vec<f64>> = args.iter().position(|a| a == "--gamma").map(|i| args[i + 1..i + 4].iter().map(|v| v.parse().expect("a gain")).collect());
+    if let Some(gains) = gains {
+        use smithay_client_toolkit::reexports::protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
+        let manager: ZwlrGammaControlManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("zwlr_gamma_control_manager_v1");
+        queue.roundtrip(&mut client).expect("the outputs");
+        let output = client.outputs.outputs().next().expect("an output");
+        let control = manager.get_gamma_control(&output, &qh, Ignore);
+        let mut ramps = Vec::with_capacity(256 * 6);
+        for g in &gains {
+            for i in 0..256u32 {
+                ramps.extend_from_slice(&((f64::from(i) / 255.0 * g * 65535.0).round() as u16).to_ne_bytes());
+            }
+        }
+        let fd = rustix::fs::memfd_create(c"gamma", rustix::fs::MemfdFlags::CLOEXEC).expect("a memfd");
+        rustix::io::write(&fd, &ramps).expect("written");
+        rustix::fs::seek(&fd, rustix::fs::SeekFrom::Start(0)).expect("rewound");
+        control.set_gamma(std::os::fd::AsFd::as_fd(&fd));
+        queue.roundtrip(&mut client).expect("set");
+        println!("gamma");
+        // Kept while the client lives: the ramps go with it.
+        std::mem::forget(control);
+    }
     if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
         let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");

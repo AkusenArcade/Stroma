@@ -102,6 +102,8 @@ pub struct App {
     pub protocols: crate::protocols::Protocols,
     pub lock: crate::lock::Lock,
     pub effects: crate::effects::Effects,
+    pub output_management: crate::output_management::OutputManagement,
+    pub gamma: crate::gamma::Gamma,
     /// What a locked screen shows under the lock surface: black.
     pub black: Scene,
     black_node: NodeId,
@@ -169,6 +171,8 @@ impl App {
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
         crate::screencopy::global(&server.handle);
+        crate::output_management::global(&server.handle);
+        crate::gamma::global(&server.handle);
         let mut black = Scene::new(fonts.clone());
         let black_node = black.create(Kind::Capsule, Role::None);
         overlay(&mut black, black_node);
@@ -218,6 +222,8 @@ impl App {
             protocols,
             lock,
             effects,
+            output_management: Default::default(),
+            gamma: Default::default(),
             black,
             black_node,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
@@ -469,6 +475,7 @@ impl App {
         num(&mut self.black, self.black_node, Prop::Height, h as f32, None);
         self.black.layout(Some(w as f32), Some(h as f32));
         self.resize_lock();
+        self.outputs_changed();
         crate::layers::arrange(&self.server.output);
         self.work_area();
         self.arrange();
@@ -875,7 +882,9 @@ impl App {
         let (w, h) = self.size;
         self.forget_popup_places();
         if self.lock.is_locked() {
-            return self.locked_frame();
+            let mut list = self.locked_frame();
+            self.draw_gamma(&mut list);
+            return list;
         }
         let mut list = self.ground.draw_list(1.0);
         self.draw_layers(&mut list, &[Layer::Background, Layer::Bottom]);
@@ -899,6 +908,7 @@ impl App {
             list.append(fed.clone().shifted(-x, -y));
             log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
         }
+        self.draw_gamma(&mut list);
         list
     }
 
