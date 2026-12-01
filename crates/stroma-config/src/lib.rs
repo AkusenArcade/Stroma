@@ -205,14 +205,47 @@ impl std::str::FromStr for Chord {
 pub struct Bind {
     pub chord: Chord,
     pub action: Action,
+    /// Run while the session is locked too (volume, brightness, media).
+    pub when_locked: bool,
 }
 
-fn parse_binds(table: BTreeMap<String, String>) -> Result<Vec<Bind>, String> {
+/// A bind's value as written: `"Mod+T" = "spawn …"`, or a table for its
+/// options, `"XF86AudioMute" = { action = "spawn …", when-locked = true }`.
+fn bind_value(v: Value) -> Result<(String, bool), String> {
+    match v {
+        Value::String(a) => Ok((a, false)),
+        Value::Table(mut t) => {
+            let action = match t.remove("action") {
+                Some(Value::String(a)) => a,
+                _ => return Err("a table needs `action`, a string".into()),
+            };
+            let when_locked = match t.remove("when-locked") {
+                None => false,
+                Some(Value::Boolean(b)) => b,
+                Some(_) => return Err("`when-locked` is true or false".into()),
+            };
+            match t.keys().next() {
+                Some(k) => Err(format!("`{k}` is not a bind's option (action, when-locked)")),
+                None => Ok((action, when_locked)),
+            }
+        }
+        _ => Err("an action, or a table with `action`".into()),
+    }
+}
+
+fn parse_binds(table: BTreeMap<String, Value>) -> Result<Vec<Bind>, String> {
     let mut out = Vec::new();
     let mut wrong = Vec::new();
-    for (chord, action) in table {
+    for (chord, value) in table {
+        let (action, when_locked) = match bind_value(value) {
+            Ok(v) => v,
+            Err(e) => {
+                wrong.push(format!("\"{chord}\": {e}"));
+                continue;
+            }
+        };
         match (chord.parse::<Chord>(), action.parse::<Action>()) {
-            (Ok(chord), Ok(action)) => out.push(Bind { chord, action }),
+            (Ok(chord), Ok(action)) => out.push(Bind { chord, action, when_locked }),
             (Err(e), _) | (_, Err(e)) => wrong.push(format!("\"{chord}\": {e}")),
         }
     }
@@ -224,7 +257,7 @@ fn binds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Bind>, D::Error> 
 }
 
 fn modes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<Bind>>, D::Error> {
-    BTreeMap::<String, BTreeMap<String, String>>::deserialize(d)?
+    BTreeMap::<String, BTreeMap<String, Value>>::deserialize(d)?
         .into_iter()
         .map(|(name, t)| Ok((name.clone(), parse_binds(t).map_err(|e| serde::de::Error::custom(format!("mode {name}: {e}")))?)))
         .collect()

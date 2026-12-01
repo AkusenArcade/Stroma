@@ -240,10 +240,12 @@ pub fn binds(main: &Path) -> Result<Vec<BindLine>, String> {
         for (chord, item) in table.iter() {
             let Some(v) = item.as_value() else { continue };
             let title = v.decor().suffix().and_then(|s| s.as_str()).and_then(|s| s.trim().strip_prefix('#')).map(|s| s.trim().to_owned());
+            // A plain action, or a table's `action`.
+            let action = v.as_str().or_else(|| v.as_inline_table().and_then(|t| t.get("action")).and_then(Value::as_str));
             out.push(BindLine {
                 file: path.display().to_string(),
                 chord: chord.to_owned(),
-                action: v.as_str().unwrap_or_default().to_owned(),
+                action: action.unwrap_or_default().to_owned(),
                 title: title.filter(|t| !t.is_empty()),
             });
         }

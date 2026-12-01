@@ -43,6 +43,7 @@ struct Key {
     mods: u8,
     sym: Keysym,
     action: Action,
+    when_locked: bool,
 }
 
 pub struct App {
@@ -275,7 +276,7 @@ impl App {
                 }
                 let m = b.chord.mods;
                 let m = if m & mods::MOD != 0 { (m & !mods::MOD) | mod_key } else { m };
-                Some(Key { mods: m, sym, action: b.action.clone() })
+                Some(Key { mods: m, sym, action: b.action.clone(), when_locked: b.when_locked })
             })
             .collect()
     }
@@ -688,11 +689,16 @@ impl App {
     /// Escape leaves it.
     fn bound(&self, m: &ModifiersState, sym: Keysym) -> Option<Action> {
         let held = (m.shift as u8 * mods::SHIFT) | (m.ctrl as u8 * mods::CTRL) | (m.alt as u8 * mods::ALT) | (m.logo as u8 * mods::SUPER);
-        // Locked, no bind runs: the keys are the lock surface's alone.
-        if self.shortcuts_inhibited() || self.lock.is_locked() {
+        // Locked, only the binds said to run then (volume, brightness):
+        // every other key is the lock surface's alone.
+        let locked = self.lock.is_locked();
+        if self.shortcuts_inhibited() && !locked {
             return None;
         }
-        let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym).map(|k| k.action.clone());
+        let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym && (k.when_locked || !locked)).map(|k| k.action.clone());
+        if locked {
+            return find(&self.keys);
+        }
         match &self.mode {
             Some(name) => find(self.modes.get(name).map_or(&[][..], |v| v)).or_else(|| (sym == Keysym::Escape).then_some(Action::LeaveMode)),
             None => find(&self.keys),

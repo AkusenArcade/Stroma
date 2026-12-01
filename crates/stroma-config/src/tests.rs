@@ -210,3 +210,18 @@ fn stromas_own_keys_are_changed_in_the_main_file() {
     assert!(edit::unbind(&main, empty, "Mod+W").is_err());
     edit::unbind(&main, &main, "Mod+W").unwrap();
 }
+
+#[test]
+fn a_bind_may_run_while_locked() {
+    let d = Dir::new("locked");
+    let p = d.write("config.toml", "[keybinds]\n\"XF86AudioMute\" = { action = \"spawn mute\", when-locked = true } # Mute\n\"Mod+T\" = \"spawn t\"\n");
+    let c = load(&p).unwrap().config;
+    let mute = c.keybinds.iter().find(|b| b.chord.key == "XF86AudioMute").unwrap();
+    assert!(mute.when_locked);
+    assert!(!c.keybinds.iter().find(|b| b.chord.key == "T").unwrap().when_locked);
+    let list = edit::binds(&p).unwrap();
+    let m = list.iter().find(|b| b.chord == "XF86AudioMute").unwrap();
+    assert_eq!((m.action.as_str(), m.title.as_deref()), ("spawn mute", Some("Mute")));
+    d.write("config.toml", "[keybinds]\n\"Mod+T\" = { action = \"spawn t\", when_locked = true }\n");
+    assert!(load(&p).unwrap_err().contains("`when_locked` is not a bind's option"));
+}

@@ -937,3 +937,29 @@ fn an_input_method_writes_into_the_focused_field() {
     ime.wait_for("ime wrote", Duration::from_secs(5));
     assert_eq!(field.wait_for("text ", Duration::from_secs(5)), "text è già");
 }
+
+#[test]
+fn locked_only_the_binds_said_to_run_then_do() {
+    const RIGHT: u32 = 106;
+    let mut s = Stroma::start_config(
+        "[keybinds]\n\"Mod+Right\" = \"focus-column 1\"\n\"Mod+Left\" = { action = \"focus-column -1\", when-locked = true }\n",
+    );
+    let first = s.window();
+    let second = s.window();
+    assert_eq!(s.focused(), Some(second));
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    s.key(SUPER, true);
+    s.key(LEFT, true);
+    s.key(LEFT, false);
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(s.focused(), Some(first), "the bind said to run while locked ran");
+    s.key(SUPER, true);
+    s.key(RIGHT, true);
+    s.key(RIGHT, false);
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(s.focused(), Some(first), "the other did not");
+}
