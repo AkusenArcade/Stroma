@@ -10,6 +10,7 @@ mod backend;
 mod feed;
 mod foreign_toplevel;
 mod ipc;
+mod cursor;
 mod effects;
 mod gamma;
 mod layers;

@@ -21,6 +21,8 @@ use crate::App;
 /// What a frame captures: a rectangle of the screen, physical pixels.
 pub struct FrameData {
     rect: [u32; 4],
+    /// The pointer drawn in the capture.
+    cursor: bool,
     copied: AtomicBool,
 }
 
@@ -37,17 +39,17 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for App {
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
     fn request(app: &mut App, _: &Client, _: &ZwlrScreencopyManagerV1, request: zwlr_screencopy_manager_v1::Request, _: &(), _: &DisplayHandle, data: &mut DataInit<'_, App>) {
         let (w, h) = app.size;
-        let (frame, rect) = match request {
-            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, .. } => (frame, [0, 0, w, h]),
-            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, .. } => {
+        let (frame, rect, cursor) = match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, overlay_cursor, .. } => (frame, [0, 0, w, h], overlay_cursor != 0),
+            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, overlay_cursor, .. } => {
                 // Inside the screen, whatever was asked.
                 let (x0, y0) = (x.clamp(0, w as i32) as u32, y.clamp(0, h as i32) as u32);
                 let (x1, y1) = ((x + width).clamp(0, w as i32) as u32, (y + height).clamp(0, h as i32) as u32);
-                (frame, [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
+                (frame, [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)], overlay_cursor != 0)
             }
             _ => return,
         };
-        let frame = data.init(frame, FrameData { rect, copied: AtomicBool::new(false) });
+        let frame = data.init(frame, FrameData { rect, cursor, copied: AtomicBool::new(false) });
         if rect[2] == 0 || rect[3] == 0 {
             frame.failed();
             return;
@@ -70,7 +72,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
             frame.post_error(zwlr_screencopy_frame_v1::Error::AlreadyUsed, "this frame was copied already");
             return;
         }
-        match app.copy_screen(&buffer, data.rect) {
+        match app.copy_screen(&buffer, data.rect, data.cursor) {
             Ok(()) => {
                 frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                 if damage {
@@ -90,9 +92,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
 impl App {
     /// The screen drawn now, its `rect` written into a client's buffer as
     /// XRGB (BGRX bytes).
-    fn copy_screen(&mut self, buffer: &WlBuffer, rect: [u32; 4]) -> Result<(), String> {
+    fn copy_screen(&mut self, buffer: &WlBuffer, rect: [u32; 4], cursor: bool) -> Result<(), String> {
         let (w, h) = self.size;
-        let list = self.composed();
+        let list = self.composed(cursor);
         let _ = h;
         let rgba = self.renderer.snapshot(w, h, list)?;
         with_buffer_contents_mut(buffer, |ptr, len, b| {

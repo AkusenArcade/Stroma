@@ -1812,6 +1812,7 @@ dependencies = [
  "stroma-space",
  "wayland-backend",
  "wayland-scanner",
+ "xcursor",
 ]
 
 [[package]]

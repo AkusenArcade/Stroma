@@ -53,12 +53,22 @@ pub struct Input {
     pub focus_follows_mouse: bool,
     /// The pointer moved onto a window focused from the keyboard.
     pub warp: bool,
+    pub cursor: Cursor,
 }
 
 impl Default for Input {
     fn default() -> Input {
-        Input { keyboard: Keyboard::default(), focus_follows_mouse: true, warp: true }
+        Input { keyboard: Keyboard::default(), focus_follows_mouse: true, warp: true, cursor: Cursor::default() }
     }
+}
+
+/// The pointer's look: an XCursor theme and its size in logical units.
+/// Empty and 0 take `XCURSOR_THEME` and `XCURSOR_SIZE`, else "default", 24.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Cursor {
+    pub theme: String,
+    pub size: u32,
 }
 
 /// As xkb has it: `layout = "us,it"`, `variant = "intl,"`.

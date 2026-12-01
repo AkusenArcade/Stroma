@@ -195,7 +195,7 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
-        if self.lock_committed(&root) || self.popup_committed(&root) {
+        if self.lock_committed(&root) || self.cursor_committed(&root) || self.popup_committed(&root) {
             return;
         }
         // A layer surface: placed again by its anchors, margins and size,
@@ -310,7 +310,9 @@ impl SeatHandler for App {
         set_data_device_focus(&self.server.handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.server.handle, seat, client);
     }
-    fn cursor_image(&mut self, _: &Seat<App>, _: pointer::CursorImageStatus) {}
+    fn cursor_image(&mut self, _: &Seat<App>, image: pointer::CursorImageStatus) {
+        self.set_cursor(image);
+    }
 }
 
 impl SelectionHandler for App {

@@ -187,6 +187,13 @@ impl PointerHandler for App {
         for e in events {
             let (x, y) = e.position;
             match &e.kind {
+                // Only Stroma's own cursor shows over its window.
+                PointerEventKind::Enter { serial } => {
+                    if let Some(p) = &self.nested().pointer {
+                        p.set_cursor(*serial, None, 0, 0);
+                    }
+                    self.input(Input::Motion { x, y });
+                }
                 PointerEventKind::Motion { .. } => self.input(Input::Motion { x, y }),
                 PointerEventKind::Press { button, .. } => self.input(Input::Button { button: *button, pressed: true }),
                 PointerEventKind::Release { button, .. } => self.input(Input::Button { button: *button, pressed: false }),

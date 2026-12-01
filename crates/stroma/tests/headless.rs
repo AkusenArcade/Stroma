@@ -787,3 +787,58 @@ fn a_config_saved_is_read_again_by_itself() {
     super_j(&s);
     assert_eq!(s.focused(), Some(first), "the bind still there");
 }
+
+/// grim's image of the screen, with the pointer or without.
+fn grim_shot(s: &Stroma, cursor: bool) -> image::RgbImage {
+    let out = s.dir.join(if cursor { "c.png" } else { "n.png" });
+    let mut c = Command::new("grim");
+    if cursor {
+        c.arg("-c");
+    }
+    let o = c.arg(&out).env_clear().env("XDG_RUNTIME_DIR", &s.dir).env("WAYLAND_DISPLAY", &s.display).output().unwrap();
+    assert!(o.status.success(), "grim: {}", String::from_utf8_lossy(&o.stderr));
+    image::open(&out).unwrap().to_rgb8()
+}
+
+/// How many pixels of the square around a point differ between two shots.
+fn differing(a: &image::RgbImage, b: &image::RgbImage, (x, y): (u32, u32)) -> usize {
+    let mut n = 0;
+    for dy in 0..24 {
+        for dx in 0..24 {
+            if a.get_pixel(x + dx, y + dy) != b.get_pixel(x + dx, y + dy) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn the_pointer_is_drawn_and_follows_a_keyboard_focus() {
+    if Command::new("grim").arg("-h").output().is_err() || !Path::new("/usr/share/icons/Adwaita/cursors").exists() {
+        eprintln!("no grim or no Adwaita cursors: skipped");
+        return;
+    }
+    let mut s = Stroma::start_with(&[("XCURSOR_THEME", "Adwaita".as_ref()), ("XCURSOR_SIZE", "24".as_ref())]);
+    let first = s.window();
+    let _second = s.window();
+    // Over the second window: drawn where the pointer is, in a capture
+    // that asks for it only.
+    s.input(Input::Motion { x: 1500.0, y: 500.0 });
+    s.settle();
+    let (with, without) = (grim_shot(&s, true), grim_shot(&s, false));
+    assert!(differing(&with, &without, (1500, 500)) > 20, "the arrow at the pointer");
+    assert_eq!(differing(&with, &without, (700, 500)), 0, "nothing elsewhere");
+    // Super+Left focuses the first window: the pointer goes to its middle.
+    s.key(SUPER, true);
+    s.key(LEFT, true);
+    s.key(LEFT, false);
+    s.key(SUPER, false);
+    assert_eq!(s.focused(), Some(first));
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.id == first).unwrap().place;
+    let middle = ((w[0] + w[2] / 2.0) as u32, (w[1] + w[3] / 2.0) as u32);
+    let (with, without) = (grim_shot(&s, true), grim_shot(&s, false));
+    assert!(differing(&with, &without, middle) > 20, "the arrow warped to the focused window");
+    assert_eq!(differing(&with, &without, (1500, 500)), 0, "and gone from where it was");
+}

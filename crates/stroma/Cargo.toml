@@ -23,3 +23,4 @@ rustix.workspace = true
 calloop.workspace = true
 wayland-scanner.workspace = true
 wayland-backend.workspace = true
+xcursor = "0.3"

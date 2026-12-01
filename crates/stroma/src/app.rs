@@ -103,6 +103,7 @@ pub struct App {
     pub lock: crate::lock::Lock,
     pub effects: crate::effects::Effects,
     pub output_management: crate::output_management::OutputManagement,
+    pub cursor: crate::cursor::Cursor,
     pub gamma: crate::gamma::Gamma,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     /// What a locked screen shows under the lock surface: black.
@@ -169,6 +170,7 @@ impl App {
         let root = ground.root();
         ground.set_children(root, &[back]);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
+        let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
         crate::screencopy::global(&server.handle);
@@ -226,6 +228,7 @@ impl App {
             lock,
             effects,
             output_management: Default::default(),
+            cursor,
             gamma: Default::default(),
             foreign_toplevels: Default::default(),
             black,
@@ -302,6 +305,7 @@ impl App {
         }
         self.bind_keys();
         self.apply_numlock();
+        self.cursor.configure(&c.input.cursor);
         self.arrange();
         log::info!("config reloaded");
     }
@@ -598,6 +602,11 @@ impl App {
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
         self.pointer = (x, y);
+        // The pointer is Stroma's to draw: it moved, a frame shows it.
+        if !matches!(self.cursor.status, smithay::input::pointer::CursorImageStatus::Hidden) {
+            self.layers_dirty = true;
+            self.backend.redraw();
+        }
         self.space.set_active_monitor(self.monitor);
         // Over the windows: overlay and top layers; then the windows; then
         // what is under them.
@@ -692,6 +701,12 @@ impl App {
 
     pub fn run(&mut self, action: Action) {
         log::debug!("{action}");
+        let before = self.space.focused();
+        // What moves the focus from the keyboard brings the pointer along.
+        let warps = matches!(
+            action,
+            Action::FocusColumn(_) | Action::MoveColumn(_) | Action::SwitchRoom(_) | Action::SendToRoom(_) | Action::FocusWindow(_) | Action::ShowRoom(_) | Action::Undo | Action::CenterColumn
+        );
         match action {
             Action::Spawn(cmd) => self.spawn(&cmd),
             Action::Quit => self.exit = true,
@@ -747,6 +762,24 @@ impl App {
         }
         self.focus_keyboard();
         self.arrange();
+        if warps && self.config.config().input.warp && self.space.focused() != before {
+            self.warp_to_focus();
+        }
+    }
+
+    /// The pointer to the middle of the focused window, where the layout
+    /// puts it, unless it is on it already.
+    fn warp_to_focus(&mut self) {
+        let Some(id) = self.space.focused() else { return };
+        let view = self.view();
+        let Some(r) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return };
+        let (x, y) = (self.pointer.0 + view.x, self.pointer.1 + view.y);
+        if r.contains(Point { x, y }) {
+            return;
+        }
+        let c = r.centre();
+        let time = self.start.elapsed().as_millis() as u32;
+        self.pointer_moved((c.x - view.x).round(), (c.y - view.y).round(), time);
     }
 
     pub fn spawn(&self, cmd: &str) {
@@ -901,12 +934,17 @@ impl App {
 
     /// Stroma's own scene, then what the feed sends over it: under each of
     /// its glass shapes Stroma's windows frosted, in this same frame.
-    pub fn composed(&mut self) -> genoma_render::DrawList {
+    /// `cursor`: with the pointer drawn over it (frames, and captures that
+    /// ask for it; not screenshots for tests).
+    pub fn composed(&mut self, cursor: bool) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
         let (w, h) = self.size;
         self.forget_popup_places();
         if self.lock.is_locked() {
             let mut list = self.locked_frame();
+            if cursor {
+                self.draw_cursor(&mut list);
+            }
             self.draw_gamma(&mut list);
             return list;
         }
@@ -932,6 +970,9 @@ impl App {
             list.append(fed.clone().shifted(-x, -y));
             log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
         }
+        if cursor {
+            self.draw_cursor(&mut list);
+        }
         self.draw_gamma(&mut list);
         list
     }
@@ -951,7 +992,7 @@ impl App {
     /// The screen as it stands, drawn into a picture of its own.
     fn screenshot(&mut self, path: &str) -> Result<(), String> {
         let (w, h) = self.size;
-        let list = self.composed();
+        let list = self.composed(false);
         let rgba = self.renderer.snapshot(w, h, list)?;
         image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
     }
@@ -972,7 +1013,7 @@ impl App {
             return;
         }
         let (w, h) = self.size;
-        let list = self.composed();
+        let list = self.composed(true);
         match self.backend {
             Backend::Nested(_) => {
                 self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
@@ -1032,6 +1073,9 @@ impl App {
         }
         if let Some(lock) = self.lock.surface() {
             send_frames_surface_tree(lock, &output, time, None, |_, _| Some(output.clone()));
+        }
+        if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status {
+            send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
         }
         if motion.moving {
             self.backend.redraw();
