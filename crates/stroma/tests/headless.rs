@@ -61,6 +61,11 @@ impl Client {
             }
         }
     }
+
+    /// Whether a line said so far starts with `start` (the lines read).
+    fn said(&self, start: &str) -> bool {
+        self.lines.try_iter().any(|l| l.starts_with(start))
+    }
 }
 
 impl Stroma {
@@ -320,6 +325,36 @@ fn keys_reach_the_binds_and_the_pointer_the_windows() {
     let w = s.windows().into_iter().find(|w| w.id == second).unwrap();
     s.input(Input::Motion { x: w.rect[0] + w.rect[2] / 2.0, y: w.rect[1] + w.rect[3] / 2.0 });
     assert_eq!(s.focused(), Some(second));
+}
+
+/// A layer surface over the windows that asks for the keyboard after it
+/// is shown (`on_demand`, as Bioma's launcher does when its field takes the
+/// keys) gets it without being pressed, and gives it back when a window is
+/// pressed. Stroma once gave a layer surface the keys only when pressed: a
+/// launcher opened from a key could not be typed into (2026-12-01).
+#[test]
+fn a_layer_surface_asking_for_the_keys_gets_them() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start();
+    s.window();
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--keys", "on_demand"]);
+    bar.wait_for("keys", Duration::from_secs(5));
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    bar.wait_for("keys gone", Duration::from_secs(5));
+}
+
+/// `exclusive` keeps the keys while it says so: a new window does not take
+/// them.
+#[test]
+fn an_exclusive_layer_surface_keeps_the_keys() {
+    let mut s = Stroma::start();
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--keys", "exclusive"]);
+    bar.wait_for("keys", Duration::from_secs(5));
+    s.window();
+    s.settle();
+    assert!(!bar.said("keys gone"), "an exclusive layer surface lost the keys to a window");
 }
 
 /// A press on a layer surface over a window is the layer surface's: Stroma

@@ -6,7 +6,7 @@
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
-//!                      [--ime TEXT] [--text]
+//!                      [--ime TEXT] [--text] [--keys MODE]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -33,7 +33,11 @@
 //! method (input-method-v2): each time a field is activated it writes TEXT
 //! into it (`ime wrote`). `--text` is a field (text-input-v3), enabled
 //! whenever its window has the keyboard: `text enter`, and `text T` for
-//! what an input method writes.
+//! what an input method writes. `--keys` (with `--bar`) asks for the
+//! keyboard (`exclusive`, `on_demand` or `none`) after the first configure,
+//! in a commit of its own, as a launcher does when its field takes the
+//! keys; the keyboard is listened to whatever the shell: `keys` when it
+//! enters the surface, `keys gone` when it leaves.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -49,7 +53,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
             XdgPositioner, XdgShell, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
@@ -66,7 +70,7 @@ use smithay_client_toolkit::{
 use smithay_client_toolkit::reexports::client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
 /// What the client is to the compositor.
@@ -134,6 +138,23 @@ struct Client {
     ime: Option<(ZwpInputMethodV2, String, bool, u32)>,
     /// `--text`: what the input method has written since the last `done`.
     text: String,
+    /// `--keys`: the keyboard interactivity a bar asks for once configured.
+    keys_wanted: Option<KeyboardInteractivity>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+}
+
+/// User data for the keyboard: says where the keys go, nothing of the keys.
+struct Keys;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, Client> for Keys {
+    fn event(&self, client: &mut Client, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &Connection, _: &QueueHandle<Client>) {
+        let ours = |s: &wl_surface::WlSurface| !matches!(client.shell, Shell::Lock(_, None)) && s == client.shell.wl_surface();
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } if ours(&surface) => println!("keys"),
+            wl_keyboard::Event::Leave { surface, .. } if ours(&surface) => println!("keys gone"),
+            _ => {}
+        }
+    }
 }
 
 use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::{
@@ -316,6 +337,12 @@ fn main() {
         rooms_want: None,
         ime: None,
         text: String::new(),
+        keys_wanted: value("--keys").map(|m| match m.as_str() {
+            "exclusive" => KeyboardInteractivity::Exclusive,
+            "on_demand" => KeyboardInteractivity::OnDemand,
+            _ => KeyboardInteractivity::None,
+        }),
+        keyboard: None,
     };
     let gains: Option<Vec<f64>> = args.iter().position(|a| a == "--gamma").map(|i| args[i + 1..i + 4].iter().map(|v| v.parse().expect("a gain")).collect());
     if let Some(gains) = gains {
@@ -483,6 +510,12 @@ impl Client {
             if first && !self.grab {
                 self.open_popup(qh, None);
             }
+            if first
+                && let (Some(mode), Shell::Bar(l)) = (self.keys_wanted, &self.shell)
+            {
+                l.set_keyboard_interactivity(mode);
+                l.commit();
+            }
         }
     }
 }
@@ -533,6 +566,9 @@ impl SeatHandler for Client {
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, c: Capability) {
         if c == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        }
+        if c == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(qh, Keys));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, _: Capability) {}

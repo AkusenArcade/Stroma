@@ -64,6 +64,12 @@ pub struct App {
     pub layers_dirty: bool,
     /// What layer surfaces drawing their own buffers show.
     pub layer_parts: HashMap<smithay::reexports::wayland_server::backend::ObjectId, Vec<crate::surfaces::Part>>,
+    /// The layer surface holding the keyboard because it was pressed or
+    /// asked for it (`on_demand`), until a window is chosen or it lets go.
+    pub layer_keys: Option<WlSurface>,
+    /// Each layer surface's keyboard interactivity as last committed: a
+    /// change is what moves the keyboard, not every commit.
+    pub layer_wants: HashMap<smithay::reexports::wayland_server::backend::ObjectId, smithay::wayland::shell::wlr_layer::KeyboardInteractivity>,
     pub surfaces: Surfaces,
     pub space: Space,
     pub config: Keeper,
@@ -216,6 +222,8 @@ impl App {
             scene_protocol,
             layers_dirty: false,
             layer_parts: HashMap::new(),
+            layer_keys: None,
+            layer_wants: HashMap::new(),
             surfaces,
             space,
             config,
@@ -445,6 +453,7 @@ impl App {
     pub fn activate(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
         self.space.focus(id);
+        self.layer_keys = None;
         self.focus_keyboard();
         self.arrange();
     }
@@ -633,6 +642,8 @@ impl App {
             num(s, f, Prop::Height, 28.0, None);
             let _ = s.set(f, Prop::Present, Value::Bool(true), None);
             self.arrange();
+            // A window that opens is where the keys go.
+            self.layer_keys = None;
             self.focus_keyboard();
         }
         self.backend.redraw();
@@ -707,9 +718,11 @@ impl App {
         self.focus_keyboard();
     }
 
-    /// The keyboard to the space's focused window; locked, to the lock
-    /// surface and nowhere else.
-    fn focus_keyboard(&mut self) {
+    /// The keyboard where it belongs: locked, to the lock surface and
+    /// nowhere else; else to a layer surface over the windows that keeps it
+    /// (`exclusive`), else to the one that took it (`layer_keys`), else to
+    /// the space's focused window.
+    pub(crate) fn focus_keyboard(&mut self) {
         if self.lock.is_locked() {
             let surface = self.lock.surface().cloned();
             if let Some(k) = self.server.seat.get_keyboard() {
@@ -717,7 +730,9 @@ impl App {
             }
             return;
         }
-        let surface = self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone());
+        let surface = crate::layers::keeping_keys(&self.server.output)
+            .or_else(|| self.layer_keys.clone())
+            .or_else(|| self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone()));
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
@@ -897,6 +912,7 @@ impl App {
             {
                 self.dragging = Some((id, (x, y)));
                 self.space.focus(id);
+                self.layer_keys = None;
                 self.focus_keyboard();
                 self.arrange();
                 return;
@@ -908,14 +924,14 @@ impl App {
                 // A layer surface that takes the keyboard (a launcher, a
                 // cell with a field) gets it when pressed.
                 Some((surface, _, true)) => {
-                    if let Some(k) = self.server.seat.get_keyboard() {
-                        k.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
-                    }
+                    self.layer_keys = Some(surface);
+                    self.focus_keyboard();
                 }
                 Some(_) => {}
                 None => {
                     if let Some((id, _)) = self.under(x, y) {
                         self.space.focus(id);
+                        self.layer_keys = None;
                         self.focus_keyboard();
                         self.arrange();
                     }
@@ -1027,6 +1043,11 @@ impl App {
             }
             Action::LeaveMode => self.mode = None,
             Action::ReloadConfig => self.reload_config(),
+        }
+        // A window chosen from the keyboard takes the keys from a layer
+        // surface that had them.
+        if self.space.focused() != before {
+            self.layer_keys = None;
         }
         self.focus_keyboard();
         self.arrange();

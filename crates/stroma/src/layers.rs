@@ -11,7 +11,7 @@ use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
         compositor::{SurfaceAttributes, with_states},
-        shell::wlr_layer::Layer,
+        shell::wlr_layer::{KeyboardInteractivity, Layer},
     },
 };
 
@@ -67,6 +67,15 @@ pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSur
     None
 }
 
+/// The layer surface over the windows that keeps the keyboard while it
+/// says so (`exclusive`): the topmost, overlay before top.
+pub fn keeping_keys(output: &Output) -> Option<WlSurface> {
+    let map = layer_map_for_output(output);
+    [Layer::Overlay, Layer::Top].into_iter().find_map(|kind| {
+        map.layers_on(kind).rev().find(|l| l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive).map(|l| l.wl_surface().clone())
+    })
+}
+
 /// A shell's glass (`g.glass`) as the frost's blur and its image's filter:
 /// Stroma's own blur where it gives none.
 fn glass_of(glass: [f32; 5]) -> (f32, [f32; 8]) {
@@ -109,12 +118,43 @@ impl App {
     pub fn layer_committed(&mut self, root: &WlSurface) {
         let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
         self.layer_parts.insert(root.id(), parts);
+        self.layer_keys_committed(root);
         self.layers_dirty = true;
         self.work_area();
         self.backend.redraw();
     }
 
+    /// The keyboard moved when a layer surface changes what it asks for:
+    /// `exclusive` takes it (over the windows), `on_demand` takes it when
+    /// newly asked (Genoma asks when a field gets the keys, as a launcher
+    /// opened from a key does), `none` gives it back. Only a change moves
+    /// it, not every commit. Without this, a layer surface had the keys
+    /// only when pressed: a launcher opened from the keyboard never got
+    /// them (Akusen's sixth try on a terminal, 2026-12-01).
+    fn layer_keys_committed(&mut self, root: &WlSurface) {
+        let Some((wants, over)) = ({
+            let map = layer_map_for_output(&self.server.output);
+            map.layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL)
+                .map(|l| (l.cached_state().keyboard_interactivity, matches!(l.layer(), Layer::Top | Layer::Overlay)))
+        }) else {
+            return;
+        };
+        if self.layer_wants.insert(root.id(), wants) == Some(wants) {
+            return;
+        }
+        match wants {
+            KeyboardInteractivity::OnDemand if over => self.layer_keys = Some(root.clone()),
+            KeyboardInteractivity::None if self.layer_keys.as_ref() == Some(root) => self.layer_keys = None,
+            _ => {}
+        }
+        self.focus_keyboard();
+    }
+
     pub fn layer_gone(&mut self, surface: &WlSurface) {
+        self.layer_wants.remove(&surface.id());
+        if self.layer_keys.as_ref() == Some(surface) {
+            self.layer_keys = None;
+        }
         self.layer_parts.remove(&surface.id());
         self.effects.shapes.remove(&surface.id());
         self.scene_protocol.forget_surface(&surface.id());
