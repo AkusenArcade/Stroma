@@ -20,6 +20,7 @@ image.workspace = true
 env_logger.workspace = true
 log.workspace = true
 rustix.workspace = true
+libc = "0.2"
 calloop.workspace = true
 wayland-scanner.workspace = true
 wayland-backend.workspace = true

@@ -926,9 +926,25 @@ impl App {
     }
 
     pub fn spawn(&self, cmd: &str) {
+        use std::os::unix::process::CommandExt;
         // `sh` puts the program in the background and goes at once: the
         // program is nobody's child here, and nothing is left to reap.
-        let child = std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        // Stroma blocks SIGTERM and SIGINT to take them on its loop; a mask
+        // is inherited across exec, and with it every program it started
+        // would ignore SIGTERM (a `kill`, the session's end). So the child
+        // starts with none blocked.
+        // SAFETY: only pthread_sigmask, which is async-signal-safe, runs
+        // between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                let mut none: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut none);
+                libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+                Ok(())
+            });
+        }
+        let child = command
             .arg("-c")
             .arg(format!("{cmd} &"))
             .env("WAYLAND_DISPLAY", &self.server.socket)

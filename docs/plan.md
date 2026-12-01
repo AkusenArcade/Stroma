@@ -150,8 +150,17 @@ Progress (2026-12-01):
   over the field (not yet seen with a real IME: none installed here).
   Compose is the clients' (xkbcommon's tables); Stroma passes the xkb
   option that names the key (`options = "compose:ralt"`).
-- Left before phase 1 is done: Bioma run nested on Stroma end to end, with
-  its keybinds, and nothing saying "unsupported" (the "done when").
+- Bioma's keys on Stroma (2026-12-01): `scripts/install --compositor
+  stroma` writes bioma-binds.toml (Bioma's template, config/stroma/) and,
+  with --autostart, bioma-session.toml (Bioma in `startup`); a bind may run
+  while locked (`{ action = …, when-locked = true }`); a person's bind on a
+  key Bioma takes stays in config.toml as a comment saying so. Checked
+  headless end to end: Stroma starts Bioma from `startup`, Super+Alt+S
+  opens its Settings. Found on the way: what Stroma started inherited its
+  blocked SIGTERM and SIGINT and ignored them; children now start with
+  none blocked.
+- **Phase 1's code is done.** What is left is his: Bioma nested on Stroma
+  on the machine, with his own configuration.
 
 ### 2. On the machine — 4 weeks
 

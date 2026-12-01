@@ -149,6 +149,18 @@ fn same_chord(a: &str, b: &str) -> bool {
 
 /// `name` in the main document's `include` list, at its end, once.
 fn include(doc: &mut DocumentMut, name: &str) -> Result<(), String> {
+    if !doc.contains_key("include") {
+        // A line of its own above the tables, a blank line before the first.
+        let first = doc.iter().filter_map(|(k, i)| Some((k.to_owned(), i.as_table()?.position()?))).min_by_key(|(_, p)| *p);
+        if let Some((k, _)) = first
+            && let Some(t) = doc.get_mut(&k).and_then(Item::as_table_mut)
+        {
+            let prefix = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_owned();
+            if !prefix.starts_with('\n') {
+                t.decor_mut().set_prefix(format!("\n{prefix}"));
+            }
+        }
+    }
     let item = doc.entry("include").or_insert(Item::Value(Value::Array(Array::new())));
     let Some(list) = item.as_array_mut() else {
         return Err("`include` in config.toml is not a list of files".into());
@@ -159,16 +171,62 @@ fn include(doc: &mut DocumentMut, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What `over` sets, taken out of `base`, which would win over it: plain
-/// values key by key, binds by chord. Lists are joined, not replaced, so
-/// they stay.
-fn take_out(base: &mut dyn TableLike, over: &dyn TableLike, top: bool) {
+/// The binds `taken` matches, taken out of `table` but left as comments
+/// where they stood, saying which file has the key now: a person's bind is
+/// not lost without a word.
+fn comment_out(table: &mut Table, taken: impl Fn(&str) -> bool, by: &str) {
+    let keys: Vec<Key> = table.iter().filter_map(|(c, _)| table.key(c).cloned()).collect();
+    let mut said = String::new();
+    let mut kept: Vec<(Key, Item)> = Vec::new();
+    for k in keys {
+        let item = table.remove(k.get()).expect("a key just listed");
+        let prefix = k.leaf_decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_owned();
+        if taken(k.get()) {
+            let value = item.as_value().map(|v| v.clone().decorated("", "").to_string()).unwrap_or_default();
+            said.push_str(&prefix);
+            said.push_str(&format!("# {} = {value}  # the key is {by}'s now\n", k.display_repr()));
+            continue;
+        }
+        let k = if said.is_empty() {
+            k
+        } else {
+            let suffix = k.leaf_decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+            k.with_leaf_decor(toml_edit::Decor::new(format!("{}{prefix}", std::mem::take(&mut said)), suffix))
+        };
+        kept.push((k, item));
+    }
+    // What stood last goes over the first kept, or under the header.
+    if !said.is_empty() {
+        match kept.first_mut() {
+            Some((k, _)) => {
+                let prefix = k.leaf_decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_owned();
+                let suffix = k.leaf_decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+                *k = k.clone().with_leaf_decor(toml_edit::Decor::new(format!("{said}{prefix}"), suffix));
+            }
+            None => table.decor_mut().set_suffix(format!("\n{}", said.trim_end())),
+        }
+    }
+    for (k, item) in kept {
+        table.insert_formatted(&k, item);
+    }
+}
+
+/// What `over` (the file `by`) sets, taken out of `base`, which would win
+/// over it: plain values key by key, binds by chord (left as comments).
+/// Lists are joined, not replaced, so they stay.
+fn take_out(base: &mut dyn TableLike, over: &dyn TableLike, top: bool, by: &str) {
     for (k, item) in over.iter() {
         if top && (k == "include" || LISTS.contains(&k)) {
             continue;
         }
         let chords = top && k == "keybinds";
         let Some(mine) = base.get_mut(k) else { continue };
+        if chords
+            && let (Some(mine), Some(theirs)) = (mine.as_table_mut(), item.as_table_like())
+        {
+            comment_out(mine, |c| theirs.iter().any(|(t, _)| same_chord(c, t)), by);
+            continue;
+        }
         match (mine.as_table_like_mut(), item.as_table_like()) {
             (Some(mine), Some(theirs)) if chords => {
                 let gone: Vec<String> =
@@ -178,7 +236,7 @@ fn take_out(base: &mut dyn TableLike, over: &dyn TableLike, top: bool) {
                 }
             }
             (Some(mine), Some(theirs)) => {
-                take_out(mine, theirs, false);
+                take_out(mine, theirs, false, by);
                 if mine.is_empty() {
                     base.remove(k);
                 }
@@ -208,7 +266,7 @@ pub fn write_included(main: &Path, name: &str, text: &str) -> Result<(), String>
     if defaults_in_use && theirs.contains_key("keybinds") && !doc.contains_key("keybinds") {
         doc.insert("keybinds", Item::Table(own_keys()));
     }
-    take_out(doc.as_table_mut(), theirs.as_table(), true);
+    take_out(doc.as_table_mut(), theirs.as_table(), true, name);
     p.set(&path, text.to_owned());
     p.set(main, doc.to_string());
     p.check()?;

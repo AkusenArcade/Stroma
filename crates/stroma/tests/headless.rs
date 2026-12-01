@@ -963,3 +963,16 @@ fn locked_only_the_binds_said_to_run_then_do() {
     s.settle();
     assert_eq!(s.focused(), Some(first), "the other did not");
 }
+
+#[test]
+fn what_stroma_starts_takes_sigterm() {
+    let s = Stroma::start();
+    let out = s.dir.join("signals");
+    s.act(Action::Spawn(format!("grep SigBlk /proc/self/status > {}", out.display())));
+    let until = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&out).map_or(true, |t| t.is_empty()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let line = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(line.split_whitespace().nth(1), Some("0000000000000000"), "nothing blocked: {line}");
+}

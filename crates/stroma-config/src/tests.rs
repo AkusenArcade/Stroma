@@ -225,3 +225,20 @@ fn a_bind_may_run_while_locked() {
     d.write("config.toml", "[keybinds]\n\"Mod+T\" = { action = \"spawn t\", when_locked = true }\n");
     assert!(load(&p).unwrap_err().contains("`when_locked` is not a bind's option"));
 }
+
+#[test]
+fn a_bind_taken_from_the_main_file_stays_as_a_comment() {
+    let d = Dir::new("comment");
+    let main = d.write("config.toml", "[layout]\ngap = 8\n\n[keybinds]\n# my launcher\n\"Super+Space\" = \"spawn fuzzel\" # Launcher\n\"Mod+Return\" = \"spawn foot\"\n");
+    edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+Space\" = \"spawn bioma\"\n").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert_eq!(
+        text,
+        "include = [\"bioma-binds.toml\"]\n\n[layout]\ngap = 8\n\n[keybinds]\n# my launcher\n# \"Super+Space\" = \"spawn fuzzel\"  # the key is bioma-binds.toml's now\n\"Mod+Return\" = \"spawn foot\"\n"
+    );
+    // The last one taken, and then every one: still read.
+    edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+Space\" = \"spawn bioma\"\n\"Mod+Return\" = \"spawn x\"\n").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert!(text.contains("# \"Mod+Return\" = \"spawn foot\"  # the key is bioma-binds.toml's now"), "{text}");
+    assert_eq!(load(&main).unwrap().config.keybinds.len(), 2);
+}
