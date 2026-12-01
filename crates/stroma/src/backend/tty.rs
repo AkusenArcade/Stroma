@@ -102,8 +102,6 @@ pub struct Tty {
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     libinput: Libinput,
     pub screen: Screen,
-    /// Where the pointer is, kept here: libinput gives motion, not places.
-    pointer: (f64, f64),
     wanted: bool,
     /// A frame queued and not yet on screen.
     waiting: bool,
@@ -260,7 +258,6 @@ impl Tty {
             connector,
             surface,
             libinput,
-            pointer: (f64::from(w) / 2.0, f64::from(h) / 2.0),
             screen,
             wanted: true,
             waiting: false,
@@ -405,20 +402,22 @@ pub(crate) fn external(b: &Dmabuf) -> Result<genoma_render::external::Dmabuf, St
 impl App {
     /// An event of libinput's, as Stroma's own input.
     fn tty_input(&mut self, event: InputEvent<LibinputInputBackend>) {
-        let Backend::Tty(t) = &mut self.backend else { return };
-        let (w, h) = (f64::from(t.screen.size.0), f64::from(t.screen.size.1));
+        if !matches!(self.backend, Backend::Tty(_)) {
+            return;
+        }
+        let (w, h) = self.extent();
         let input = match event {
             InputEvent::Keyboard { event } => {
                 let code = event.key_code().raw().saturating_sub(8);
                 Input::Key { code, pressed: event.state() == KeyState::Pressed }
             }
             InputEvent::PointerMotion { event } => {
-                t.pointer = ((t.pointer.0 + event.delta_x()).clamp(0.0, w - 1.0), (t.pointer.1 + event.delta_y()).clamp(0.0, h - 1.0));
-                Input::Motion { x: t.pointer.0, y: t.pointer.1 }
+                let (x, y) = self.onto_heads(self.pointer.0 + event.delta_x(), self.pointer.1 + event.delta_y());
+                Input::Motion { x, y }
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                t.pointer = (event.x_transformed(w as i32), event.y_transformed(h as i32));
-                Input::Motion { x: t.pointer.0, y: t.pointer.1 }
+                let (x, y) = self.onto_heads(event.x_transformed(w as i32), event.y_transformed(h as i32));
+                Input::Motion { x, y }
             }
             InputEvent::PointerButton { event } => Input::Button { button: event.button_code(), pressed: event.state() == ButtonState::Pressed },
             InputEvent::PointerAxis { event } => {

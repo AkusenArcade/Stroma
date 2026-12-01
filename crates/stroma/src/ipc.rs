@@ -116,7 +116,7 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> [monitor] | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
 
 /// One request to the Stroma at `path`, its answer back.
 fn send(path: &Path, request: &Request) -> Result<Answer, String> {
@@ -175,10 +175,14 @@ pub fn client(args: &[String]) -> i32 {
                 }
             };
         }
-        Some("screenshot") if args.len() == 2 => {
+        Some("screenshot") if args.len() == 2 || args.len() == 3 => {
             let p = std::path::Path::new(&args[1]);
             let p = if p.is_absolute() { p.to_owned() } else { std::env::current_dir().unwrap_or_default().join(p) };
-            Request::Screenshot(p.to_string_lossy().into_owned())
+            let path = p.to_string_lossy().into_owned();
+            match args.get(2) {
+                Some(monitor) => Request::ScreenshotOf { path, monitor: monitor.clone() },
+                None => Request::Screenshot(path),
+            }
         }
         Some("input") => match args[1..].join(" ").parse() {
             Ok(i) => Request::Input(i),

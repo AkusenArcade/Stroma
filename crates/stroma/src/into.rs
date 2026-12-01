@@ -67,12 +67,15 @@ impl Into {
             vec![Modifier::Linear]
         };
         let mut buffers = Vec::new();
+        // Keys apart from every other head's buffers.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         for n in 0..3u64 {
             let buffer = allocator.create_buffer(size.0, size.1, Fourcc::Xrgb8888, &modifiers).map_err(|e| e.to_string())?;
             if n == 0 {
                 log::info!("drawing into {:?} buffers", smithay::backend::allocator::Buffer::format(&buffer).modifier);
             }
-            let key = (0x5755 << 48) | n;
+            let key = (0x5755 << 48) | NEXT.fetch_add(1, Ordering::Relaxed);
+            let _ = n;
             renderer.keep_target(key, crate::backend::tty::external(&buffer.export().map_err(|e| e.to_string())?)?)?;
             buffers.push((buffer, key));
         }
@@ -91,6 +94,13 @@ impl Into {
             last.store(n + 1, Ordering::Release);
             done();
         });
+    }
+
+    /// Its buffers let go by the renderer (the head resized or gone).
+    pub fn forget(&self, renderer: &Renderer) {
+        for (_, key) in &self.buffers {
+            renderer.forget_target(*key);
+        }
     }
 
     /// The last frame finished, as RGBA.

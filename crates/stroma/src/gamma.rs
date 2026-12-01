@@ -46,8 +46,9 @@ pub fn gains(bytes: &[u8]) -> Option<[f32; 3]> {
 }
 
 impl App {
-    /// The ramps over the frame, if any change it.
-    pub fn draw_gamma(&self, list: &mut DrawList) {
+    /// The ramps over a head's frame, if any change it.
+    pub fn draw_gamma(&self, list: &mut DrawList, head: usize) {
+        let size = self.heads[head].size;
         let Some([r, g, b]) = self.gamma.gains else { return };
         if [r, g, b].iter().all(|v| (v - 1.0).abs() < 1.0 / 255.0) {
             return;
@@ -61,7 +62,7 @@ impl App {
             width: 1,
             height: 1,
             origin: [0.0, 0.0],
-            size: [self.size.0 as f32, self.size.1 as f32],
+            size: [size.0 as f32, size.1 as f32],
             uv: [0.0, 0.0, 1.0, 1.0],
             radius: 0.0,
             alpha: 1.0,

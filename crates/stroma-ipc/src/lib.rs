@@ -177,6 +177,8 @@ pub enum Request {
     Stats,
     /// What the screen shows, drawn again and written as a PNG at this path.
     Screenshot(String),
+    /// The same of one monitor, by its name.
+    ScreenshotOf { path: String, monitor: String },
     Action(Action),
     /// The connection stays open and Stroma writes on it, a JSON line each,
     /// the rooms, the windows and the keyboard whenever one changes, all of
@@ -310,6 +312,9 @@ pub enum Event {
 pub struct Monitor {
     pub name: String,
     pub size: [f64; 2],
+    /// Its corner in the layout the pointer moves through.
+    #[serde(default)]
+    pub position: [f64; 2],
     pub rooms: Vec<u64>,
     pub active_room: u64,
 }

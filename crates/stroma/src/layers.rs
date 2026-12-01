@@ -94,12 +94,11 @@ impl App {
     /// Frost under a surface's blur region (`ext-background-effect`), its
     /// corner at `at`. True when any was laid: the caller splits the list
     /// before drawing the surface, so the frost reads what is under it.
-    pub fn frost(&self, list: &mut DrawList, surface: &smithay::reexports::wayland_server::backend::ObjectId, at: (f32, f32)) -> bool {
+    pub fn frost(&self, list: &mut DrawList, surface: &smithay::reexports::wayland_server::backend::ObjectId, at: (f32, f32), viewport: [f32; 2]) -> bool {
         let Some(shapes) = self.effects.shapes.get(surface) else { return false };
         if std::env::var_os("STROMA_NO_GLASS").is_some() {
             return false;
         }
-        let viewport = [self.size.0 as f32, self.size.1 as f32];
         let (sigma, filter) = self.shell_glass();
         let base = (u64::from(surface.protocol_id()) << 16) | (1 << 62);
         for (n, b) in shapes.iter().enumerate() {
@@ -132,8 +131,9 @@ impl App {
     /// only when pressed: a launcher opened from the keyboard never got
     /// them (Akusen's sixth try on a terminal, 2026-12-01).
     fn layer_keys_committed(&mut self, root: &WlSurface) {
+        let Some(head) = self.head_of_layer(root) else { return };
         let Some((wants, over)) = ({
-            let map = layer_map_for_output(&self.server.output);
+            let map = layer_map_for_output(&self.heads[head].output);
             map.layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL)
                 .map(|l| (l.cached_state().keyboard_interactivity, matches!(l.layer(), Layer::Top | Layer::Overlay)))
         }) else {
@@ -168,19 +168,26 @@ impl App {
     /// taken out of where windows are laid out; the windows placed again
     /// when it changed.
     pub fn work_area(&mut self) {
-        let zone = layer_map_for_output(&self.server.output).non_exclusive_zone();
-        let usable = stroma_space::Rect::new(zone.loc.x as f64, zone.loc.y as f64, zone.size.w as f64, zone.size.h as f64);
-        let monitor = self.monitor_id();
-        if self.space.monitors().iter().find(|m| m.id == monitor).is_some_and(|m| m.usable != usable) {
-            self.space.set_monitor_usable(monitor, usable);
+        let mut changed = false;
+        for h in &self.heads {
+            let zone = layer_map_for_output(&h.output).non_exclusive_zone();
+            let usable = stroma_space::Rect::new(zone.loc.x as f64, zone.loc.y as f64, zone.size.w as f64, zone.size.h as f64);
+            if self.space.monitors().iter().find(|m| m.id == h.monitor).is_some_and(|m| m.usable != usable) {
+                self.space.set_monitor_usable(h.monitor, usable);
+                changed = true;
+            }
+        }
+        if changed {
             self.arrange();
         }
     }
 
-    /// The layer surfaces of these layers drawn onto `list`, in order.
-    pub fn draw_layers(&self, list: &mut DrawList, which: &[Layer]) {
-        let viewport = [self.size.0 as f32, self.size.1 as f32];
-        let map = layer_map_for_output(&self.server.output);
+    /// A head's layer surfaces of these layers drawn onto `list` (the
+    /// head's own coordinates), in order.
+    pub fn draw_layers(&self, list: &mut DrawList, head: usize, which: &[Layer]) {
+        let h = &self.heads[head];
+        let viewport = [h.size.0 as f32, h.size.1 as f32];
+        let map = layer_map_for_output(&h.output);
         for kind in which {
             for layer in map.layers_on(*kind) {
                 let Some(geo) = map.layer_geometry(layer) else { continue };
@@ -235,14 +242,14 @@ impl App {
                         list.append(own);
                     }
                 } else if let Some(parts) = self.layer_parts.get(&id) {
-                    if self.frost(list, &id, (gx, gy)) {
+                    if self.frost(list, &id, (gx, gy), viewport) {
                         list.split();
                     }
                     for p in parts {
                         crate::popups::push_part(list, p, (gx, gy));
                     }
                 }
-                self.draw_popups(list, layer.wl_surface(), Some((gx as f64, gy as f64)));
+                self.draw_popups(list, layer.wl_surface(), (gx as f64, gy as f64), head);
             }
         }
     }

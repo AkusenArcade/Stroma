@@ -80,6 +80,15 @@ impl Stroma {
     }
 
     fn start_with(env: &[(&str, &std::ffi::OsStr)]) -> Stroma {
+        Stroma::start_full(env, "--headless")
+    }
+
+    /// Headless with these screens side by side (`WxH+WxH…`).
+    fn start_heads(sizes: &str) -> Stroma {
+        Stroma::start_full(&[], &format!("--headless={sizes}"))
+    }
+
+    fn start_full(env: &[(&str, &std::ffi::OsStr)], headless: &str) -> Stroma {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("stroma-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -91,7 +100,7 @@ impl Stroma {
             std::fs::write(dir.join("config.toml"), toml).unwrap();
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stroma"));
-        cmd.args(["--headless", "--config"])
+        cmd.args([headless, "--config"])
             .arg(dir.join("config.toml"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -1052,4 +1061,129 @@ fn a_closed_windows_content_leaves_then_all_rests() {
     assert_ne!(s.pixel(x, y), ORANGE, "the content has left");
     let r = rest(&s);
     assert_eq!((r.frames, r.wakeups), (0, 0), "nothing left moving: {r:?}");
+}
+
+impl Stroma {
+    fn monitors(&self) -> Vec<stroma_ipc::Monitor> {
+        match self.ask(Request::Monitors) {
+            Reply::Monitors(m) => m,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// A monitor's pixel at a point of its own, drawn again now.
+    fn pixel_of(&self, monitor: &str, x: f64, y: f64) -> [u8; 3] {
+        let shot = self.dir.join(format!("pixel-{monitor}.png"));
+        self.ask(Request::ScreenshotOf { path: shot.to_string_lossy().into_owned(), monitor: monitor.to_owned() });
+        let px = image::open(&shot).unwrap().to_rgba8().get_pixel(x as u32, y as u32).0;
+        [px[0], px[1], px[2]]
+    }
+
+    /// The monitor whose rooms a window's room is among.
+    fn monitor_of(&self, window: u64) -> String {
+        let room = self.windows().into_iter().find(|w| w.id == window).expect("the window").room;
+        self.monitors().into_iter().find(|m| m.rooms.contains(&room)).expect("its monitor").name
+    }
+}
+
+/// Two screens stand side by side in the order they came, each a monitor
+/// of its own with its rooms.
+#[test]
+fn two_heads_stand_side_by_side() {
+    let s = Stroma::start_heads("1920x1080+1280x720");
+    let m = s.monitors();
+    assert_eq!(m.len(), 2);
+    assert_eq!((m[0].name.as_str(), m[0].size, m[0].position), ("STROMA-1", [1920.0, 1080.0], [0.0, 0.0]));
+    assert_eq!((m[1].name.as_str(), m[1].size, m[1].position), ("STROMA-2", [1280.0, 720.0], [1920.0, 0.0]));
+    assert_ne!(m[0].active_room, m[1].active_room);
+}
+
+/// A window opens on the screen the pointer is on, and only that screen
+/// shows it.
+#[test]
+fn a_window_opens_on_the_head_the_pointer_is_on() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let right = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    assert_eq!(s.monitor_of(right), "STROMA-2");
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "4080c0"]);
+    s.settle();
+    let left = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    assert_eq!(s.monitor_of(left), "STROMA-1");
+    // Each shows on its own screen (a column, from the left edge), and
+    // the other's shows nothing of it.
+    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-1", 100.0, 100.0), BLUE);
+    // The pointer over the right one reaches it: focus follows a press.
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    assert_eq!(s.focused(), Some(right));
+}
+
+/// A layer surface naming no output goes on the screen the pointer is on,
+/// placed by its anchors there, and the pointer finds it.
+#[test]
+fn a_bar_goes_on_the_head_the_pointer_is_on() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 2500.0, y: 500.0 });
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--colour", "20a040"]);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 20.0), [0x20, 0xa0, 0x40]);
+    assert_ne!(s.pixel_of("STROMA-1", 960.0, 20.0), [0x20, 0xa0, 0x40]);
+    // Its own exclusive zone is its screen's alone: windows on the other
+    // are not moved by it.
+    s.input(Input::Motion { x: 2100.0, y: 20.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    bar.wait_for("pressed", Duration::from_secs(5));
+}
+
+/// A bar keeping room for itself on one screen leaves the other's windows
+/// where they were.
+#[test]
+fn a_bars_exclusive_zone_is_its_screens_alone() {
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    let left = s.window();
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    let right = s.window();
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let (l0, r0) = (place(&s, left), place(&s, right));
+    s.client(&["--bar", "40"]);
+    s.settle();
+    assert_eq!(place(&s, left), l0, "the other screen's window moved");
+    assert!(place(&s, right)[1] >= r0[1] + 40.0, "the bar's screen kept no room for it: {:?} → {:?}", r0, place(&s, right));
+}
+
+/// Locked, every screen hides the session: one with a lock surface shows
+/// it, one without shows black. A press on the lock surface reaches it.
+#[test]
+fn locked_every_head_hides_the_session() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE);
+    // The test client covers the first screen only.
+    let lock = s.client(&["--lock", "--colour", "2040a0"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), [0, 0, 0], "the second screen shows the session while locked");
+    assert_eq!(s.pixel_of("STROMA-1", 100.0, 100.0), [0x20, 0x40, 0xa0], "the lock surface not on the first screen");
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE, "the session back");
 }

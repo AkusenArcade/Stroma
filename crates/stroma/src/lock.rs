@@ -14,6 +14,8 @@ use smithay::{
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
 
+use smithay::output::Output;
+
 use crate::{App, surfaces::Part};
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug)]
@@ -30,23 +32,38 @@ pub struct Lock {
     pub state: State,
     /// Told once the first locked frame is drawn.
     locker: Option<SessionLocker>,
-    /// The lock surface (one output today) and what it shows.
-    surface: Option<LockSurface>,
-    parts: Vec<Part>,
+    /// The lock surfaces, one for each head the client covers: its output,
+    /// the surface and what it shows.
+    shown: Vec<(Output, LockSurface, Vec<Part>)>,
 }
 
 impl Lock {
     pub fn new(dh: &DisplayHandle) -> Lock {
-        Lock { manager: SessionLockManagerState::new::<App, _>(dh, |_| true), state: State::Unlocked, locker: None, surface: None, parts: Vec::new() }
+        Lock { manager: SessionLockManagerState::new::<App, _>(dh, |_| true), state: State::Unlocked, locker: None, shown: Vec::new() }
     }
 
     pub fn is_locked(&self) -> bool {
         self.state != State::Unlocked
     }
 
-    /// The lock surface, while there is one.
+    /// The lock surface on an output, while there is one.
+    pub fn surface_on(&self, output: &Output) -> Option<&WlSurface> {
+        self.shown.iter().find(|s| &s.0 == output).map(|s| s.1.wl_surface())
+    }
+
+    /// The first lock surface: the keyboard's, while the session is
+    /// locked.
     pub fn surface(&self) -> Option<&WlSurface> {
-        self.surface.as_ref().map(|s| s.wl_surface())
+        self.shown.first().map(|s| s.1.wl_surface())
+    }
+
+    /// Every lock surface and the output it is on.
+    pub fn surfaces(&self) -> Vec<(Output, WlSurface)> {
+        self.shown.iter().map(|s| (s.0.clone(), s.1.wl_surface().clone())).collect()
+    }
+
+    fn is_lock_surface(&self, surface: &WlSurface) -> bool {
+        self.shown.iter().any(|s| s.1.wl_surface() == surface)
     }
 }
 
@@ -54,20 +71,26 @@ impl App {
     /// A commit of the lock surface: its picture taken. False when it is
     /// not the lock surface's.
     pub fn lock_committed(&mut self, root: &WlSurface) -> bool {
-        if self.lock.surface() != Some(root) {
+        if !self.lock.is_lock_surface(root) {
             return false;
         }
-        self.lock.parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
+        let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
+        if let Some(s) = self.lock.shown.iter_mut().find(|s| s.1.wl_surface() == root) {
+            s.2 = parts;
+        }
         self.layers_dirty = true;
         self.backend.redraw();
         true
     }
 
-    /// Locked, the whole frame: black, and the lock surface over it.
-    pub fn locked_frame(&mut self) -> DrawList {
-        let mut list = self.black.draw_list(1.0);
-        for p in &self.lock.parts {
-            crate::popups::push_part(&mut list, p, (0.0, 0.0));
+    /// Locked, a head's whole frame: black, and its lock surface over it.
+    pub fn locked_frame(&mut self, head: usize) -> DrawList {
+        let h = &mut self.heads[head];
+        let mut list = h.black.draw_list(1.0);
+        if let Some(s) = self.lock.shown.iter().find(|s| s.0 == h.output) {
+            for p in &s.2 {
+                crate::popups::push_part(&mut list, p, (0.0, 0.0));
+            }
         }
         list
     }
@@ -83,19 +106,26 @@ impl App {
         }
     }
 
-    /// The keyboard to the lock surface, if there is one; else nowhere.
+    /// The keyboard to the lock surface (the pointer's head's, else the
+    /// first), if there is one; else nowhere.
     fn focus_lock(&mut self) {
-        let surface = self.lock.surface().cloned();
+        let output = self.heads[self.pointer_head()].output.clone();
+        let surface = self.lock.surface_on(&output).or(self.lock.surface()).cloned();
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
     }
 
-    /// The lock surface's output size changed: told its new size.
+    /// The heads changed: each lock surface told its head's size, those of
+    /// a head gone dropped.
     pub fn resize_lock(&mut self) {
-        if let Some(s) = &self.lock.surface {
-            s.with_pending_state(|st| st.size = Some((self.size.0, self.size.1).into()));
-            s.send_configure();
+        let heads = &self.heads;
+        self.lock.shown.retain(|(o, _, _)| heads.iter().any(|h| &h.output == o));
+        for (o, s, _) in &self.lock.shown {
+            if let Some(h) = heads.iter().find(|h| &h.output == o) {
+                s.with_pending_state(|st| st.size = Some((h.size.0, h.size.1).into()));
+                s.send_configure();
+            }
         }
     }
 }
@@ -125,31 +155,36 @@ impl SessionLockHandler for App {
         log::info!("session unlocked");
         self.lock.state = State::Unlocked;
         self.lock.locker = None;
-        if let Some(s) = self.lock.surface.take() {
+        for (_, s, _) in std::mem::take(&mut self.lock.shown) {
             self.surfaces.forget_surface(&self.renderer, s.wl_surface());
         }
-        self.lock.parts.clear();
         self.refocus();
         self.layers_dirty = true;
         self.backend.redraw();
     }
 
-    fn new_surface(&mut self, surface: LockSurface, _: WlOutput) {
-        surface.with_pending_state(|s| s.size = Some((self.size.0, self.size.1).into()));
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        let Some(head) = self.head_of_wl_output(&output) else {
+            log::warn!("a lock surface for an output Stroma does not show");
+            return;
+        };
+        let size = self.heads[head].size;
+        surface.with_pending_state(|s| s.size = Some((size.0, size.1).into()));
         surface.send_configure();
         // Its program gone (killed, crashed), its last picture goes too: the
         // session stays locked, on black.
         smithay::wayland::compositor::add_destruction_hook::<App, _>(surface.wl_surface(), |app, gone| {
-            if app.lock.surface() == Some(gone) {
-                log::warn!("the lock surface is gone: the session stays locked");
+            if app.lock.is_lock_surface(gone) {
+                log::warn!("a lock surface is gone: the session stays locked");
                 app.surfaces.forget_surface(&app.renderer, gone);
-                app.lock.surface = None;
-                app.lock.parts.clear();
+                app.lock.shown.retain(|s| s.1.wl_surface() != gone);
                 app.layers_dirty = true;
                 app.backend.redraw();
             }
         });
-        self.lock.surface = Some(surface);
+        let output = self.heads[head].output.clone();
+        self.lock.shown.retain(|s| s.0 != output);
+        self.lock.shown.push((output, surface, Vec::new()));
         self.focus_lock();
     }
 }

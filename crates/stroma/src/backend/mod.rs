@@ -50,11 +50,11 @@ impl Backend {
         }
     }
 
-    /// A frame drawn: the backend paces the next.
-    pub fn presented(&mut self, now: Instant) {
+    /// A frame of `heads` heads drawn: the backend paces the next.
+    pub fn presented(&mut self, now: Instant, heads: usize) {
         match self {
             Backend::Nested(n) => n.ask_frame(),
-            Backend::Headless(h) => h.presented(now),
+            Backend::Headless(h) => h.presented(now, heads),
             Backend::Tty(t) => t.presented(),
         }
     }

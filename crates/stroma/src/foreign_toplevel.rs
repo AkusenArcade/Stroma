@@ -49,7 +49,11 @@ impl App {
         }
         let windows = self.window_records();
         let dh = self.server.handle.clone();
-        let output = self.server.output.clone();
+        // Each window's head's output, by its id.
+        let outputs: std::collections::HashMap<u64, smithay::output::Output> = windows
+            .iter()
+            .map(|w| (w.id, self.heads[self.head_of_window(w.id)].output.clone()))
+            .collect();
         let ft = &mut self.foreign_toplevels;
         ft.handles.retain(|id, handles| {
             let open = windows.iter().any(|w| w.id == *id);
@@ -71,7 +75,7 @@ impl App {
                 let Ok(client) = dh.get_client(m.id()) else { continue };
                 let Ok(h) = client.create_resource::<ZwlrForeignToplevelHandleV1, _, App>(&dh, m.version(), w.id) else { continue };
                 m.toplevel(&h);
-                for o in output.client_outputs(&client) {
+                for o in outputs.get(&w.id).into_iter().flat_map(|o| o.client_outputs(&client)) {
                     h.output_enter(&o);
                 }
                 handles.push((h, Told { title: "\u{0}".into(), ..Told::default() }));

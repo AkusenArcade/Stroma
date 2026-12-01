@@ -38,7 +38,8 @@ impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for App {
 impl Dispatch<ZwlrVirtualPointerV1, ()> for App {
     fn request(app: &mut App, _: &Client, _: &ZwlrVirtualPointerV1, request: zwlr_virtual_pointer_v1::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, App>) {
         use zwlr_virtual_pointer_v1::Request;
-        let (w, h) = (app.size.0 as f64, app.size.1 as f64);
+        // Over the whole layout, every head's.
+        let (w, h) = app.extent();
         let vertical = |a: &WEnum<wl_pointer::Axis>| matches!(a, WEnum::Value(wl_pointer::Axis::VerticalScroll));
         match request {
             Request::Motion { dx, dy, .. } => {

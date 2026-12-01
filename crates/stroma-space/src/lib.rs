@@ -267,6 +267,11 @@ impl Space {
         self.monitors.iter().enumerate().find_map(|(m, mon)| Some((m, mon.rooms.iter().position(|r| *r == room)?)))
     }
 
+    /// The monitor whose line of rooms a room is in.
+    pub fn monitor_of_room(&self, room: RoomId) -> Option<MonitorId> {
+        self.room_home(room).map(|(m, _)| self.monitors[m].id)
+    }
+
     // The plane.
 
     /// A room's rectangle on the plane. Monitors' lines sit side by side,

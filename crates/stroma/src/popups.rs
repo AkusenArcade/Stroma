@@ -31,26 +31,30 @@ pub struct Popups {
 }
 
 impl App {
-    /// Where a root surface's geometry has its corner on the screen: a
-    /// window's frame as drawn (`home`: where the layout puts it, the
-    /// frame perhaps still on its way), a layer surface where its anchors
-    /// put it.
-    pub fn root_origin(&self, root: &WlSurface, home: bool) -> Option<(f64, f64)> {
-        if let Some(o) = if home { self.window_home(root) } else { self.window_origin(root) } {
-            return Some(o);
+    /// The head a root surface is on, and where its geometry has its
+    /// corner there: a window's frame as drawn (`home`: where the layout
+    /// puts it, the frame perhaps still on its way), a layer surface where
+    /// its anchors put it.
+    pub fn root_origin(&self, root: &WlSurface, home: bool) -> Option<(usize, (f64, f64))> {
+        if let Some((sx, sy)) = if home { self.window_home(root) } else { self.window_origin(root) } {
+            let head = self.window_head(root)?;
+            let o = self.heads[head].origin;
+            return Some((head, (sx - f64::from(o.0), sy - f64::from(o.1))));
         }
-        let map = layer_map_for_output(&self.server.output);
+        let head = self.head_of_layer(root)?;
+        let map = layer_map_for_output(&self.heads[head].output);
         let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
         let g = map.layer_geometry(layer)?;
-        Some((g.loc.x as f64, g.loc.y as f64))
+        Some((head, (g.loc.x as f64, g.loc.y as f64)))
     }
 
     /// A popup's place, its positioner's rules kept inside the screen:
     /// flipped, slid or resized as it allows.
     pub fn place_popup(&self, popup: &PopupSurface, positioner: &PositionerState) -> Rectangle<i32, Logical> {
         let kind = PopupKind::Xdg(popup.clone());
-        let origin = find_popup_root_surface(&kind).ok().and_then(|r| self.root_origin(&r, true)).unwrap_or_default();
-        let mut screen = Rectangle::from_size((self.size.0 as i32, self.size.1 as i32).into());
+        let (head, origin) = find_popup_root_surface(&kind).ok().and_then(|r| self.root_origin(&r, true)).unwrap_or_default();
+        let size = self.heads.get(head).map_or((1, 1), |h| h.size);
+        let mut screen = Rectangle::from_size((size.0 as i32, size.1 as i32).into());
         screen.loc -= (origin.0.round() as i32, origin.1.round() as i32).into();
         screen.loc -= get_popup_toplevel_coords(&kind);
         positioner.get_unconstrained_geometry(screen)
@@ -126,17 +130,17 @@ impl App {
         }
     }
 
-    /// The popups of `root` drawn onto `list`, each where its parent puts
-    /// it, and remembered for the pointer. `origin` is the root's, when the
-    /// caller knows it: drawing layers holds the layer map, which finding
-    /// it would lock again.
-    pub fn draw_popups(&self, list: &mut DrawList, root: &WlSurface, origin: Option<(f64, f64)>) {
-        let Some(origin) = origin.or_else(|| self.root_origin(root, false)) else { return };
+    /// The popups of `root` drawn onto `list` (`head`'s own coordinates),
+    /// each where its parent puts it, `origin` the root's there, and
+    /// remembered for the pointer.
+    pub fn draw_popups(&self, list: &mut DrawList, root: &WlSurface, origin: (f64, f64), head: usize) {
+        let viewport = [self.heads[head].size.0 as f32, self.heads[head].size.1 as f32];
+        let corner = self.heads[head].at;
         for (popup, offset) in PopupManager::popups_for_surface(root) {
             let geo = popup.geometry();
             let at = (origin.0 + (offset.x - geo.loc.x) as f64, origin.1 + (offset.y - geo.loc.y) as f64);
             let Some(parts) = self.popups.parts.get(&popup.wl_surface().id()) else { continue };
-            if self.frost(list, &popup.wl_surface().id(), (at.0 as f32, at.1 as f32)) {
+            if self.frost(list, &popup.wl_surface().id(), (at.0 as f32, at.1 as f32), viewport) {
                 list.split();
             }
             let mut far = (0.0f64, 0.0f64);
@@ -144,7 +148,9 @@ impl App {
                 push_part(list, p, (at.0 as f32, at.1 as f32));
                 far = (far.0.max((p.at.0 + p.size.0) as f64), far.1.max((p.at.1 + p.size.1) as f64));
             }
-            self.popups.hits.borrow_mut().push((popup.wl_surface().clone(), at, far));
+            // Remembered where it is in the layout.
+            let on = (at.0 + f64::from(corner.0), at.1 + f64::from(corner.1));
+            self.popups.hits.borrow_mut().push((popup.wl_surface().clone(), on, far));
         }
     }
 
@@ -153,7 +159,7 @@ impl App {
         self.popups.hits.borrow_mut().clear();
     }
 
-    /// The popup under a point of the screen, the topmost, and its corner.
+    /// The popup under a point of the layout, the topmost, and its corner.
     pub fn popup_under(&self, x: f64, y: f64) -> Option<(WlSurface, (f64, f64))> {
         self.popups
             .hits

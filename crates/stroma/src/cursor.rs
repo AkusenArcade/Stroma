@@ -107,9 +107,11 @@ impl Cursor {
 }
 
 impl App {
-    /// The pointer drawn at its place, over everything.
-    pub fn draw_cursor(&mut self, list: &mut DrawList) {
+    /// The pointer drawn at its place on a head, over everything: on each
+    /// head, so one crossing an edge shows on both sides of it.
+    pub fn draw_cursor(&mut self, list: &mut DrawList, head: usize) {
         let (x, y) = self.pointer_position();
+        let (x, y) = self.heads[head].local(x, y);
         let (x, y) = (x as f32, y as f32);
         match self.cursor.status.clone() {
             CursorImageStatus::Hidden => {}

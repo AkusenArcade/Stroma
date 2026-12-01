@@ -25,9 +25,9 @@ use smithay::{
 };
 use stroma_config::{Action, Bind, Keeper, mods};
 use stroma_ipc::{Answer, Input, Recorded, Reply, Request};
-use stroma_space::{MonitorId, Point, Rect, Size, Space, WindowId};
+use stroma_space::{Point, Rect, Size, Space, WindowId};
 
-use crate::{SCREEN, backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
+use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
 struct Win {
     toplevel: ToplevelSurface,
@@ -39,6 +39,8 @@ struct Win {
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
+    /// The origin of the head it was last put on (crate::heads).
+    origin: Option<(f32, f32)>,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -53,11 +55,13 @@ pub struct App {
     pub server: Server,
     pub backend: Backend,
     pub renderer: Renderer,
-    /// The windows.
+    /// The windows, every head's around its own origin (crate::heads).
     pub scene: Scene,
-    /// What is under everything: Stroma's own background, until Bioma's
-    /// wallpaper covers it.
-    ground: Scene,
+    /// The screens.
+    pub heads: Vec<crate::heads::Head>,
+    /// The renderer's target the next head gets.
+    pub next_target: genoma_render::SurfaceId,
+    pub fonts: Fonts,
     /// Lists that surfaces send instead of buffers (`stroma-scene-v1`).
     pub scene_protocol: SceneState,
     /// A layer surface changed what it shows.
@@ -83,10 +87,8 @@ pub struct App {
     suppressed: HashSet<u32>,
     windows: HashMap<WindowId, Win>,
     next_window: WindowId,
-    monitor: MonitorId,
-    pub size: (u32, u32),
-    back: NodeId,
-    pointer: (f64, f64),
+    /// Where the pointer is in the layout of the heads.
+    pub pointer: (f64, f64),
     /// A floating window moved by hand (Mod and the left button): which,
     /// and where the pointer was.
     dragging: Option<(WindowId, (f64, f64))>,
@@ -103,9 +105,6 @@ pub struct App {
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
-    /// STROMA_HEADLESS_INTO: headless frames drawn as a terminal draws
-    /// them (crate::into).
-    into: Option<crate::into::Into>,
     /// For `stats`: frames, render time summed, since when, and the late
     /// frames and wake-ups counted before.
     tally: (u64, f64, Instant, u64, u64),
@@ -131,9 +130,6 @@ pub struct App {
     pub gamma: crate::gamma::Gamma,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     pub workspaces: crate::workspaces::Workspaces,
-    /// What a locked screen shows under the lock surface: black.
-    pub black: Scene,
-    black_node: NodeId,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -158,7 +154,6 @@ fn overlay(s: &mut Scene, n: NodeId) {
 // drawn in Bioma's default palette.
 const RIM: [f32; 4] = [0.44, 0.49, 0.66, 1.0];
 const LINE: [f32; 4] = [0.24, 0.27, 0.40, 1.0];
-const CLEAR: [f32; 4] = [0.0; 4];
 /// The frost's Gaussian, physical pixels. A setting, later.
 pub(crate) const GLASS: f32 = 18.0;
 
@@ -172,28 +167,12 @@ impl App {
         surfaces: Surfaces,
         config: Keeper,
         socket_path: std::path::PathBuf,
-        size: (u32, u32),
+        heads: Vec<crate::heads::HeadSpec>,
         protocols: crate::protocols::Protocols,
     ) -> App {
         let c = config.config();
-        let mut space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
-        let axis = c.monitors.first().map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
-            stroma_config::Axis::Horizontal => stroma_space::Axis::Horizontal,
-            stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
-        });
-        let monitor = space.add_monitor(&server.output.name(), Size { w: size.0 as f64, h: size.1 as f64 }, axis);
+        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
         let scene = Scene::new(fonts.clone());
-        let mut ground = Scene::new(fonts.clone());
-        let s = &mut ground;
-        let back = s.create(Kind::Capsule, Role::None);
-        overlay(s, back);
-        num(s, back, Prop::Radius, 0.0, None);
-        col(s, back, Prop::Fill, [0.11, 0.13, 0.20, 1.0]);
-        col(s, back, Prop::FillBottom, [0.05, 0.055, 0.08, 1.0]);
-        col(s, back, Prop::RimTop, CLEAR);
-        col(s, back, Prop::RimBottom, CLEAR);
-        let root = ground.root();
-        ground.set_children(root, &[back]);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let lock = crate::lock::Lock::new(&server.handle);
@@ -204,21 +183,14 @@ impl App {
         crate::virtual_pointer::global(&server.handle);
         crate::foreign_toplevel::global(&server.handle);
         crate::workspaces::global(&server.handle);
-        let mut black = Scene::new(fonts.clone());
-        let black_node = black.create(Kind::Capsule, Role::None);
-        overlay(&mut black, black_node);
-        num(&mut black, black_node, Prop::Radius, 0.0, None);
-        col(&mut black, black_node, Prop::Fill, [0.0, 0.0, 0.0, 1.0]);
-        col(&mut black, black_node, Prop::RimTop, CLEAR);
-        col(&mut black, black_node, Prop::RimBottom, CLEAR);
-        let black_root = black.root();
-        black.set_children(black_root, &[black_node]);
         let mut app = App {
             server,
             backend,
             renderer,
             scene,
-            ground,
+            heads: Vec::new(),
+            next_target: crate::SCREEN,
+            fonts: fonts.clone(),
             scene_protocol,
             layers_dirty: false,
             layer_parts: HashMap::new(),
@@ -235,9 +207,6 @@ impl App {
             suppressed: HashSet::new(),
             windows: HashMap::new(),
             next_window: 0,
-            monitor,
-            size: (0, 0),
-            back,
             pointer: (0.0, 0.0),
             dragging: None,
             stacked: Vec::new(),
@@ -247,7 +216,6 @@ impl App {
             opening: HashSet::new(),
             closing: Vec::new(),
             frames: 0,
-            into: None,
             tally: (0, 0.0, Instant::now(), 0, 0),
             late: 0,
             wakeups: 0,
@@ -264,8 +232,6 @@ impl App {
             gamma: Default::default(),
             foreign_toplevels: Default::default(),
             workspaces: Default::default(),
-            black,
-            black_node,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -279,8 +245,13 @@ impl App {
         };
         app.bind_keys();
         app.apply_numlock();
-        app.resize(size.0, size.1);
-        app.declare_rooms();
+        for h in heads {
+            app.add_head(h);
+        }
+        // On the screens, the pointer starts in the middle of the first.
+        if let (Backend::Tty(_), Some(h)) = (&app.backend, app.heads.first()) {
+            app.pointer = (f64::from(h.size.0) / 2.0, f64::from(h.size.1) / 2.0);
+        }
         app
     }
 
@@ -305,11 +276,13 @@ impl App {
 
     /// The rooms the config declares, on their monitors. One removed from
     /// the config stays until it is emptied and left.
-    fn declare_rooms(&mut self) {
-        let name = self.server.output.name();
+    /// A room naming no monitor goes on the first head.
+    pub(crate) fn declare_rooms(&mut self, head: usize) {
+        let Some(h) = self.heads.get(head) else { return };
+        let (name, monitor) = (h.name.clone(), h.monitor);
         let rooms = self.config.config().rooms.clone();
-        for d in rooms.iter().filter(|d| d.monitor.as_ref().is_none_or(|m| *m == name)) {
-            self.space.declare_room(self.monitor, &d.name);
+        for d in rooms.iter().filter(|d| d.monitor.as_ref().map_or(head == 0, |m| *m == name)) {
+            self.space.declare_room(monitor, &d.name);
         }
     }
 
@@ -350,7 +323,9 @@ impl App {
         self.bind_keys();
         self.apply_numlock();
         self.cursor.configure(&c.input.cursor);
-        self.declare_rooms();
+        for i in 0..self.heads.len() {
+            self.declare_rooms(i);
+        }
         self.arrange();
         log::info!("config reloaded");
     }
@@ -361,7 +336,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new() });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None });
         self.order();
     }
 
@@ -407,11 +382,14 @@ impl App {
         let fixed = max.w > 0 && max.h > 0 && min == max;
         let floating = floating.unwrap_or(parent || fixed);
         let room = room.and_then(|n| self.space.room_named(&n));
-        self.space.set_active_monitor(self.monitor);
+        // A new window opens on the head the pointer is on.
+        let head = self.pointer_head();
+        self.space.set_active_monitor(self.heads[head].monitor);
+        let screen = self.heads[head].size;
         if floating {
             let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.w as f64, h: max.h as f64 }));
             // Without a size of the rule's, the client chooses: told none.
-            let placeholder = size.unwrap_or(Size { w: self.size.0 as f64 * 0.5, h: self.size.1 as f64 * 0.5 });
+            let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
             match room {
                 Some(r) => self.space.open_floating_in(id, r, placeholder),
                 None => self.space.open_floating(id, placeholder),
@@ -458,21 +436,42 @@ impl App {
         self.arrange();
     }
 
-    /// Where a window's geometry has its corner on the screen, as last
-    /// drawn (its frame may be moving).
+    /// A point of the layout in the scene of windows: around the origin of
+    /// the head it is on.
+    pub fn to_scene(&self, x: f64, y: f64) -> (f64, f64) {
+        let h = &self.heads[self.head_at(x, y)];
+        let (lx, ly) = h.local(x, y);
+        (lx + f64::from(h.origin.0), ly + f64::from(h.origin.1))
+    }
+
+    /// A point of the scene of windows in the layout, seen on `head`.
+    pub fn from_scene(&self, head: usize, x: f64, y: f64) -> (f64, f64) {
+        let h = &self.heads[head];
+        (x - f64::from(h.origin.0) + f64::from(h.at.0), y - f64::from(h.origin.1) + f64::from(h.at.1))
+    }
+
+    /// The head a window's surface is on.
+    pub fn window_head(&self, root: &WlSurface) -> Option<usize> {
+        self.window_of(root).map(|id| self.head_of_window(id))
+    }
+
+    /// Where a window's geometry has its corner in the scene of windows,
+    /// as last drawn (its frame may be moving).
     pub fn window_origin(&self, root: &WlSurface) -> Option<(f64, f64)> {
         let w = &self.windows[&self.window_of(root)?];
         let e = self.scene.extent(w.frame)?;
         Some((e[0] as f64, e[1] as f64))
     }
 
-    /// Where a window's geometry will have its corner on the screen once
-    /// its frame has arrived: where the layout puts it.
+    /// Where a window's geometry will have its corner in the scene of
+    /// windows once its frame has arrived: where the layout puts it.
     pub fn window_home(&self, root: &WlSurface) -> Option<(f64, f64)> {
         let id = self.window_of(root)?;
-        let view = self.view();
+        let head = self.head_of_window(id);
+        let view = self.view(head);
+        let o = self.heads[head].origin;
         let r = self.space.arrange().into_iter().find(|p| p.window == id)?.rect;
-        Some(((r.x - view.x).round(), (r.y - view.y).round()))
+        Some(((r.x - view.x).round() + f64::from(o.0), (r.y - view.y).round() + f64::from(o.1)))
     }
 
     fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
@@ -526,7 +525,8 @@ impl App {
     fn leave(&mut self, frame: NodeId, parts: &[smithay::reexports::wayland_server::backend::ObjectId]) {
         let kept = self.surfaces.detach(parts);
         let close = self.motion.close;
-        let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
+        let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
+        let (x, y) = (x as f32, y as f32);
         let s = &mut self.scene;
         num(s, frame, Prop::OffsetX, x - 20.0, Some(close));
         num(s, frame, Prop::OffsetY, y - 14.0, Some(close));
@@ -634,7 +634,8 @@ impl App {
             self.opening.insert(id);
             // Nothing appears from nowhere: it grows from the pointer.
             let f = win.frame;
-            let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
+            let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
+            let (x, y) = (x as f32, y as f32);
             let s = &mut self.scene;
             num(s, f, Prop::OffsetX, x - 20.0, None);
             num(s, f, Prop::OffsetY, y - 14.0, None);
@@ -649,19 +650,15 @@ impl App {
         self.backend.redraw();
     }
 
-    /// Where the camera of the monitor looks from: its top left corner on
-    /// the plane.
-    fn view(&self) -> Point {
-        let c = self.space.camera(self.monitor).map_or(Point::default(), |c| c.centre);
-        Point { x: c.x - self.size.0 as f64 / 2.0, y: c.y - self.size.1 as f64 / 2.0 }
-    }
-
-    /// Every window to where the space puts it, seen through the camera.
+    /// Every window to where the space puts it, seen through its head's
+    /// camera, around that head's origin in the scene of windows.
     pub fn arrange(&mut self) {
-        let view = self.view();
+        let views: Vec<(stroma_space::MonitorId, Point, (f32, f32))> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin)).collect();
         // Dragged by hand, a window follows the pointer at once.
         let timing = if self.dragging.is_some() { None } else { Some(self.motion.moving) };
         for p in self.space.arrange() {
+            let monitor = self.space.monitor_of_room(p.room);
+            let Some(&(_, view, origin)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             let r = p.rect;
             let size = (r.w.round() as i32, r.h.round() as i32);
@@ -675,12 +672,13 @@ impl App {
             }
             if win.mapped {
                 // A new window grows over the opening time, the others make
-                // room over the moving time.
-                let g = if self.opening.remove(&p.window) { Some(self.motion.open) } else { timing };
+                // room over the moving time; one changing heads jumps.
+                let g = if self.opening.remove(&p.window) { Some(self.motion.open) } else if win.origin != Some(origin) { None } else { timing };
+                win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
-                num(s, f, Prop::OffsetX, (r.x - view.x).round() as f32, g);
-                num(s, f, Prop::OffsetY, (r.y - view.y).round() as f32, g);
+                num(s, f, Prop::OffsetX, origin.0 + (r.x - view.x).round() as f32, g);
+                num(s, f, Prop::OffsetY, origin.1 + (r.y - view.y).round() as f32, g);
                 num(s, f, Prop::Width, r.w.round() as f32, g);
                 num(s, f, Prop::Height, r.h.round() as f32, g);
             }
@@ -689,28 +687,9 @@ impl App {
         self.backend.redraw();
     }
 
+    /// The nested window resized: its one head with it.
     pub fn resize(&mut self, w: u32, h: u32) {
-        if (w, h) == self.size {
-            return;
-        }
-        self.size = (w, h);
-        self.server.set_size(w, h);
-        self.space.set_monitor_size(self.monitor, Size { w: w as f64, h: h as f64 });
-        num(&mut self.ground, self.back, Prop::Width, w as f32, None);
-        num(&mut self.ground, self.back, Prop::Height, h as f32, None);
-        self.ground.layout(Some(w as f32), Some(h as f32));
-        num(&mut self.black, self.black_node, Prop::Width, w as f32, None);
-        num(&mut self.black, self.black_node, Prop::Height, h as f32, None);
-        self.black.layout(Some(w as f32), Some(h as f32));
-        self.resize_lock();
-        self.outputs_changed();
-        crate::layers::arrange(&self.server.output);
-        self.work_area();
-        self.arrange();
-    }
-
-    pub fn monitor_id(&self) -> MonitorId {
-        self.monitor
+        self.resize_head(0, (w, h));
     }
 
     /// The keyboard back where it belongs (the session unlocked).
@@ -724,13 +703,14 @@ impl App {
     /// the space's focused window.
     pub(crate) fn focus_keyboard(&mut self) {
         if self.lock.is_locked() {
-            let surface = self.lock.surface().cloned();
+            let output = &self.heads[self.pointer_head()].output;
+            let surface = self.lock.surface_on(output).or(self.lock.surface()).cloned();
             if let Some(k) = self.server.seat.get_keyboard() {
                 k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
             }
             return;
         }
-        let surface = crate::layers::keeping_keys(&self.server.output)
+        let surface = self.heads.iter().find_map(|h| crate::layers::keeping_keys(&h.output))
             .or_else(|| self.layer_keys.clone())
             .or_else(|| self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone()));
         if let Some(k) = self.server.seat.get_keyboard() {
@@ -857,20 +837,24 @@ impl App {
             self.layers_dirty = true;
             self.backend.redraw();
         }
-        self.space.set_active_monitor(self.monitor);
+        let head = self.pointer_head();
+        self.space.set_active_monitor(self.heads[head].monitor);
+        let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
+        let (lx, ly) = self.heads[head].local(x, y);
         // Over the windows: overlay and top layers; then the windows; then
         // what is under them.
         if self.lock.is_locked() {
-            let target = self.lock.surface().cloned().map(|s| (s, (0.0, 0.0).into()));
+            let target = self.lock.surface_on(&self.heads[head].output).cloned().map(|s| (s, corner.into()));
             if let Some(p) = self.server.seat.get_pointer() {
                 p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
                 p.frame(self);
             }
             return;
         }
-        let output = self.server.output.clone();
+        let output = self.heads[head].output.clone();
+        let on_layout = |(s, at, _): (WlSurface, (f64, f64), bool)| (s, (at.0 + corner.0, at.1 + corner.1));
         let popup = self.popup_under(x, y);
-        let target = match popup.or_else(|| crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]).map(|(s, at, _)| (s, at))) {
+        let target = match popup.or_else(|| crate::layers::under(&output, lx, ly, &[Layer::Overlay, Layer::Top]).map(on_layout)) {
             Some((surface, at)) => Some((surface, at)),
             None => {
                 let under = self.under(x, y);
@@ -884,7 +868,7 @@ impl App {
                 }
                 under
                     .map(|(id, at)| (self.windows[&id].toplevel.wl_surface().clone(), at))
-                    .or_else(|| crate::layers::under(&output, x, y, &[Layer::Bottom, Layer::Background]).map(|(s, at, _)| (s, at)))
+                    .or_else(|| crate::layers::under(&output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout))
             }
         };
         let target: Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> = target.map(|(s, at)| (s, at.into()));
@@ -919,8 +903,10 @@ impl App {
             }
         }
         if pressed && !self.lock.is_locked() && self.popup_under(x, y).is_none() {
-            let output = self.server.output.clone();
-            match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
+            let head = self.head_at(x, y);
+            let output = self.heads[head].output.clone();
+            let (lx, ly) = self.heads[head].local(x, y);
+            match crate::layers::under(&output, lx, ly, &[Layer::Overlay, Layer::Top]) {
                 // A layer surface that takes the keyboard (a launcher, a
                 // cell with a field) gets it when pressed.
                 Some((surface, _, true)) => {
@@ -956,17 +942,24 @@ impl App {
         }
     }
 
-    /// The window under a point of the screen, and where its surface's
-    /// corner is on the screen.
+    /// The window under a point of the layout, and where its surface's
+    /// corner is in the layout.
     fn under(&self, x: f64, y: f64) -> Option<(WindowId, (f64, f64))> {
-        let view = self.view();
-        let p = Point { x: x + view.x, y: y + view.y };
+        let head = self.head_at(x, y);
+        let view = self.view(head);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let p = Point { x: lx + view.x, y: ly + view.y };
         let id = self.space.window_at(p)?;
+        // Only one its head shows.
+        if self.head_of_window(id) != head {
+            return None;
+        }
         let rect = self.space.arrange().into_iter().find(|w| w.window == id)?.rect;
         let win = self.windows.get(&id).filter(|w| w.mapped)?;
         let g = with_states(win.toplevel.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
         let o = g.map_or((0, 0), |g| (g.loc.x, g.loc.y));
-        Some((id, (rect.x - view.x - o.0 as f64, rect.y - view.y - o.1 as f64)))
+        let at = self.heads[head].at;
+        Some((id, (rect.x - view.x - o.0 as f64 + f64::from(at.0), rect.y - view.y - o.1 as f64 + f64::from(at.1))))
     }
 
     // Actions.
@@ -1001,7 +994,8 @@ impl App {
                 for id in self.space.targets() {
                     // Floating, it keeps its size, up to most of the screen.
                     let r = placed.iter().find(|p| p.window == id).map_or(Rect::default(), |p| p.rect);
-                    let size = Size { w: r.w.min(self.size.0 as f64 * 0.8), h: r.h.min(self.size.1 as f64 * 0.8) };
+                    let screen = self.heads[self.head_of_window(id)].size;
+                    let size = Size { w: r.w.min(screen.0 as f64 * 0.8), h: r.h.min(screen.1 as f64 * 0.8) };
                     self.space.toggle_floating(id, size);
                     if let Some(w) = self.windows.get_mut(&id) {
                         w.asked = None;
@@ -1022,7 +1016,10 @@ impl App {
             }
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
             Action::MoveColumn(by) => self.space.move_column(by as isize),
-            Action::SwitchRoom(by) => self.space.switch_room(self.monitor, by as isize),
+            Action::SwitchRoom(by) => {
+                let monitor = self.heads[self.pointer_head()].monitor;
+                self.space.switch_room(monitor, by as isize);
+            }
             Action::SendToRoom(by) => self.space.send_to_room(by as isize),
             Action::Undo => {
                 self.space.undo();
@@ -1060,15 +1057,17 @@ impl App {
     /// puts it, unless it is on it already.
     fn warp_to_focus(&mut self) {
         let Some(id) = self.space.focused() else { return };
-        let view = self.view();
+        let head = self.head_of_window(id);
+        let view = self.view(head);
+        let at = self.heads[head].at;
         let Some(r) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return };
-        let (x, y) = (self.pointer.0 + view.x, self.pointer.1 + view.y);
-        if r.contains(Point { x, y }) {
+        let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
+        if self.pointer_head() == head && r.contains(Point { x: lx + view.x, y: ly + view.y }) {
             return;
         }
         let c = r.centre();
         let time = self.start.elapsed().as_millis() as u32;
-        self.pointer_moved((c.x - view.x).round(), (c.y - view.y).round(), time);
+        self.pointer_moved((c.x - view.x).round() + f64::from(at.0), (c.y - view.y).round() + f64::from(at.1), time);
     }
 
     pub fn spawn(&self, cmd: &str) {
@@ -1125,6 +1124,7 @@ impl App {
                     .map(|m| stroma_ipc::Monitor {
                         name: m.name.clone(),
                         size: [m.size.w, m.size.h],
+                        position: self.heads.iter().find(|h| h.monitor == m.id).map_or([0.0, 0.0], |h| [f64::from(h.at.0), f64::from(h.at.1)]),
                         rooms: m.rooms().iter().map(|r| r.0).collect(),
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
                     })
@@ -1146,7 +1146,8 @@ impl App {
                     texture_bytes: s.texture_bytes,
                 }))
             }
-            Request::Screenshot(path) => self.screenshot(&path).map(|_| Reply::Done),
+            Request::Screenshot(path) => self.screenshot(&path, None).map(|_| Reply::Done),
+            Request::ScreenshotOf { path, monitor } => self.screenshot(&path, Some(&monitor)).map(|_| Reply::Done),
             Request::Action(a) => {
                 self.run(a);
                 Ok(Reply::Done)
@@ -1242,30 +1243,35 @@ impl App {
     /// its glass shapes Stroma's windows frosted, in this same frame.
     /// `cursor`: with the pointer drawn over it (frames, and captures that
     /// ask for it; not screenshots for tests).
-    pub fn composed(&mut self, cursor: bool) -> genoma_render::DrawList {
+    /// What a head shows now, in its own coordinates: the windows' scene
+    /// seen from its origin, its layer surfaces, the popups of its windows
+    /// and of its layer surfaces, the pointer if it is on it.
+    pub fn composed(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
-        let (w, h) = self.size;
-        self.forget_popup_places();
+        let (w, h) = self.heads[head].size;
         if self.lock.is_locked() {
-            let mut list = self.locked_frame();
+            let mut list = self.locked_frame(head);
             if cursor {
-                self.draw_cursor(&mut list);
+                self.draw_cursor(&mut list, head);
             }
-            self.draw_gamma(&mut list);
+            self.draw_gamma(&mut list, head);
             return list;
         }
-        let mut list = self.ground.draw_list(1.0);
-        self.draw_layers(&mut list, &[Layer::Background, Layer::Bottom]);
-        self.scene.layout(Some(w as f32), Some(h as f32));
+        let mut list = self.heads[head].ground.draw_list(1.0);
+        self.draw_layers(&mut list, head, &[Layer::Background, Layer::Bottom]);
         list.split();
-        list.append(self.scene.draw_list(1.0));
-        // The windows' popups over every window, under the top layers.
-        let roots: Vec<WlSurface> = self.windows.values().filter(|w| w.mapped).map(|w| w.toplevel.wl_surface().clone()).collect();
-        for root in &roots {
-            self.draw_popups(&mut list, root, None);
+        // `shifted` takes away: the head's origin goes to its corner.
+        let o = self.heads[head].origin;
+        list.append(self.scene.draw_list(1.0).shifted(o.0, o.1));
+        // Its windows' popups over every window, under the top layers.
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame)).collect();
+        for (root, frame) in &roots {
+            if let Some(e) = self.scene.extent(*frame) {
+                self.draw_popups(&mut list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
+            }
         }
-        self.draw_layers(&mut list, &[Layer::Top, Layer::Overlay]);
-        if let Some(fed) = &self.feed.list {
+        self.draw_layers(&mut list, head, &[Layer::Top, Layer::Overlay]);
+        if let Some(fed) = self.feed.list.as_ref().filter(|_| head == 0) {
             let [x, y] = self.feed.at;
             for (n, b) in self.feed.blurs.iter().enumerate() {
                 crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, genoma_render::Image::NO_FILTER, 0xfeed_0000 | n as u64);
@@ -1277,10 +1283,18 @@ impl App {
             log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
         }
         if cursor {
-            self.draw_cursor(&mut list);
+            self.draw_cursor(&mut list, head);
         }
-        self.draw_gamma(&mut list);
+        self.draw_gamma(&mut list, head);
         list
+    }
+
+    /// The scene of windows laid out: once a frame, before any head's
+    /// list. Its root covers every head's origin and the rooms around it:
+    /// Genoma leaves out what falls outside the root.
+    pub(crate) fn lay_out_windows(&mut self) {
+        let (w, h) = crate::heads::scene_size(self.heads.len());
+        self.scene.layout(Some(w), Some(h));
     }
 
     /// The headless backend's frame started at `started` is drawn.
@@ -1295,17 +1309,23 @@ impl App {
         }
     }
 
-    /// The screen as it stands, drawn into a picture of its own.
-    fn screenshot(&mut self, path: &str) -> Result<(), String> {
-        let (w, h) = self.size;
+    /// A head as it stands (the first, unless named), drawn into a picture
+    /// of its own.
+    fn screenshot(&mut self, path: &str, output: Option<&str>) -> Result<(), String> {
+        let head = match output {
+            Some(n) => self.heads.iter().position(|h| h.name == n).ok_or_else(|| format!("no monitor {n}"))?,
+            None => 0,
+        };
+        let (w, h) = self.heads[head].size;
+        self.lay_out_windows();
         // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
         // drawn (a screenshot leaves it out, as grim does).
-        let list = self.composed(std::env::var_os("STROMA_SHOT_CURSOR").is_some());
+        let list = self.composed(head, std::env::var_os("STROMA_SHOT_CURSOR").is_some());
         // STROMA_SHOT_INTO, and always on a terminal: drawn as a terminal
         // draws its frames (Genoma's `draw_into` on a GBM buffer), so a
         // picture of what the monitor was sent can be set beside what it
         // shows.
-        let rgba = if let Some(f) = self.into.as_mut().and_then(|i| i.last_frame()) {
+        let rgba = if let Some(f) = self.heads[head].into.as_mut().and_then(|i| i.last_frame()) {
             f
         } else if std::env::var_os("STROMA_SHOT_INTO").is_some() || matches!(self.backend, Backend::Tty(_)) {
             self.shot_into(w, h, list)?
@@ -1328,25 +1348,20 @@ impl App {
 
     // Frames.
 
-    /// A frame, if anything changed: transitions stepped, the one scene
-    /// drawn, the clients told they may draw again. Nothing changed is no
-    /// frame, and the loop goes back to sleep.
-    pub fn frame(&mut self) {
-        let now = Instant::now();
-        self.sweep_closing(now);
-        let motion = self.scene.advance(now, 1.0);
-        let dirty = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | self.ground.take_dirty() | self.scene.take_dirty();
-        log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
-        if !dirty && !motion.moving {
-            self.backend.idle();
-            self.last_frame = None;
-            return;
-        }
-        let (w, h) = self.size;
-        let list = self.composed(true);
+    /// A head's frame drawn where its backend shows it.
+    fn draw_head(&mut self, head: usize, now: Instant) {
+        let list = self.composed(head, true);
+        let (w, h) = self.heads[head].size;
+        let target = self.heads[head].target;
+        let told = self.rendered_tx.clone();
+        let tell = move || {
+            if let Some(t) = told {
+                let _ = t.send(now);
+            }
+        };
         match self.backend {
             Backend::Nested(_) => {
-                self.renderer.draw(SCREEN, w, h, list, Box::new(|_| {}));
+                self.renderer.draw(target, w, h, list, Box::new(|_| {}));
                 // Buffers the GPU is done with are heard of between frames too.
                 self.renderer.when_done(|| {});
             }
@@ -1356,35 +1371,43 @@ impl App {
                 }
             }
             Backend::Headless(_) if std::env::var_os("STROMA_HEADLESS_INTO").is_some() => {
-                if self.into.is_none() {
-                    match crate::into::Into::new(&self.renderer, (w, h)) {
-                        Ok(i) => self.into = Some(i),
+                let renderer = &self.renderer;
+                let into = &mut self.heads[head].into;
+                if into.is_none() {
+                    match crate::into::Into::new(renderer, (w, h)) {
+                        Ok(i) => *into = Some(i),
                         Err(e) => log::error!("buffers to draw into: {e}"),
                     }
                 }
-                let told = self.rendered_tx.clone();
-                if let Some(into) = &mut self.into {
-                    into.draw(&self.renderer, list, move || {
-                        if let Some(t) = told {
-                            let _ = t.send(now);
-                        }
-                    });
+                if let Some(into) = into {
+                    into.draw(renderer, list, tell);
                 }
             }
-            Backend::Headless(_) => {
-                let told = self.rendered_tx.clone();
-                self.renderer.draw(
-                    SCREEN,
-                    w,
-                    h,
-                    list,
-                    Box::new(move |_| {
-                        if let Some(t) = told {
-                            let _ = t.send(now);
-                        }
-                    }),
-                );
-            }
+            Backend::Headless(_) => self.renderer.draw(target, w, h, list, Box::new(move |_| tell())),
+        }
+    }
+
+    /// A frame, if anything changed: transitions stepped, the one scene
+    /// drawn, the clients told they may draw again. Nothing changed is no
+    /// frame, and the loop goes back to sleep.
+    pub fn frame(&mut self) {
+        let now = Instant::now();
+        self.sweep_closing(now);
+        let motion = self.scene.advance(now, 1.0);
+        let mut dirty = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | self.scene.take_dirty();
+        for h in &mut self.heads {
+            dirty |= h.ground.take_dirty();
+        }
+        log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
+        if !dirty && !motion.moving {
+            self.backend.idle();
+            self.last_frame = None;
+            return;
+        }
+        self.forget_popup_places();
+        self.lay_out_windows();
+        for head in 0..self.heads.len() {
+            self.draw_head(head, now);
         }
         // Stroma's own motion asked for this frame at the last: it is late
         // if it comes more than half a refresh after its time.
@@ -1395,37 +1418,41 @@ impl App {
             log::debug!("late: {:.1} ms after the last frame", now.duration_since(prev).as_secs_f64() * 1e3);
         }
         self.last_frame = Some((now, motion.moving));
-        self.backend.presented(now);
+        let heads = self.heads.len();
+        self.backend.presented(now, heads);
         self.lock_drawn();
         self.frames += 1;
         for s in self.scene_protocol.shown.values_mut() {
             s.still = s.still.saturating_add(1);
         }
         // The render thread's last frame: one behind, as good for an average.
-        let render = self.renderer.stats().surfaces.get(&SCREEN).map_or(0.0, |s| s.render_ms);
+        let stats = self.renderer.stats();
+        let render = self.heads.iter().filter_map(|h| stats.surfaces.get(&h.target)).map(|s| s.render_ms).fold(0.0f32, f32::max);
         self.tally.0 += 1;
         self.tally.1 += f64::from(render);
         let time = self.start.elapsed();
-        let output = self.server.output.clone();
-        for win in self.windows.values().filter(|w| w.mapped) {
-            send_frames_surface_tree(win.toplevel.wl_surface(), &output, time, None, |_, _| Some(output.clone()));
+        // Each surface told it may draw again, on the head it is on.
+        let mut roots: Vec<(WlSurface, smithay::output::Output)> = Vec::new();
+        for (id, win) in self.windows.iter().filter(|(_, w)| w.mapped) {
+            roots.push((win.toplevel.wl_surface().clone(), self.heads[self.head_of_window(*id)].output.clone()));
         }
-        for surface in crate::layers::surfaces(&output) {
-            send_frames_surface_tree(&surface, &output, time, None, |_, _| Some(output.clone()));
+        for h in &self.heads {
+            roots.extend(crate::layers::surfaces(&h.output).into_iter().map(|s| (s, h.output.clone())));
         }
-        // Popups and the lock surface draw their next frame when told, as
-        // windows do: a menu's opening, the lock screen's whole life.
-        let mut roots: Vec<WlSurface> = self.windows.values().filter(|w| w.mapped).map(|w| w.toplevel.wl_surface().clone()).collect();
-        roots.extend(crate::layers::surfaces(&output));
-        for root in &roots {
+        for (root, output) in &roots {
+            send_frames_surface_tree(root, output, time, None, |_, _| Some(output.clone()));
+            // Popups draw their next frame when told, as windows do: a
+            // menu's opening.
             for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(root) {
-                send_frames_surface_tree(popup.wl_surface(), &output, time, None, |_, _| Some(output.clone()));
+                send_frames_surface_tree(popup.wl_surface(), output, time, None, |_, _| Some(output.clone()));
             }
         }
-        if let Some(lock) = self.lock.surface() {
-            send_frames_surface_tree(lock, &output, time, None, |_, _| Some(output.clone()));
+        // The lock screen's whole life, on every head.
+        for (output, lock) in self.lock.surfaces() {
+            send_frames_surface_tree(&lock, &output, time, None, |_, _| Some(output.clone()));
         }
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status {
+            let output = self.heads[self.pointer_head()].output.clone();
             send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
         }
         if motion.moving {

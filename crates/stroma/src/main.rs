@@ -1,7 +1,7 @@
 //! Stroma: a Wayland compositor whose every frame Genoma's renderer draws.
 //!
 //!   stroma                        nested in the session around (until phase 2)
-//!   stroma --headless[=WxH]       no screen: for tests
+//!   stroma --headless[=WxH[+WxH…]] no screen (or several side by side): for tests
 //!   stroma --tty                  the screens themselves, from a virtual terminal
 //!   stroma --config <file>        another configuration
 //!   stroma msg …                  asks a running Stroma (see `stroma msg`)
@@ -17,6 +17,7 @@ mod ipc;
 mod cursor;
 mod effects;
 mod gamma;
+mod heads;
 mod layers;
 mod lock;
 mod output_management;
@@ -42,11 +43,11 @@ use smithay::reexports::{
     wayland_server::{Display, protocol::wl_buffer::WlBuffer},
 };
 
-/// The renderer's one surface: the nested window (later, each screen).
+/// The renderer's first target: the nested window, or the first head's.
 pub const SCREEN: SurfaceId = 1;
 
 struct Options {
-    headless: Option<(u32, u32)>,
+    headless: Option<Vec<(u32, u32)>>,
     tty: bool,
     config: Option<std::path::PathBuf>,
 }
@@ -56,12 +57,16 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--headless" => o.headless = Some((1920, 1080)),
+            "--headless" => o.headless = Some(vec![(1920, 1080)]),
             "--tty" => o.tty = true,
             "--config" => o.config = Some(it.next().ok_or("--config needs a file")?.into()),
             s if s.starts_with("--headless=") => {
-                let (w, h) = s["--headless=".len()..].split_once('x').ok_or("--headless=WIDTHxHEIGHT")?;
-                o.headless = Some((w.parse().map_err(|_| "a width")?, h.parse().map_err(|_| "a height")?));
+                let mut sizes = Vec::new();
+                for one in s["--headless=".len()..].split('+') {
+                    let (w, h) = one.split_once('x').ok_or("--headless=WIDTHxHEIGHT[+WIDTHxHEIGHT…]")?;
+                    sizes.push((w.parse().map_err(|_| "a width")?, h.parse().map_err(|_| "a height")?));
+                }
+                o.headless = Some(sizes);
             }
             _ => return Err(format!("unknown option {a}")),
         }
@@ -134,25 +139,30 @@ fn run(o: Options) -> Result<(), String> {
     log::info!("{} ({})", renderer.adapter_info().name, renderer.adapter_info().device_pci_bus_id);
 
     let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
-    let (backend, size) = match (o.headless, seat) {
+    let (backend, heads) = match (o.headless, seat) {
         (_, Some(seat)) => {
             let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer)?;
-            let size = tty.screen.size;
-            (backend::Backend::Tty(Box::new(tty)), size)
+            let s = &tty.screen;
+            let spec = heads::HeadSpec {
+                name: s.name.clone(),
+                make: s.make.clone(),
+                model: s.model.clone(),
+                physical: s.physical,
+                size: s.size,
+                refresh: (1000.0 / s.refresh.as_secs_f64()).round() as i32,
+            };
+            (backend::Backend::Tty(Box::new(tty)), vec![spec])
         }
-        (Some(size), None) => {
+        (Some(sizes), None) => {
             // A faster refresh than any frame can keep: how the tests make
             // sure a late frame is seen.
             let hz = std::env::var("STROMA_HEADLESS_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
-            (backend::Backend::Headless(backend::headless::Headless::new(size, hz)), size)
+            let heads = sizes.iter().enumerate().map(|(i, s)| heads::HeadSpec::virtual_screen(i + 1, *s)).collect();
+            (backend::Backend::Headless(backend::headless::Headless::new(sizes, hz)), heads)
         }
-        (None, None) => (backend::Backend::Nested(Box::new(backend::nested::Nested::open(events.handle(), &renderer)?)), (1280, 720)),
+        (None, None) => (backend::Backend::Nested(Box::new(backend::nested::Nested::open(events.handle(), &renderer)?)), vec![heads::HeadSpec::virtual_screen(1, (1280, 720))]),
     };
-    let screen = match &backend {
-        backend::Backend::Tty(t) => Some(&t.screen),
-        _ => None,
-    };
-    let server = server::Server::start(display, events.handle(), &renderer, &config.config().input.keyboard, size, screen)?;
+    let server = server::Server::start(display, events.handle(), &renderer, &config.config().input.keyboard)?;
 
     let (done, given_back) = channel::channel::<WlBuffer>();
     events
@@ -166,11 +176,8 @@ fn run(o: Options) -> Result<(), String> {
     let socket_path = stroma_ipc::socket_path(&server.socket);
     let startup = config.config().startup.clone();
     let feed_path = socket_path.with_file_name(format!("stroma-scene.{}.sock", server.socket));
-    if o.headless.is_some() {
-        renderer.offscreen(SCREEN);
-    }
     let protocols = protocols::Protocols::new(&server.handle, events.handle());
-    let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), size, protocols);
+    let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), heads, protocols);
     let (rendered_tx, rendered) = channel::channel::<Instant>();
     events
         .handle()

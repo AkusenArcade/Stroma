@@ -7,7 +7,6 @@ use smithay::{
     delegate_xdg_shell,
     desktop::{LayerSurface as MappedLayer, WindowSurfaceType, layer_map_for_output},
     input::{Seat, SeatHandler, SeatState, keyboard::XkbConfig, pointer},
-    output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{Interest, LoopHandle, Mode as Poll, PostAction, generic::Generic},
         wayland_protocols::xdg::{decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration, shell::server::xdg_toplevel},
@@ -17,7 +16,7 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
-    utils::{Serial, Transform},
+    utils::Serial,
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface},
@@ -57,7 +56,6 @@ pub struct Server {
     seats: SeatState<App>,
     pub seat: Seat<App>,
     _outputs: OutputManagerState,
-    pub output: Output,
 }
 
 #[derive(Default)]
@@ -79,8 +77,6 @@ impl Server {
         events: LoopHandle<'static, App>,
         renderer: &genoma_render::Renderer,
         keyboard: &stroma_config::Keyboard,
-        size: (u32, u32),
-        screen: Option<&crate::backend::tty::Screen>,
     ) -> Result<Server, String> {
         let handle = display.handle();
         let mut seats = SeatState::new();
@@ -97,23 +93,7 @@ impl Server {
         let mut dmabuf = DmabufState::new();
         let global = dmabuf_global(&mut dmabuf, &handle, renderer);
 
-        // A real monitor by its connector's name (DP-1), so a shell's
-        // configuration finds it; nested and headless, STROMA-1.
-        let output = match screen {
-            Some(s) => Output::new(
-                s.name.clone(),
-                PhysicalProperties { size: s.physical.into(), subpixel: Subpixel::Unknown, make: s.make.clone(), model: s.model.clone() },
-            ),
-            None => Output::new(
-                "STROMA-1".into(),
-                PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Stroma".into(), model: "virtual".into() },
-            ),
-        };
-        output.create_global::<App>(&handle);
-        let refresh = screen.map_or(60_000, |s| (1000.0 / s.refresh.as_secs_f64()).round() as i32);
-        let mode = Mode { size: (size.0 as i32, size.1 as i32).into(), refresh };
-        output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
-        output.set_preferred(mode);
+        // The outputs are the heads' (crate::heads).
 
         let source = ListeningSocketSource::new_auto().map_err(|e| e.to_string())?;
         let socket = source.socket_name().to_string_lossy().into_owned();
@@ -135,7 +115,6 @@ impl Server {
             seats,
             seat,
             _outputs: OutputManagerState::new_with_xdg_output::<App>(&handle),
-            output,
             handle,
             socket,
         };
@@ -149,12 +128,6 @@ impl Server {
         Ok(server)
     }
 
-    /// The virtual output's size, as the backend gives it.
-    pub fn set_size(&self, w: u32, h: u32) {
-        let mode = Mode { size: (w as i32, h as i32).into(), refresh: 60_000 };
-        self.output.change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
-    }
 }
 
 fn dmabuf_global(state: &mut DmabufState, handle: &DisplayHandle, renderer: &genoma_render::Renderer) -> Option<DmabufGlobal> {
@@ -210,9 +183,10 @@ impl CompositorHandler for App {
         }
         // A layer surface: placed again by its anchors, margins and size,
         // and configured the first time.
-        let output = self.server.output.clone();
-        let mut map = layer_map_for_output(&output);
-        if let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL).cloned() {
+        if let Some(head) = self.head_of_layer(&root) {
+            let output = self.heads[head].output.clone();
+            let mut map = layer_map_for_output(&output);
+            let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL).cloned() else { return };
             map.arrange();
             let first = !initial_sent(&layer);
             if first {
@@ -222,7 +196,6 @@ impl CompositorHandler for App {
             self.layer_committed(&root);
             return;
         }
-        drop(map);
         if let Some(t) = self.server.xdg.toplevel_surfaces().iter().find(|t| t.wl_surface() == &root).cloned()
             && !t.is_initial_configure_sent()
         {
@@ -346,23 +319,25 @@ impl WlrLayerShellHandler for App {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.server.layers
     }
-    fn new_layer_surface(&mut self, surface: LayerSurface, _: Option<WlOutput>, _: Layer, namespace: String) {
-        // One output today: every layer surface goes on it. Configured on its
-        // first commit, once its size and anchors are known.
+    fn new_layer_surface(&mut self, surface: LayerSurface, output: Option<WlOutput>, _: Layer, namespace: String) {
+        // On the output it asks for; asking for none, on the head the
+        // pointer is on. Configured on its first commit, once its size and
+        // anchors are known.
+        let head = output.and_then(|o| self.head_of_wl_output(&o)).unwrap_or_else(|| self.pointer_head());
         let layer = MappedLayer::new(surface, namespace);
-        if let Err(e) = layer_map_for_output(&self.server.output).map_layer(&layer) {
+        if let Err(e) = layer_map_for_output(&self.heads[head].output).map_layer(&layer) {
             log::error!("layer surface: {e}");
         }
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let output = self.server.output.clone();
-        let mut map = layer_map_for_output(&output);
-        let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();
-        if let Some(layer) = layer {
-            map.unmap_layer(&layer);
+        for h in &self.heads {
+            let mut map = layer_map_for_output(&h.output);
+            let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();
+            if let Some(layer) = layer {
+                map.unmap_layer(&layer);
+            }
         }
-        drop(map);
         self.layer_gone(surface.wl_surface());
     }
 }

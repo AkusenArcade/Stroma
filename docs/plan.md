@@ -238,8 +238,25 @@ Progress (2026-12-01):
   what it asked for; now `exclusive` keeps them over the windows,
   `on_demand` takes them when asked until a window is chosen, `none` gives
   them back (two headless tests). His seventh try: the launcher types.
-- Next: several monitors (Stroma has one screen by construction today),
-  explicit sync.
+- Several monitors, step 1 (the model, tested headless): Stroma's one
+  output, size and target became heads (`heads.rs`): each a wl_output, a
+  corner in a layout of heads side by side, a monitor of the space, a
+  renderer target, its own background and black. The windows stay one
+  scene, each head's around an origin of its own far from the others, so
+  a room a head keeps aside never falls on another; a head's frame is that
+  scene seen from its origin, its own layer surfaces and popups, and the
+  pointer. The pointer moves through the layout; a window opens on the
+  head the pointer is on; a layer surface on the output it asks for (none:
+  the pointer's); each head's exclusive zones are its own; the lock covers
+  every head (black where the lock client puts no surface); output
+  management, screencopy, foreign toplevels and workspaces name each
+  head. `--headless=3440x1440+1920x1080`, `stroma msg screenshot FILE
+  MONITOR`; five headless tests. His Bioma (isolated) on two headless
+  heads: the top membrane and its organisms on the first, the dock and
+  its organisms on the second.
+- Next: several monitors on a terminal (a CRTC for each connected
+  connector, each paced by its own vertical blank, hotplug), explicit
+  sync.
 
 ### 3. Living in it — 4 weeks
 

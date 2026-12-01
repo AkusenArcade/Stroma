@@ -60,7 +60,7 @@ impl App {
         }
         let rooms = self.room_records();
         let dh = self.server.handle.clone();
-        let output = self.server.output.clone();
+        let outputs: Vec<smithay::output::Output> = self.heads.iter().map(|h| h.output.clone()).collect();
         for m in &mut self.workspaces.managers {
             let Ok(client) = dh.get_client(m.manager.id()) else { continue };
             let mut changed = false;
@@ -86,7 +86,7 @@ impl App {
                 let Ok(g) = client.create_resource::<ExtWorkspaceGroupHandleV1, _, App>(&dh, 1, ()) else { continue };
                 m.manager.workspace_group(&g);
                 g.capabilities(GroupCapabilities::empty());
-                if output.name() == *name {
+                if let Some(output) = outputs.iter().find(|o| o.name() == *name) {
                     for o in output.client_outputs(&client) {
                         g.output_enter(&o);
                     }

@@ -1,0 +1,305 @@
+//! The screens Stroma shows, a head each: its wl_output, its corner in the
+//! layout the pointer moves through, its size, the renderer's target it is
+//! drawn into, what is under everything on it and what a locked screen
+//! shows there. The space (stroma-space) has a monitor for each, whose
+//! camera says which part of the plane it shows.
+//!
+//! Heads stand side by side, left to right, in the order they came, their
+//! top edges level: the layout the pointer crosses from one to the next.
+//!
+//! The windows are one scene: each head's windows are put in it around an
+//! origin of the head's own, far from every other head's, and a head's
+//! frame is that scene seen from its origin. A room a head keeps aside, at
+//! the side of the one it shows, then never falls on another head.
+
+use genoma_render::SurfaceId;
+use genoma_scene::{Kind, NodeId, Prop, Role, Scene, Value};
+use smithay::{
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::wayland_server::{backend::GlobalId, protocol::wl_output::WlOutput},
+    utils::Transform,
+};
+use stroma_space::{MonitorId, Point, Size};
+
+use crate::App;
+
+/// How far apart heads' windows are put in the scene of windows: more than
+/// any head's line of rooms is wide.
+const APART: f32 = 131_072.0;
+
+/// The scene of windows' size for `n` heads: each head's part of it.
+pub fn scene_size(n: usize) -> (f32, f32) {
+    (n.max(1) as f32 * APART, APART)
+}
+
+/// What a backend says of a screen it drives.
+#[derive(Clone, Debug)]
+pub struct HeadSpec {
+    /// The connector's name (DP-1); nested and headless, STROMA-N.
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    /// Millimetres.
+    pub physical: (i32, i32),
+    pub size: (u32, u32),
+    /// mHz.
+    pub refresh: i32,
+}
+
+impl HeadSpec {
+    /// A screen of Stroma's own (nested, headless): STROMA-`n`.
+    pub fn virtual_screen(n: usize, size: (u32, u32)) -> HeadSpec {
+        HeadSpec { name: format!("STROMA-{n}"), make: "Stroma".into(), model: "virtual".into(), physical: (0, 0), size, refresh: 60_000 }
+    }
+}
+
+pub struct Head {
+    pub monitor: MonitorId,
+    pub output: Output,
+    global: GlobalId,
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub physical: (i32, i32),
+    /// Its corner in the layout.
+    pub at: (i32, i32),
+    pub size: (u32, u32),
+    pub refresh: i32,
+    /// The renderer's target its frames are drawn into.
+    pub target: SurfaceId,
+    /// Where its windows' corner is in the scene of windows.
+    pub origin: (f32, f32),
+    /// Stroma's own background, until a shell's wallpaper covers it.
+    pub ground: Scene,
+    back: NodeId,
+    /// Black, under the lock surface.
+    pub black: Scene,
+    black_node: NodeId,
+    /// STROMA_HEADLESS_INTO: its frames drawn as a terminal's are.
+    pub into: Option<crate::into::Into>,
+}
+
+impl Head {
+    /// The layout's rectangle it covers.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        let (ax, ay) = (f64::from(self.at.0), f64::from(self.at.1));
+        x >= ax && y >= ay && x < ax + f64::from(self.size.0) && y < ay + f64::from(self.size.1)
+    }
+
+    /// A point of the layout in this head's own coordinates.
+    pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
+        (x - f64::from(self.at.0), y - f64::from(self.at.1))
+    }
+
+    fn set_mode(&self) {
+        let mode = Mode { size: (self.size.0 as i32, self.size.1 as i32).into(), refresh: self.refresh };
+        self.output.change_current_state(Some(mode), Some(Transform::Normal), None, Some(self.at.into()));
+        self.output.set_preferred(mode);
+    }
+
+    fn lay_out(&mut self) {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        for (scene, node) in [(&mut self.ground, self.back), (&mut self.black, self.black_node)] {
+            let _ = scene.set(node, Prop::Width, Value::Number(w), None);
+            let _ = scene.set(node, Prop::Height, Value::Number(h), None);
+            scene.layout(Some(w), Some(h));
+        }
+    }
+}
+
+/// A rectangle filling a head: Stroma's background (its two colours) or
+/// black.
+fn filled(fonts: &genoma_render::Fonts, top: [f32; 4], bottom: [f32; 4]) -> (Scene, NodeId) {
+    let mut s = Scene::new(fonts.clone());
+    let n = s.create(Kind::Capsule, Role::None);
+    let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
+    let _ = s.set(n, Prop::Attach, Value::Text("corner".into()), None);
+    let _ = s.set(n, Prop::Radius, Value::Number(0.0), None);
+    let _ = s.set(n, Prop::Fill, Value::Color(top), None);
+    let _ = s.set(n, Prop::FillBottom, Value::Color(bottom), None);
+    let _ = s.set(n, Prop::RimTop, Value::Color([0.0; 4]), None);
+    let _ = s.set(n, Prop::RimBottom, Value::Color([0.0; 4]), None);
+    let root = s.root();
+    s.set_children(root, &[n]);
+    (s, n)
+}
+
+impl App {
+    /// A screen to show: its output announced, a monitor of the space for
+    /// it (its rooms as the config declares), a target to draw into, placed
+    /// right of the others. Its index.
+    pub fn add_head(&mut self, spec: HeadSpec) -> usize {
+        let output = Output::new(
+            spec.name.clone(),
+            PhysicalProperties { size: spec.physical.into(), subpixel: Subpixel::Unknown, make: spec.make.clone(), model: spec.model.clone() },
+        );
+        let global = output.create_global::<App>(&self.server.handle);
+        let x = self.heads.iter().map(|h| h.at.0 + h.size.0 as i32).max().unwrap_or(0);
+        let axis = self.config.config().monitors.iter().find(|m| m.name == spec.name).or(self.config.config().monitors.first()).map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
+            stroma_config::Axis::Horizontal => stroma_space::Axis::Horizontal,
+            stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
+        });
+        let monitor = self.space.add_monitor(&spec.name, Size { w: f64::from(spec.size.0), h: f64::from(spec.size.1) }, axis);
+        let target = self.next_target;
+        self.next_target += 1;
+        if !matches!(self.backend, crate::backend::Backend::Nested(_)) {
+            self.renderer.offscreen(target);
+        }
+        let (ground, back) = filled(&self.fonts, [0.11, 0.13, 0.20, 1.0], [0.05, 0.055, 0.08, 1.0]);
+        let (black, black_node) = filled(&self.fonts, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+        let origin = (self.heads.len() as f32 * APART, 0.0);
+        let mut head = Head {
+            monitor,
+            output,
+            global,
+            name: spec.name,
+            make: spec.make,
+            model: spec.model,
+            physical: spec.physical,
+            at: (x, 0),
+            size: spec.size,
+            refresh: spec.refresh,
+            target,
+            origin,
+            ground,
+            back,
+            black,
+            black_node,
+            into: None,
+        };
+        head.set_mode();
+        head.lay_out();
+        log::info!("{}: {}×{} at {},{}", head.name, head.size.0, head.size.1, head.at.0, head.at.1);
+        self.heads.push(head);
+        let i = self.heads.len() - 1;
+        self.declare_rooms(i);
+        self.heads_changed();
+        i
+    }
+
+    /// A screen gone: its output withdrawn, its layer surfaces closed, its
+    /// rooms to the first head left (the space keeps them).
+    pub fn remove_head(&mut self, name: &str) {
+        let Some(i) = self.heads.iter().position(|h| h.name == name) else { return };
+        if self.heads.len() == 1 {
+            log::warn!("{name} gone, the last screen: kept until another comes");
+            return;
+        }
+        let head = self.heads.remove(i);
+        if let Some(i) = &head.into {
+            i.forget(&self.renderer);
+        }
+        let layers: Vec<_> = smithay::desktop::layer_map_for_output(&head.output).layers().cloned().collect();
+        for l in layers {
+            l.layer_surface().send_close();
+        }
+        self.server.handle.disable_global::<App>(head.global.clone());
+        self.space.remove_monitor(head.monitor);
+        self.renderer.destroy_target(head.target);
+        // Those right of it close the gap.
+        let mut x = 0;
+        for h in &mut self.heads {
+            h.at.0 = x;
+            x += h.size.0 as i32;
+            h.set_mode();
+        }
+        log::info!("{name} gone");
+        self.heads_changed();
+    }
+
+    /// A head's new size (the nested window resized, a mode changed).
+    pub fn resize_head(&mut self, i: usize, size: (u32, u32)) {
+        let Some(head) = self.heads.get_mut(i) else { return };
+        if head.size == size {
+            return;
+        }
+        head.size = size;
+        if let Some(i) = head.into.take() {
+            i.forget(&self.renderer);
+        }
+        let monitor = head.monitor;
+        head.lay_out();
+        self.space.set_monitor_size(monitor, Size { w: f64::from(size.0), h: f64::from(size.1) });
+        let mut x = 0;
+        for h in &mut self.heads {
+            h.at.0 = x;
+            x += h.size.0 as i32;
+            h.set_mode();
+        }
+        self.heads_changed();
+    }
+
+    /// Every head placed, sized or gone: what depends on them told.
+    fn heads_changed(&mut self) {
+        self.resize_lock();
+        self.outputs_changed();
+        for h in &self.heads {
+            crate::layers::arrange(&h.output);
+        }
+        self.work_area();
+        self.arrange();
+        self.layers_dirty = true;
+        self.backend.redraw();
+    }
+
+    /// The head under a point of the layout; outside them all, the nearest.
+    pub fn head_at(&self, x: f64, y: f64) -> usize {
+        self.heads.iter().position(|h| h.contains(x, y)).unwrap_or_else(|| {
+            let d = |h: &Head| {
+                let (cx, cy) = (f64::from(h.at.0) + f64::from(h.size.0) / 2.0, f64::from(h.at.1) + f64::from(h.size.1) / 2.0);
+                (cx - x).powi(2) + (cy - y).powi(2)
+            };
+            self.heads.iter().enumerate().min_by(|a, b| d(a.1).total_cmp(&d(b.1))).map_or(0, |(i, _)| i)
+        })
+    }
+
+    /// A point kept on the heads: one off them all goes to the nearest
+    /// point of the nearest head (where heads of unlike heights leave a
+    /// gap, the pointer slides along their edge).
+    pub fn onto_heads(&self, x: f64, y: f64) -> (f64, f64) {
+        let h = &self.heads[self.head_at(x, y)];
+        let (ax, ay) = (f64::from(h.at.0), f64::from(h.at.1));
+        (x.clamp(ax, ax + f64::from(h.size.0) - 1.0), y.clamp(ay, ay + f64::from(h.size.1) - 1.0))
+    }
+
+    /// The head the pointer is on.
+    pub fn pointer_head(&self) -> usize {
+        self.head_at(self.pointer.0, self.pointer.1)
+    }
+
+    pub fn head_of_output(&self, output: &Output) -> Option<usize> {
+        self.heads.iter().position(|h| &h.output == output)
+    }
+
+    pub fn head_of_wl_output(&self, output: &WlOutput) -> Option<usize> {
+        self.heads.iter().position(|h| h.output.owns(output))
+    }
+
+    pub fn head_of_monitor(&self, monitor: MonitorId) -> Option<usize> {
+        self.heads.iter().position(|h| h.monitor == monitor)
+    }
+
+    /// The head whose monitor shows a window's room (the first, for one
+    /// in none).
+    pub fn head_of_window(&self, id: stroma_space::WindowId) -> usize {
+        self.space.room_of(id).and_then(|r| self.space.monitor_of_room(r)).and_then(|m| self.head_of_monitor(m)).unwrap_or(0)
+    }
+
+    /// The head a layer surface is on.
+    pub fn head_of_layer(&self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) -> Option<usize> {
+        self.heads.iter().position(|h| smithay::desktop::layer_map_for_output(&h.output).layer_for_surface(surface, smithay::desktop::WindowSurfaceType::TOPLEVEL).is_some())
+    }
+
+    /// Where a head's camera looks from: its top left corner on the plane.
+    pub fn view(&self, i: usize) -> Point {
+        let h = &self.heads[i];
+        let c = self.space.camera(h.monitor).map_or(Point::default(), |c| c.centre);
+        Point { x: c.x - f64::from(h.size.0) / 2.0, y: c.y - f64::from(h.size.1) / 2.0 }
+    }
+
+    /// The layout's whole extent: from its origin to the far corner of
+    /// the furthest head.
+    pub fn extent(&self) -> (f64, f64) {
+        self.heads.iter().fold((1.0, 1.0), |(w, h), x| (w.max(f64::from(x.at.0) + f64::from(x.size.0)), h.max(f64::from(x.at.1) + f64::from(x.size.1))))
+    }
+}
