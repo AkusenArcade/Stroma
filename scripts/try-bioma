@@ -20,10 +20,10 @@
 #         GENOMA_IPC=bioma-stroma ~/.cache/stroma-genoma-target/release/genoma ipc cell list
 #     talks to the Bioma inside, never to yours.
 #
-# Keys: while Stroma's window has the keyboard it asks niri to let niri's
-# own keys through (keyboard-shortcuts-inhibit), so Super is Stroma's and
+# Keys: while Stroma's window has the keyboard it asks the compositor you
+# are in (niri, Umbriel) to let its own keys through (keyboard-shortcuts-inhibit), so Super is Stroma's and
 # Super+Alt+… open the cells of the Bioma inside. niri's Mod+Escape gives
-# them back to niri, and so does focusing another window. Stroma's keys:
+# them back to it, and so does focusing another window. Stroma's keys:
 # Super+Return a terminal, Super+Left/Right the columns, Super+Up/Down the
 # rooms, Super+Q closes a window, Super+Shift+E quits.
 #
@@ -113,12 +113,19 @@ exec dbus-run-session -- bash -c '
     done
     display="$(grep -o "WAYLAND_DISPLAY=[^ ]*" "$0/log" | head -1 | cut -d= -f2)"
     echo "starting  Bioma inside it ($display)"
-    STROMA_SOCKET="$sock" WAYLAND_DISPLAY="$display" XDG_CURRENT_DESKTOP=Stroma \
-        env -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u UMBRIEL_SOCKET \
-        "$1/scripts/genoma" >>"$0/log" 2>&1 &
-    bioma_pid=$!
+    # Its end said in the log, a signal included (a crash prints nothing
+    # of its own): "Bioma ended, status 139" is a segfault, 134 an abort.
+    (
+        STROMA_SOCKET="$sock" WAYLAND_DISPLAY="$display" XDG_CURRENT_DESKTOP=Stroma RUST_BACKTRACE=1 \
+            env -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u UMBRIEL_SOCKET \
+            "$1/scripts/genoma" &
+        echo $! > "$0/bioma.pid"
+        wait $!
+        echo "[try-bioma] Bioma ended, status $? ($(date +%T))"
+    ) >>"$0/log" 2>&1 &
+    watcher=$!
     wait "$stroma_pid" || true
-    kill -TERM "$bioma_pid" 2>/dev/null || true
-    wait "$bioma_pid" 2>/dev/null || true
+    kill -TERM "$(cat "$0/bioma.pid" 2>/dev/null)" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
     echo "trial over"
 ' "$try" "$bioma"
