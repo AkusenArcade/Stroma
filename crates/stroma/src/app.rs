@@ -97,6 +97,9 @@ pub struct App {
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
+    /// STROMA_HEADLESS_INTO: the last frame, drawn as a terminal draws
+    /// (`draw_into` on a GBM buffer) and read back as RGBA.
+    into_frame: Option<Vec<u8>>,
     /// For `stats`: frames, render time summed, since when, and the late
     /// frames and wake-ups counted before.
     tally: (u64, f64, Instant, u64, u64),
@@ -236,6 +239,7 @@ impl App {
             opening: HashSet::new(),
             closing: Vec::new(),
             frames: 0,
+            into_frame: None,
             tally: (0, 0.0, Instant::now(), 0, 0),
             late: 0,
             wakeups: 0,
@@ -1276,8 +1280,51 @@ impl App {
         // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
         // drawn (a screenshot leaves it out, as grim does).
         let list = self.composed(std::env::var_os("STROMA_SHOT_CURSOR").is_some());
-        let rgba = self.renderer.snapshot(w, h, list)?;
+        // STROMA_SHOT_INTO: drawn as a terminal draws its frames (Genoma's
+        // `draw_into` on a GBM buffer), for what only the terminal shows.
+        let rgba = if let Some(f) = &self.into_frame {
+            f.clone()
+        } else if std::env::var_os("STROMA_SHOT_INTO").is_some() {
+            self.shot_into(w, h, list)?
+        } else {
+            self.renderer.snapshot(w, h, list)?
+        };
         image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// `list` drawn into a linear GBM buffer on the renderer's GPU, read
+    /// back as RGBA.
+    fn shot_into(&self, w: u32, h: u32, list: genoma_render::DrawList) -> Result<Vec<u8>, String> {
+        use smithay::backend::allocator::{
+            Allocator, Fourcc, Modifier,
+            dmabuf::AsDmabuf,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        };
+        let pci = self.renderer.adapter_info().device_pci_bus_id.clone();
+        let node = std::fs::read_dir(format!("/sys/bus/pci/devices/{pci}/drm"))
+            .map_err(|e| format!("{pci}: {e}"))?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with("renderD"))
+            .ok_or("no render node")?;
+        let fd: std::os::fd::OwnedFd = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/dri/{node}")).map_err(|e| e.to_string())?.into();
+        let mut allocator = GbmAllocator::new(GbmDevice::new(fd).map_err(|e| e.to_string())?, GbmBufferFlags::RENDERING);
+        let mut buffer = allocator.create_buffer(w, h, Fourcc::Xrgb8888, &[Modifier::Linear]).map_err(|e| e.to_string())?;
+        let dmabuf = buffer.export().map_err(|e| e.to_string())?;
+        let stride = dmabuf.strides().next().unwrap_or(w * 4) as usize;
+        self.renderer.draw_into(crate::backend::tty::external(&dmabuf)?, list)?;
+        let bo: &mut smithay::reexports::gbm::BufferObject<()> = &mut buffer;
+        bo.map(0, 0, w, h, |m| {
+            let b = m.buffer();
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h as usize {
+                for px in b[y * stride..y * stride + w as usize * 4].chunks_exact(4) {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                }
+            }
+            rgba
+        })
+        .map_err(|e| e.to_string())
     }
 
     // Frames.
@@ -1307,6 +1354,15 @@ impl App {
             Backend::Tty(ref mut t) => {
                 if let Err(e) = t.draw(&self.renderer, list) {
                     log::error!("frame: {e}");
+                }
+            }
+            Backend::Headless(_) if std::env::var_os("STROMA_HEADLESS_INTO").is_some() => {
+                match self.shot_into(w, h, list) {
+                    Ok(f) => self.into_frame = Some(f),
+                    Err(e) => log::error!("frame into a buffer: {e}"),
+                }
+                if let Some(t) = &self.rendered_tx {
+                    let _ = t.send(now);
                 }
             }
             Backend::Headless(_) => {

@@ -328,7 +328,7 @@ fn crtc_for(drm: &DrmDevice, conn: &connector::Info) -> Option<crtc::Handle> {
 }
 
 /// The monitor's buffer as Genoma's renderer takes it: one plane.
-fn external(b: &Dmabuf) -> Result<genoma_render::external::Dmabuf, String> {
+pub(crate) fn external(b: &Dmabuf) -> Result<genoma_render::external::Dmabuf, String> {
     let fd: OwnedFd = b.handles().next().ok_or("a buffer without planes")?.try_clone_to_owned().map_err(|e| e.to_string())?;
     let format = b.format();
     Ok(genoma_render::external::Dmabuf {

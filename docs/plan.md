@@ -206,6 +206,13 @@ Progress (2026-12-01):
   itself, so Bioma's cursors in ~/.local/share/icons went undrawn under
   try-bioma; Stroma now sets `XCURSOR_PATH`. The empty terminals did not
   reproduce headless (Floema with fish answers): open.
+- His third try: Bioma takes clicks, but the pointer is still drawn under
+  it and terminals are still empty. Neither reproduces headless, even
+  drawn as the terminal draws (`STROMA_HEADLESS_INTO=1`: every frame by
+  `draw_into` into a GBM buffer, `stroma msg screenshot` returns it;
+  tests/into.rs for the same in tests). That found the terminal drew no
+  frosted glass, nor what showed through it (Genoma fixed). Asked him for
+  a photo of the screen.
 - Found on the way: the still-surface picture (layers.rs) needs a size and
   had 0×0 too, so it has never been in use; to look at with the
   measurements before turning it on.
