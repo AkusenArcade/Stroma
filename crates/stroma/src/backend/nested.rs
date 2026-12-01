@@ -30,7 +30,16 @@ use smithay_client_toolkit::{
     },
 };
 
+use smithay_client_toolkit::reexports::protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+
 use crate::{App, SCREEN, backend::Backend};
+
+/// User data for host objects whose events Stroma does not need.
+struct Quiet;
+
+impl<I: Proxy> smithay_client_toolkit::dispatch2::Dispatch2<I, App> for Quiet {
+    fn event(&self, _: &mut App, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
 
 pub struct Nested {
     conn: Connection,
@@ -43,6 +52,10 @@ pub struct Nested {
     _xdg: XdgShell,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    /// The host's keyboard-shortcuts-inhibit, if it has one: while Stroma's
+    /// window has the keyboard, the host's own keys reach Stroma (Super+Alt
+    /// is Bioma's in both, and would open the host's shell's cells).
+    inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     configured: bool,
     waiting: bool,
     wanted: bool,
@@ -72,6 +85,7 @@ impl Nested {
             _xdg: xdg,
             keyboard: None,
             pointer: None,
+            inhibit: globals.bind(&qh, 1..=1, Quiet).ok(),
             configured: false,
             waiting: false,
             wanted: true,
@@ -159,6 +173,10 @@ impl SeatHandler for App {
         let n = self.nested();
         if c == Capability::Keyboard && n.keyboard.is_none() {
             n.keyboard = n.seats.get_keyboard(qh, &seat, None).ok();
+            if let Some(m) = &n.inhibit {
+                // Kept as long as the window: the host drops it with it.
+                let _ = m.inhibit_shortcuts(n.window.wl_surface(), &seat, qh, Quiet);
+            }
         }
         if c == Capability::Pointer && n.pointer.is_none() {
             n.pointer = n.seats.get_pointer(qh, &seat).ok();

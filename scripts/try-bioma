@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+#
+# Try Bioma on Stroma, nested in the session you are in, without touching it.
+#
+#     scripts/try-bioma           Stroma's window, a Bioma of its own inside
+#     scripts/try-bioma --fresh   your Bioma configuration copied again first
+#
+# What is the trial's own, so your desktop stays as it is:
+#   - HOME and the XDG directories, under ~/.cache/stroma-try (dconf,
+#     matugen's palette, the clipboard history, the icon and cursor themes);
+#   - Bioma's configuration: ~/.config/bioma copied there on the first run
+#     (again with --fresh). What you change in the trial stays in the copy;
+#     your own override.json is only read. In the copy every membrane is on
+#     STROMA-1, the nested window's screen; the polkit agent is off (a
+#     session has one, and yours has it) and so are the sounds;
+#   - Stroma's configuration, in the trial's ~/.config/stroma, with Bioma's
+#     keys written by Bioma's own `scripts/install --compositor stroma`;
+#   - a D-Bus session (notifications, tray, media players are the trial's),
+#     and Bioma's IPC name: `GENOMA_IPC=bioma-stroma`, so
+#         GENOMA_IPC=bioma-stroma ~/.cache/stroma-genoma-target/release/genoma ipc cell list
+#     talks to the Bioma inside, never to yours.
+#
+# Keys: while Stroma's window has the keyboard it asks niri to let niri's
+# own keys through (keyboard-shortcuts-inhibit), so Super+Alt+… open the
+# cells of the Bioma inside. niri's Mod+Escape gives them back to niri, and
+# so does focusing another window. Stroma's own keys use Alt for Mod while
+# nested: Alt+Return a terminal, Alt+Left/Right the columns, Alt+Up/Down
+# the rooms, Alt+Shift+E quits.
+#
+# Closing Stroma's window (or Alt+Shift+E) ends the trial; Bioma goes with
+# it. The log is ~/.cache/stroma-try/log.
+set -euo pipefail
+
+real_home="$HOME"
+bioma="${BIOMA_DIR:-$HOME/Documents/Development/Bioma}"
+stroma_src="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+genoma_src="$stroma_src/../Genoma"
+try="$HOME/.cache/stroma-try"
+fresh=false
+case "${1:-}" in
+    --fresh) fresh=true ;;
+    "") ;;
+    *) sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "try-bioma: no Wayland session to nest in" >&2
+    exit 1
+fi
+
+# Built where nothing of yours runs from: Stroma's target, and a Genoma of
+# its own (your shell's genoma is the package's, which may not know Stroma
+# yet). Nothing to do when both are current.
+echo "building Stroma and Genoma (once; then only what changed)…"
+CARGO_TARGET_DIR="$HOME/.cache/stroma-target" cargo build --quiet --release -p stroma --manifest-path "$stroma_src/Cargo.toml"
+CARGO_TARGET_DIR="$HOME/.cache/stroma-genoma-target" cargo build --quiet --release -p genoma --manifest-path "$genoma_src/Cargo.toml"
+stroma_bin="$HOME/.cache/stroma-target/release/stroma"
+genoma_bin="$HOME/.cache/stroma-genoma-target/release/genoma"
+
+home="$try/home"
+config="$home/.config"
+mkdir -p "$config" "$home/.cache" "$home/.local/share" "$home/.local/state"
+# Your fonts, icon and cursor themes, read where they are.
+for d in .local/share/fonts .local/share/icons .icons .fonts; do
+    [ -e "$real_home/$d" ] && [ ! -e "$home/$d" ] && ln -s "$real_home/$d" "$home/$d"
+done
+if $fresh || [ ! -d "$config/bioma" ]; then
+    rm -rf "${config:?}/bioma"
+    cp -a "$HOME/.config/bioma" "$config/bioma"
+    echo "copied    ~/.config/bioma into the trial"
+fi
+python3 - "$config/bioma/override.json" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+d = json.load(open(path)) if os.path.exists(path) else {}
+for m in d.get("membranes", []):
+    m["monitor"] = "STROMA-1"
+d.setdefault("polkit", {})["agent"] = False
+sounds = d.setdefault("sounds", {})
+for k in ("login", "notifications", "cells", "alerts"):
+    sounds[k] = False
+json.dump(d, open(path, "w"), indent=2)
+PY
+
+# What both are started with. HOME and XDG_CONFIG_HOME go BEFORE the
+# private bus is made: the other way round its dconf would write your own
+# ~/.config/dconf/user.
+export HOME="$home"
+export XDG_CONFIG_HOME="$config" XDG_CACHE_HOME="$home/.cache" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state"
+export STROMA_CONFIG="$config/stroma/config.toml"
+export GENOMA_IPC=bioma-stroma GENOMA_BIN="$genoma_bin"
+export PATH="$(dirname "$stroma_bin"):$PATH"
+# Applications installed for you alone stay findable by the launcher.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$real_home/.local/share"
+# Written once (and on --fresh): later they are the trial's, as the
+# Keybinds page leaves them.
+if $fresh || [ ! -f "$config/stroma/bioma-binds.toml" ]; then
+    "$bioma/scripts/install" --files-only --compositor stroma --force >/dev/null
+    echo "wrote     Bioma's keys into the trial's Stroma configuration"
+fi
+
+: > "$try/log"
+echo "starting  Stroma (log: $try/log)"
+exec dbus-run-session -- bash -c '
+    stroma >>"$0/log" 2>&1 &
+    stroma_pid=$!
+    sock=""
+    for _ in $(seq 100); do
+        sock="$(grep -o "STROMA_SOCKET=[^ ]*" "$0/log" | head -1 | cut -d= -f2)"
+        [ -n "$sock" ] && [ -S "$sock" ] && break
+        kill -0 "$stroma_pid" 2>/dev/null || { echo "Stroma did not start: see $0/log" >&2; exit 1; }
+        sleep 0.1
+    done
+    display="$(grep -o "WAYLAND_DISPLAY=[^ ]*" "$0/log" | head -1 | cut -d= -f2)"
+    echo "starting  Bioma inside it ($display)"
+    STROMA_SOCKET="$sock" WAYLAND_DISPLAY="$display" XDG_CURRENT_DESKTOP=Stroma \
+        env -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u UMBRIEL_SOCKET \
+        "$1/scripts/genoma" >>"$0/log" 2>&1 &
+    bioma_pid=$!
+    wait "$stroma_pid" || true
+    kill -TERM "$bioma_pid" 2>/dev/null || true
+    wait "$bioma_pid" 2>/dev/null || true
+    echo "trial over"
+' "$try" "$bioma"
