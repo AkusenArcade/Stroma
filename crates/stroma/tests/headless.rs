@@ -908,3 +908,32 @@ fn rules_send_windows_to_declared_rooms_and_float_them() {
     s.settle();
     assert!(s.windows().into_iter().find(|w| w.id == p.id).unwrap().floating);
 }
+
+#[test]
+fn a_bar_lists_the_rooms_and_shows_one() {
+    let mut s = Stroma::start_config("[[room]]\nname = \"web\"\n");
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "the declared room", |s| s.rooms.iter().any(|r| r.name.as_deref() == Some("web")));
+    assert!(!seen.rooms.iter().find(|r| r.name.as_deref() == Some("web")).unwrap().shown, "web not shown at first");
+    let bar = s.client(&["--rooms", "web"]);
+    let listed = bar.wait_for("rooms ", Duration::from_secs(5));
+    assert!(listed.starts_with("rooms web,"), "{listed}");
+    bar.wait_for("activating web", Duration::from_secs(5));
+    seen.until(&events, "web shown", |s| s.rooms.iter().any(|r| r.name.as_deref() == Some("web") && r.shown));
+    // The bar is told too.
+    let mut line = bar.wait_for("rooms ", Duration::from_secs(5));
+    while !line.contains("web*") {
+        line = bar.wait_for("rooms ", Duration::from_secs(5));
+    }
+}
+
+#[test]
+fn an_input_method_writes_into_the_focused_field() {
+    let mut s = Stroma::start();
+    let ime = s.client(&["--ime", "è già"]);
+    let field = s.client(&["--text"]);
+    field.wait_for("text enter", Duration::from_secs(5));
+    ime.wait_for("ime wrote", Duration::from_secs(5));
+    assert_eq!(field.wait_for("text ", Duration::from_secs(5)), "text è già");
+}

@@ -5,7 +5,8 @@
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
-//!                      [--point X Y] [--fixed W H]
+//!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
+//!                      [--ime TEXT] [--text]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -25,6 +26,14 @@
 //! pointer there through a virtual pointer (wlr-virtual-pointer), on a
 //! 1920 × 1080 extent, and says `pointed`. `--fixed` makes a window of one
 //! size only (its minimum and maximum both W × H), as many dialogs are.
+//! `--rooms` lists the workspaces as a bar would (ext-workspace): `rooms`
+//! and their names in order at each `done`, the shown one marked `*`
+//! (`rooms 1*,web`); with a NAME, the first time a workspace of that name is
+//! listed it is activated (`activating NAME`). `--ime` is an input
+//! method (input-method-v2): each time a field is activated it writes TEXT
+//! into it (`ime wrote`). `--text` is a field (text-input-v3), enabled
+//! whenever its window has the keyboard: `text enter`, and `text T` for
+//! what an input method writes.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -117,6 +126,122 @@ struct Client {
     fixed: Option<(u32, u32)>,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
+    /// `--rooms`: the workspaces as told (handle, name, shown, place), and
+    /// the one to activate.
+    rooms: Vec<(ExtWorkspaceHandleV1, String, bool, u32)>,
+    rooms_want: Option<String>,
+    /// `--ime`: what to write, the field active, the `done`s counted.
+    ime: Option<(ZwpInputMethodV2, String, bool, u32)>,
+    /// `--text`: what the input method has written since the last `done`.
+    text: String,
+}
+
+use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+use smithay_client_toolkit::reexports::protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::{self, ZwpInputMethodV2},
+};
+
+/// User data for `--ime` and `--text`'s objects.
+struct Typing;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwpInputMethodV2, Client> for Typing {
+    fn event(&self, client: &mut Client, _: &ZwpInputMethodV2, event: zwp_input_method_v2::Event, _: &Connection, _: &QueueHandle<Client>) {
+        let Some((im, text, active, dones)) = client.ime.as_mut() else { return };
+        match event {
+            zwp_input_method_v2::Event::Activate => *active = true,
+            zwp_input_method_v2::Event::Deactivate => *active = false,
+            zwp_input_method_v2::Event::Done => {
+                *dones += 1;
+                if *active {
+                    im.commit_string(text.clone());
+                    im.commit(*dones);
+                    println!("ime wrote");
+                    *active = false;
+                }
+            }
+            zwp_input_method_v2::Event::Unavailable => println!("ime unavailable"),
+            _ => {}
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwpTextInputV3, Client> for Typing {
+    fn event(&self, client: &mut Client, ti: &ZwpTextInputV3, event: zwp_text_input_v3::Event, _: &Connection, _: &QueueHandle<Client>) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => {
+                ti.enable();
+                ti.commit();
+                println!("text enter");
+            }
+            zwp_text_input_v3::Event::CommitString { text } => client.text.push_str(&text.unwrap_or_default()),
+            zwp_text_input_v3::Event::Done { .. } if !client.text.is_empty() => {
+                println!("text {}", std::mem::take(&mut client.text));
+            }
+            _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols::ext::workspace::v1::client::{
+    ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
+    ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
+    ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
+};
+
+/// User data for `--rooms`' objects.
+struct Rooms;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceManagerV1, Client> for Rooms {
+    fn event(&self, client: &mut Client, manager: &ExtWorkspaceManagerV1, event: ext_workspace_manager_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        match event {
+            ext_workspace_manager_v1::Event::Workspace { workspace } => client.rooms.push((workspace, String::new(), false, 0)),
+            ext_workspace_manager_v1::Event::Done => {
+                client.rooms.sort_by_key(|r| r.3);
+                let names: Vec<String> = client.rooms.iter().map(|(_, n, shown, _)| format!("{n}{}", if *shown { "*" } else { "" })).collect();
+                println!("rooms {}", names.join(","));
+                if let Some(want) = client.rooms_want.clone()
+                    && let Some((h, ..)) = client.rooms.iter().find(|r| r.1 == want)
+                {
+                    h.activate();
+                    manager.commit();
+                    println!("activating {want}");
+                    client.rooms_want = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn event_created_child(opcode: u16, qh: &QueueHandle<Client>) -> std::sync::Arc<dyn smithay_client_toolkit::reexports::client::backend::ObjectData> {
+        if opcode == ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE {
+            qh.make_data::<ExtWorkspaceGroupHandleV1, _>(Ignore)
+        } else {
+            qh.make_data::<ExtWorkspaceHandleV1, _>(Rooms)
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceHandleV1, Client> for Rooms {
+    fn event(&self, client: &mut Client, handle: &ExtWorkspaceHandleV1, event: ext_workspace_handle_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        let Some(at) = client.rooms.iter().position(|r| r.0 == *handle) else { return };
+        match event {
+            ext_workspace_handle_v1::Event::Name { name } => client.rooms[at].1 = name,
+            ext_workspace_handle_v1::Event::State { state } => {
+                client.rooms[at].2 = state.into_result().is_ok_and(|s| s.contains(ext_workspace_handle_v1::State::Active));
+            }
+            ext_workspace_handle_v1::Event::Coordinates { coordinates } => {
+                client.rooms[at].3 = coordinates.get(..4).map_or(0, |b| u32::from_ne_bytes(b.try_into().expect("four bytes")));
+            }
+            ext_workspace_handle_v1::Event::Removed => {
+                client.rooms.remove(at);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn main() {
@@ -187,6 +312,10 @@ fn main() {
         clear: args.iter().any(|a| a == "--clear"),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
+        rooms: Vec::new(),
+        rooms_want: None,
+        ime: None,
+        text: String::new(),
     };
     let gains: Option<Vec<f64>> = args.iter().position(|a| a == "--gamma").map(|i| args[i + 1..i + 4].iter().map(|v| v.parse().expect("a gain")).collect());
     if let Some(gains) = gains {
@@ -219,6 +348,25 @@ fn main() {
         pointer.frame();
         queue.roundtrip(&mut client).expect("moved");
         println!("pointed");
+    }
+    let typing = value("--ime").is_some() || args.iter().any(|a| a == "--text");
+    if typing {
+        queue.roundtrip(&mut client).expect("the seat");
+    }
+    if let Some(text) = value("--ime") {
+        let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, Ignore).expect("zwp_input_method_manager_v2");
+        let seat = client.seats.seats().next().expect("a seat");
+        let im = manager.get_input_method(&seat, &qh, Typing);
+        client.ime = Some((im, text, false, 0));
+    }
+    if args.iter().any(|a| a == "--text") {
+        let manager: ZwpTextInputManagerV3 = globals.bind(&qh, 1..=1, Ignore).expect("zwp_text_input_manager_v3");
+        let seat = client.seats.seats().next().expect("a seat");
+        std::mem::forget(manager.get_text_input(&seat, &qh, Typing));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--rooms") {
+        client.rooms_want = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned();
+        let _: ExtWorkspaceManagerV1 = globals.bind(&qh, 1..=1, Rooms).expect("ext_workspace_manager_v1");
     }
     if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;

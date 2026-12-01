@@ -25,6 +25,7 @@ mod screencopy;
 mod server;
 mod surfaces;
 mod watch;
+mod workspaces;
 mod virtual_pointer;
 
 use std::{
@@ -168,6 +169,7 @@ fn run(o: Options) -> Result<(), String> {
         }
         app.tell();
         app.tell_toplevels();
+        app.tell_workspaces();
         let _ = app.server.handle.flush_clients();
         app.backend.flush();
     }

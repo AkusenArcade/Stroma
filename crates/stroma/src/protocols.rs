@@ -3,28 +3,31 @@
 //! tongues) and the middle click (primary selection); idleness and what
 //! holds it off; cursor shapes; fractional scale; keys a client may keep
 //! from Stroma's binds; pointer gestures, relative motion and constraints
-//! (games); text input; virtual keyboards; the list of windows for
-//! docks; and activation, with which a program started from Bioma comes to
-//! the front.
+//! (games); text input, and input methods (an IME's candidate popup drawn
+//! over the field it writes into); virtual keyboards; the list of windows
+//! for docks; and activation, with which a program started from Bioma
+//! comes to the front.
 
 use std::collections::{HashMap, HashSet};
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_ext_data_control, delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
     delegate_idle_notify, delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures, delegate_primary_selection,
-    delegate_relative_pointer, delegate_text_input_manager, delegate_virtual_keyboard_manager, delegate_xdg_activation,
+    delegate_input_method_manager, delegate_relative_pointer, delegate_text_input_manager, delegate_virtual_keyboard_manager, delegate_xdg_activation,
     input::pointer::PointerHandle,
     reexports::{
         calloop::LoopHandle,
         wayland_server::{DisplayHandle, Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Point},
+    desktop::{PopupKind, PopupManager},
+    utils::{Logical, Point, Rectangle},
     wayland::{
         cursor_shape::CursorShapeManagerState,
         foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup},
         keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor},
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState, with_pointer_constraint},
         pointer_gestures::PointerGesturesState,
@@ -57,6 +60,7 @@ pub struct Protocols {
     _relative: RelativePointerManagerState,
     _constraints: PointerConstraintsState,
     _text_input: TextInputManagerState,
+    _input_method: InputMethodManagerState,
     _virtual_keyboard: VirtualKeyboardManagerState,
     toplevels: ForeignToplevelListState,
     /// Each window's entry in the list of windows, by its surface.
@@ -81,6 +85,7 @@ impl Protocols {
             _relative: RelativePointerManagerState::new::<App>(dh),
             _constraints: PointerConstraintsState::new::<App>(dh),
             _text_input: TextInputManagerState::new::<App>(dh),
+            _input_method: InputMethodManagerState::new::<App, _>(dh, |_| true),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, |_| true),
             toplevels: ForeignToplevelListState::new::<App>(dh),
             listed: HashMap::new(),
@@ -234,6 +239,34 @@ delegate_pointer_gestures!(App);
 delegate_relative_pointer!(App);
 delegate_pointer_constraints!(App);
 delegate_text_input_manager!(App);
+delegate_input_method_manager!(App);
+
+impl InputMethodHandler for App {
+    fn new_popup(&mut self, surface: ImePopup) {
+        if let Err(e) = self.popups.manager.track_popup(PopupKind::from(surface)) {
+            log::warn!("input method popup: {e}");
+        }
+    }
+
+    fn popup_repositioned(&mut self, _: ImePopup) {
+        self.layers_dirty = true;
+        self.backend.redraw();
+    }
+
+    fn dismiss_popup(&mut self, surface: ImePopup) {
+        if let Some(parent) = surface.get_parent().map(|p| p.surface.clone()) {
+            let _ = PopupManager::dismiss_popup(&parent, &PopupKind::from(surface));
+        }
+    }
+
+    /// The field's surface's own frame, which the candidates are placed by.
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        smithay::wayland::compositor::with_states(parent, |s| {
+            s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().geometry
+        })
+        .unwrap_or_default()
+    }
+}
 delegate_virtual_keyboard_manager!(App);
 delegate_foreign_toplevel_list!(App);
 delegate_xdg_activation!(App);

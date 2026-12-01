@@ -142,8 +142,16 @@ Progress (2026-12-01):
   `startup`) join across files instead of replacing. The first file to
   bind a key writes Stroma's own keys into config.toml, so they are not
   lost.
-- Still to do here: ext-workspace (bars other than Bioma), input-method,
-  compose.
+- ext-workspace (2026-12-01): each monitor a group, each room a
+  workspace (a declared room's name its id), shown one active; a bar can
+  activate one (bars other than Bioma: waybar and the like).
+- input-method-v2 beside text-input-v3: an IME writes into the focused
+  field; its candidate popup is tracked with the other popups and drawn
+  over the field (not yet seen with a real IME: none installed here).
+  Compose is the clients' (xkbcommon's tables); Stroma passes the xkb
+  option that names the key (`options = "compose:ralt"`).
+- Left before phase 1 is done: Bioma run nested on Stroma end to end, with
+  its keybinds, and nothing saying "unsupported" (the "done when").
 
 ### 2. On the machine — 4 weeks
 
