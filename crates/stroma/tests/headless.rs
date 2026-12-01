@@ -741,3 +741,14 @@ fn a_virtual_pointer_moves_the_focus() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A lock screen animates (Bioma's dissolves the desktop, then breathes):
+/// its surface is told when to draw, as windows are.
+#[test]
+fn a_lock_surface_gets_its_frames() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--lock", "--animate", "1"]);
+    c.wait_for("locked", Duration::from_secs(5));
+    let n: u64 = c.wait_for("animated", Duration::from_secs(5))["animated ".len()..].parse().unwrap();
+    assert!(n >= 55, "{n} frames in a second");
+}

@@ -1006,6 +1006,18 @@ impl App {
         for surface in crate::layers::surfaces(&output) {
             send_frames_surface_tree(&surface, &output, time, None, |_, _| Some(output.clone()));
         }
+        // Popups and the lock surface draw their next frame when told, as
+        // windows do: a menu's opening, the lock screen's whole life.
+        let mut roots: Vec<WlSurface> = self.windows.values().filter(|w| w.mapped).map(|w| w.toplevel.wl_surface().clone()).collect();
+        roots.extend(crate::layers::surfaces(&output));
+        for root in &roots {
+            for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(root) {
+                send_frames_surface_tree(popup.wl_surface(), &output, time, None, |_, _| Some(output.clone()));
+            }
+        }
+        if let Some(lock) = self.lock.surface() {
+            send_frames_surface_tree(lock, &output, time, None, |_, _| Some(output.clone()));
+        }
         if motion.moving {
             self.backend.redraw();
         }
