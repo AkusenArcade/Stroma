@@ -6,9 +6,32 @@
 #
 # The binary: STROMA_BIN, else `stroma` on the PATH, else the release build
 # beside this checkout's scripts (~/.cache/stroma-target).
+
+# A greeter starts this with its own bare environment: no ~/.local/bin on
+# the PATH, so programs installed there were not found ("floema: command
+# not found", Akusen's first Stroma session, 2026-12-01). Entered once
+# through the user's login shell, whose profile extends the environment,
+# as other sessions' launchers do (start-umbriel).
+if [ -z "${STROMA_LOGIN_REENTRY:-}" ] && [ -n "${SHELL:-}" ] && [ -x "$SHELL" ] &&
+    [ -r /etc/shells ] && grep -qx "$SHELL" /etc/shells; then
+    export STROMA_LOGIN_REENTRY=1
+    case "${SHELL##*/}" in
+        fish) exec "$SHELL" -l -c 'exec $argv' "$0" "$@" ;;
+        ash | bash | dash | ksh | mksh | sh | yash | zsh) exec "$SHELL" -l -c 'exec "$@"' "$SHELL" "$0" "$@" ;;
+    esac
+fi
+unset STROMA_LOGIN_REENTRY
+
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Stroma
 export XDG_SESSION_DESKTOP=Stroma
+
+# systemd's and D-Bus's programs (started by activation, as services) with
+# the same environment; Stroma adds its own display's once it has one.
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd --all >/dev/null 2>&1 || :
+fi
+
 bin="${STROMA_BIN:-$(command -v stroma)}"
 [ -n "$bin" ] || bin="$HOME/.cache/stroma-target/release/stroma"
 # The log where try-bioma keeps its own: the journal, tagged stroma.
