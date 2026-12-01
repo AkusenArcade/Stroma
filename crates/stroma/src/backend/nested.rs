@@ -98,6 +98,12 @@ impl Nested {
         self.wanted = true;
     }
 
+    /// Whether the compositor around can be asked to let its keys through
+    /// while Stroma's window has the keyboard.
+    pub fn host_keys_through(&self) -> bool {
+        self.inhibit.is_some()
+    }
+
     pub fn idle(&mut self) {
         self.wanted = false;
     }

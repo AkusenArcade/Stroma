@@ -21,13 +21,13 @@
 #     talks to the Bioma inside, never to yours.
 #
 # Keys: while Stroma's window has the keyboard it asks niri to let niri's
-# own keys through (keyboard-shortcuts-inhibit), so Super+Alt+… open the
-# cells of the Bioma inside. niri's Mod+Escape gives them back to niri, and
-# so does focusing another window. Stroma's own keys use Alt for Mod while
-# nested: Alt+Return a terminal, Alt+Left/Right the columns, Alt+Up/Down
-# the rooms, Alt+Shift+E quits.
+# own keys through (keyboard-shortcuts-inhibit), so Super is Stroma's and
+# Super+Alt+… open the cells of the Bioma inside. niri's Mod+Escape gives
+# them back to niri, and so does focusing another window. Stroma's keys:
+# Super+Return a terminal, Super+Left/Right the columns, Super+Up/Down the
+# rooms, Super+Q closes a window, Super+Shift+E quits.
 #
-# Closing Stroma's window (or Alt+Shift+E) ends the trial; Bioma goes with
+# Closing Stroma's window (or Super+Shift+E) ends the trial; Bioma goes with
 # it. The log is ~/.cache/stroma-try/log.
 set -euo pipefail
 

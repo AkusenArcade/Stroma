@@ -976,3 +976,20 @@ fn what_stroma_starts_takes_sigterm() {
     let line = std::fs::read_to_string(&out).unwrap();
     assert_eq!(line.split_whitespace().nth(1), Some("0000000000000000"), "nothing blocked: {line}");
 }
+
+#[test]
+fn a_closed_windows_content_leaves_then_all_rests() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start();
+    let c = s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let (x, y) = (w.place[0] + 50.0, w.place[1] + 50.0);
+    assert_eq!(s.pixel(x, y), ORANGE);
+    s.act(Action::CloseWindow(None));
+    c.wait_for("closed", Duration::from_secs(5));
+    s.settle();
+    assert_ne!(s.pixel(x, y), ORANGE, "the content has left");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "nothing left moving: {r:?}");
+}

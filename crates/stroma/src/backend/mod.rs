@@ -75,10 +75,13 @@ impl Backend {
         }
     }
 
-    /// The modifier `Mod` means: Super on a session of its own; Alt nested,
-    /// where the compositor around keeps Super for itself.
+    /// The modifier `Mod` means: Super on a session of its own, and nested
+    /// when the compositor around lets its keys through
+    /// (keyboard-shortcuts-inhibit); Alt nested in one that keeps Super for
+    /// itself.
     pub fn mod_key(&self) -> u8 {
         match self {
+            Backend::Nested(n) if n.host_keys_through() => stroma_config::mods::SUPER,
             Backend::Nested(_) => stroma_config::mods::ALT,
             Backend::Headless(_) => stroma_config::mods::SUPER,
         }

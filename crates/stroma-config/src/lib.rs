@@ -166,7 +166,8 @@ pub mod mods {
     pub const CTRL: u8 = 2;
     pub const ALT: u8 = 4;
     pub const SUPER: u8 = 8;
-    /// Super on a session of its own, Alt when nested (the host keeps Super).
+    /// Super on a session of its own, and nested when the host lets its keys
+    /// through (keyboard-shortcuts-inhibit); Alt nested in one that keeps Super.
     pub const MOD: u8 = 16;
 }
 

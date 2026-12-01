@@ -3,10 +3,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use genoma_core::timing::{Curve, Spring, Timing};
+use genoma_core::timing::{Curve, Timing};
 use genoma_render::{Fonts, Renderer};
 use genoma_scene::{Kind, NodeId, Role, Scene, Value, schema::Prop};
 use smithay::{
@@ -85,7 +85,13 @@ pub struct App {
     stacked: Vec<NodeId>,
     pub exit: bool,
     start: Instant,
-    grow: Timing,
+    /// How long Stroma's own motion takes: the shell's pace once told.
+    pub motion: Motion,
+    /// Windows mapped and not arranged yet: they grow over `motion.open`.
+    opening: HashSet<WindowId>,
+    /// Closed windows whose content is still leaving: their frame, their
+    /// surface (its picture kept until then) and when they go.
+    closing: Vec<(NodeId, WlSurface, Instant)>,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
     /// For `stats`: frames, render time summed, since when, and the late
@@ -223,8 +229,9 @@ impl App {
             stacked: Vec::new(),
             exit: false,
             start: Instant::now(),
-            // Until the timing set comes from Bioma (phase 5): its spring.
-            grow: Timing { duration: 0.0, curve: Curve::LINEAR, delay: 0.0, spring: Some(Spring { stiffness: 180.0, damping: 22.0, mass: 1.0 }) },
+            motion: Motion::default(),
+            opening: HashSet::new(),
+            closing: Vec::new(),
             frames: 0,
             tally: (0, 0.0, Instant::now(), 0, 0),
             late: 0,
@@ -451,12 +458,32 @@ impl App {
         let Some(id) = self.window_of(surface) else { return };
         let w = self.windows.remove(&id).expect("found above");
         self.unlist_window(surface);
-        self.surfaces.forget_surface(&self.renderer, surface);
+        self.opening.remove(&id);
         self.space.close(id);
+        // The content leaves where it stood, over the closing time; its
+        // picture is kept until then, the frame let go after (`frame`).
+        let close = self.motion.close;
+        let _ = self.scene.set(w.frame, Prop::Opacity, Value::Number(0.0), Some(close));
+        self.closing.push((w.frame, surface.clone(), Instant::now() + Duration::from_secs_f64(close.duration + close.delay)));
         self.order();
-        self.scene.remove(w.frame);
         self.focus_keyboard();
         self.arrange();
+    }
+
+    /// The closed windows whose content has left, let go.
+    fn sweep_closing(&mut self, now: Instant) {
+        // A frame's last step lands at its end, give or take a timer's slack.
+        let slack = Duration::from_millis(4);
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing).into_iter().partition(|(_, _, until)| now + slack >= *until);
+        self.closing = kept;
+        if gone.is_empty() {
+            return;
+        }
+        for (frame, surface, _) in gone {
+            self.scene.remove(frame);
+            self.surfaces.forget_surface(&self.renderer, &surface);
+        }
+        self.order();
     }
 
     /// The scene's order: the windows, oldest first.
@@ -465,9 +492,11 @@ impl App {
         let floating: Vec<WindowId> = self.space.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect();
         let mut ids: Vec<_> = self.windows.keys().copied().filter(|id| !floating.contains(id)).collect();
         ids.sort_unstable();
-        // The tiles, oldest first, then the floating windows as stacked.
+        // The tiles, oldest first, then the floating windows as stacked,
+        // then what is still leaving, over all of them.
         ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
-        let all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame).collect();
+        let mut all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame).collect();
+        all.extend(self.closing.iter().map(|(f, _, _)| *f));
         if all != self.stacked {
             self.scene.set_children(root, &all);
             self.stacked = all;
@@ -526,6 +555,7 @@ impl App {
             let (title, app_id) = self.title_of(root);
             self.list_window(root, &title, &app_id);
             let win = self.windows.get_mut(&id).expect("found above");
+            self.opening.insert(id);
             // Nothing appears from nowhere: it grows from the pointer.
             let f = win.frame;
             let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
@@ -551,8 +581,8 @@ impl App {
     /// Every window to where the space puts it, seen through the camera.
     pub fn arrange(&mut self) {
         let view = self.view();
-        // Dragged by hand, a window follows the pointer without a spring.
-        let timing = if self.dragging.is_some() { None } else { Some(self.grow) };
+        // Dragged by hand, a window follows the pointer at once.
+        let timing = if self.dragging.is_some() { None } else { Some(self.motion.moving) };
         for p in self.space.arrange() {
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             let r = p.rect;
@@ -566,7 +596,10 @@ impl App {
                 }
             }
             if win.mapped {
-                let (f, g) = (win.frame, timing);
+                // A new window grows over the opening time, the others make
+                // room over the moving time.
+                let g = if self.opening.remove(&p.window) { Some(self.motion.open) } else { timing };
+                let f = win.frame;
                 let s = &mut self.scene;
                 num(s, f, Prop::OffsetX, (r.x - view.x).round() as f32, g);
                 num(s, f, Prop::OffsetY, (r.y - view.y).round() as f32, g);
@@ -1164,6 +1197,7 @@ impl App {
     /// frame, and the loop goes back to sleep.
     pub fn frame(&mut self) {
         let now = Instant::now();
+        self.sweep_closing(now);
         let motion = self.scene.advance(now, 1.0);
         let dirty = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | self.ground.take_dirty() | self.scene.take_dirty();
         log::trace!("frame: dirty {dirty}, moving {}", motion.moving);
@@ -1240,5 +1274,39 @@ impl App {
         if motion.moving {
             self.backend.redraw();
         }
+    }
+}
+
+/// How long Stroma's own motion takes. Bioma's timing set is the measure
+/// (`window_open`, `window_close`, `window_move`, told over stroma-scene-v1
+/// when Bioma runs); until it is told, the same values as Bioma's own: a
+/// cell's opening and closing, and its tissue making room.
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    pub open: Timing,
+    pub close: Timing,
+    pub moving: Timing,
+}
+
+impl Default for Motion {
+    fn default() -> Motion {
+        let t = |ms: f64, [x1, y1, x2, y2]: [f64; 4]| Timing { duration: ms / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring: None };
+        // Bioma's open_flat (a large form does not overshoot) and close.
+        let (flat, close) = ([0.2, 0.9, 0.3, 1.0], [0.5, 0.0, 0.9, 0.5]);
+        Motion { open: t(250.0, flat), close: t(150.0, close), moving: t(220.0, flat) }
+    }
+}
+
+impl Motion {
+    /// An entry the shell told (`timing` in stroma-scene-v1).
+    pub fn told(&mut self, name: &str, ms: u32, [x1, y1, x2, y2]: [f64; 4]) {
+        let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring: None };
+        match name {
+            "window_open" => self.open = t,
+            "window_close" => self.close = t,
+            "window_move" => self.moving = t,
+            _ => return,
+        }
+        log::info!("timing: {name} {ms} ms, as the shell says");
     }
 }
