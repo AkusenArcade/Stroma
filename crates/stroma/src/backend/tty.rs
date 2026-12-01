@@ -124,6 +124,11 @@ struct Out {
     /// Its buffers as the renderer keeps them, by the buffer's identity
     /// (its dma-buf's device and inode): imported once, not at every frame.
     kept: HashMap<(u64, u64), u64>,
+    /// Its cursor plane's buffer, the shape written into it, and where the
+    /// cursor stands (None: hidden).
+    cursor: Option<smithay::reexports::gbm::BufferObject<()>>,
+    cursor_shape: Option<u64>,
+    cursor_at: Option<(i32, i32)>,
 }
 
 impl Out {
@@ -149,6 +154,9 @@ pub struct Tty {
     active: bool,
     next_key: u64,
     drawn: smithay::reexports::calloop::channel::Sender<(String, Result<Option<OwnedFd>, String>)>,
+    /// The cursor planes' size (the driver's), or None when the pointer is
+    /// drawn with the frames (STROMA_SOFTWARE_CURSOR, or a plane refused).
+    cursor_size: Option<(u32, u32)>,
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -265,12 +273,16 @@ impl Tty {
                                 app.renderer.forget_target(key);
                             }
                             o.waiting = false;
+                            // Its cursor plane set again.
+                            o.cursor_shape = None;
+                            o.cursor_at = None;
                         }
                         t.active = true;
                         t.wanted = true;
                         app.layers_dirty = true;
                         // Monitors may have come or gone meanwhile.
                         app.monitors_changed();
+                        app.place_cursor();
                     }
                 }
             })
@@ -312,7 +324,15 @@ impl Tty {
             active: true,
             next_key: 0,
             drawn,
+            cursor_size: None,
         };
+        if std::env::var_os("STROMA_SOFTWARE_CURSOR").is_none() {
+            use smithay::reexports::drm::{Device as _, DriverCapability};
+            let w = tty.drm.get_driver_capability(DriverCapability::CursorWidth).unwrap_or(64);
+            let h = tty.drm.get_driver_capability(DriverCapability::CursorHeight).unwrap_or(64);
+            tty.cursor_size = Some((w as u32, h as u32));
+            log::info!("cursor planes {w}x{h}");
+        }
         let (added, _) = tty.scan();
         if added.is_empty() {
             return Err(format!("no monitor{}", tty.only.as_ref().map(|w| format!(" {w}")).unwrap_or_default()));
@@ -380,7 +400,78 @@ impl Tty {
             refresh: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
         };
         log::info!("{}: {}x{} at {} Hz", screen.name, w, h, mode.vrefresh());
-        Ok(Out { screen, crtc, connector: conn.handle(), surface, waiting: false, drawing: false, kept: HashMap::new() })
+        Ok(Out { screen, crtc, connector: conn.handle(), surface, waiting: false, drawing: false, kept: HashMap::new(), cursor: None, cursor_shape: None, cursor_at: None })
+    }
+
+    pub fn has_cursor_planes(&self) -> bool {
+        self.active && self.cursor_size.is_some()
+    }
+
+    /// The pointer on a monitor's cursor plane, its corner at `at`. False
+    /// when the plane cannot show it (too big, or refused): the frames then
+    /// draw it. A plane refused once is given up for good.
+    ///
+    /// By the legacy cursor ioctls, on purpose: the primary plane's flips
+    /// are atomic commits of their own (Smithay's GbmBufferedSurface), and a
+    /// second atomic commit for the cursor alone while a flip is pending is
+    /// refused (EBUSY). The legacy ioctls are the kernel's asynchronous
+    /// cursor update, between flips, which is what a pointer's motion is.
+    #[allow(deprecated)]
+    pub fn show_cursor(&mut self, name: &str, plane: &crate::cursor::Plane, at: (i32, i32)) -> bool {
+        use smithay::reexports::drm::control::Device as _;
+        let Some((cw, ch)) = self.cursor_size else { return false };
+        if plane.size.0 > cw || plane.size.1 > ch {
+            return false;
+        }
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return false };
+        if o.cursor.is_none() {
+            use smithay::reexports::gbm::{BufferObjectFlags, Format};
+            match self.gbm.create_buffer_object::<()>(cw, ch, Format::Argb8888, BufferObjectFlags::CURSOR | BufferObjectFlags::WRITE) {
+                Ok(bo) => o.cursor = Some(bo),
+                Err(e) => {
+                    log::warn!("cursor plane buffer: {e}; drawn with the frames");
+                    self.cursor_size = None;
+                    return false;
+                }
+            }
+        }
+        let bo = o.cursor.as_mut().expect("made above");
+        if o.cursor_shape != Some(plane.key) || o.cursor_at.is_none() {
+            // The shape in the corner of the plane's buffer, clear around.
+            let mut pixels = vec![0u8; (cw * ch * 4) as usize];
+            for y in 0..plane.size.1 as usize {
+                let from = y * plane.size.0 as usize * 4;
+                let to = y * cw as usize * 4;
+                pixels[to..to + plane.size.0 as usize * 4].copy_from_slice(&plane.bgra[from..from + plane.size.0 as usize * 4]);
+            }
+            let set = bo.write(&pixels).map_err(|e| e.to_string()).and_then(|()| self.drm.set_cursor2(o.crtc, Some(&*bo), plane.hot).map_err(|e| e.to_string()));
+            if let Err(e) = set {
+                log::warn!("cursor plane on {name}: {e}; drawn with the frames");
+                self.cursor_size = None;
+                return false;
+            }
+            o.cursor_shape = Some(plane.key);
+        }
+        if o.cursor_at != Some(at) {
+            if let Err(e) = self.drm.move_cursor(o.crtc, at) {
+                log::warn!("cursor plane on {name}: {e}; drawn with the frames");
+                self.cursor_size = None;
+                return false;
+            }
+            o.cursor_at = Some(at);
+        }
+        true
+    }
+
+    /// A monitor's cursor plane emptied.
+    #[allow(deprecated)]
+    pub fn hide_cursor(&mut self, name: &str) {
+        use smithay::reexports::drm::control::Device as _;
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return };
+        if o.cursor_at.take().is_some() || o.cursor_shape.is_some() {
+            let _ = self.drm.set_cursor2::<smithay::reexports::gbm::BufferObject<()>>(o.crtc, None, (0, 0));
+            o.cursor_shape = None;
+        }
     }
 
     /// The monitors driven, in the order they were found.

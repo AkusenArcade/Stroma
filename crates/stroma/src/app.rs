@@ -132,6 +132,8 @@ pub struct App {
     pub workspaces: crate::workspaces::Workspaces,
     /// `linux-drm-syncobj-v1`, where the kernel can wait on its points.
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// The pointer is on the monitors' cursor planes, not in the frames.
+    pub cursor_on_planes: bool,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -236,6 +238,7 @@ impl App {
             foreign_toplevels: Default::default(),
             workspaces: Default::default(),
             syncobj,
+            cursor_on_planes: false,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -836,8 +839,9 @@ impl App {
             self.arrange();
             return;
         }
-        // The pointer is Stroma's to draw: it moved, a frame shows it.
-        if !matches!(self.cursor.status, smithay::input::pointer::CursorImageStatus::Hidden) {
+        // The pointer is Stroma's to draw: it moved, its cursor plane goes
+        // with it, or else a frame shows it.
+        if !self.place_cursor() && !matches!(self.cursor.status, smithay::input::pointer::CursorImageStatus::Hidden) {
             self.layers_dirty = true;
             self.backend.redraw();
         }
@@ -1354,7 +1358,8 @@ impl App {
 
     /// A head's frame drawn where its backend shows it.
     fn draw_head(&mut self, head: usize, now: Instant) {
-        let list = self.composed(head, true);
+        let cursor = !self.cursor_on_planes;
+        let list = self.composed(head, cursor);
         let (w, h) = self.heads[head].size;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();

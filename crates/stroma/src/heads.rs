@@ -241,6 +241,7 @@ impl App {
         }
         self.work_area();
         self.arrange();
+        self.place_cursor();
         self.layers_dirty = true;
         self.backend.redraw();
     }

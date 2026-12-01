@@ -106,7 +106,102 @@ impl Cursor {
     }
 }
 
+/// The pointer as a monitor's cursor plane shows it: premultiplied ARGB
+/// (B, G, R, A bytes), at the size it is drawn, its hotspot in it.
+pub struct Plane {
+    pub key: u64,
+    pub size: (u32, u32),
+    pub hot: (i32, i32),
+    pub bgra: Vec<u8>,
+}
+
+/// What the cursor planes are to show.
+pub enum OnPlane {
+    Hidden,
+    Shape(Plane),
+    /// A client's own cursor surface: drawn with the frame instead.
+    Drawn,
+}
+
+impl Cursor {
+    /// The pointer for a cursor plane: a theme's shape at the size it is
+    /// drawn (nearest pixel), premultiplied as planes blend.
+    pub fn on_plane(&mut self) -> OnPlane {
+        match self.status.clone() {
+            CursorImageStatus::Hidden => OnPlane::Hidden,
+            CursorImageStatus::Surface(_) => OnPlane::Drawn,
+            CursorImageStatus::Named(icon) => {
+                let Some(s) = self.shape(icon) else { return OnPlane::Hidden };
+                let (w, h) = ((s.drawn.0.round() as u32).max(1), (s.drawn.1.round() as u32).max(1));
+                let (tw, th) = (s.texture.0.max(1), s.texture.1.max(1));
+                let mut bgra = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let (sx, sy) = ((x * tw / w).min(tw - 1), (y * th / h).min(th - 1));
+                        let i = ((sy * tw + sx) * 4) as usize;
+                        let Some(p) = s.pixels.get(i..i + 4) else { continue };
+                        let a = u32::from(p[3]);
+                        let pre = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
+                        let o = ((y * w + x) * 4) as usize;
+                        bgra[o..o + 4].copy_from_slice(&[pre(p[2]), pre(p[1]), pre(p[0]), p[3]]);
+                    }
+                }
+                OnPlane::Shape(Plane { key: s.key, size: (w, h), hot: (s.hot.0.round() as i32, s.hot.1.round() as i32), bgra })
+            }
+        }
+    }
+}
+
 impl App {
+    /// The pointer on the monitors' cursor planes, where the backend has
+    /// them: each head's shows it where the pointer is on it, the others
+    /// hide theirs. True when the planes show it (the frame then leaves it
+    /// out, and a pointer's motion needs no frame).
+    pub fn place_cursor(&mut self) -> bool {
+        if !self.backend.has_cursor_planes() {
+            // None (any more): the frames draw it again.
+            if std::mem::take(&mut self.cursor_on_planes) {
+                self.layers_dirty = true;
+                self.backend.redraw();
+            }
+            return false;
+        }
+        let shape = self.cursor.on_plane();
+        let head = self.pointer_head();
+        let names: Vec<(String, (i32, i32))> = self
+            .heads
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let (x, y) = h.local(self.pointer.0, self.pointer.1);
+                (if i == head { h.name.clone() } else { String::new() }, (x.floor() as i32, y.floor() as i32))
+            })
+            .collect();
+        let all: Vec<String> = self.heads.iter().map(|h| h.name.clone()).collect();
+        let crate::backend::Backend::Tty(t) = &mut self.backend else { return false };
+        let shown = match &shape {
+            OnPlane::Drawn => false,
+            OnPlane::Hidden => true,
+            OnPlane::Shape(p) => {
+                let at = names[head].1;
+                t.show_cursor(&all[head], p, (at.0 - p.hot.0, at.1 - p.hot.1))
+            }
+        };
+        for (i, name) in all.iter().enumerate() {
+            if i != head || !shown || matches!(shape, OnPlane::Hidden) {
+                t.hide_cursor(name);
+            }
+        }
+        let was = self.cursor_on_planes;
+        self.cursor_on_planes = shown;
+        // From planes to drawn or back: the frames show it, or stop to.
+        if was != shown {
+            self.layers_dirty = true;
+            self.backend.redraw();
+        }
+        shown
+    }
+
     /// The pointer drawn at its place on a head, over everything: on each
     /// head, so one crossing an edge shows on both sides of it.
     pub fn draw_cursor(&mut self, list: &mut DrawList, head: usize) {
@@ -167,7 +262,9 @@ impl App {
             self.cursor.parts.clear();
         }
         self.cursor.status = status;
-        self.layers_dirty = true;
-        self.backend.redraw();
+        if !self.place_cursor() {
+            self.layers_dirty = true;
+            self.backend.redraw();
+        }
     }
 }

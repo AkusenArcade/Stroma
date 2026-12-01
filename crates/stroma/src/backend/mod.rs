@@ -87,6 +87,11 @@ impl Backend {
         }
     }
 
+    /// Monitors with cursor planes the pointer can go on (a terminal's).
+    pub fn has_cursor_planes(&self) -> bool {
+        matches!(self, Backend::Tty(t) if t.has_cursor_planes())
+    }
+
     pub fn flush(&self) {
         if let Backend::Nested(n) = self {
             n.flush();
