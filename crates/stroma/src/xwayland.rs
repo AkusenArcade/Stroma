@@ -13,7 +13,10 @@
 use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Rectangle},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    wayland::{
+        selection::SelectionTarget,
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
         xwm::{Reorder, ResizeEdge, XwmId},
@@ -287,6 +290,49 @@ impl XwmHandler for App {
         if window.is_override_redirect() {
             self.layers_dirty = true;
             self.backend.redraw();
+        }
+    }
+
+    // The clipboard and the primary selection, X11 to Wayland: an X11
+    // window holding the keys may read what Wayland's clients offer; what
+    // an X11 client offers becomes the seat's selection (Stroma's own,
+    // read back through Xwayland when a Wayland client pastes).
+    fn allow_selection_access(&mut self, xwm: XwmId, _: SelectionTarget) -> bool {
+        let focus = self.server.seat.get_keyboard().and_then(|k| k.current_focus());
+        matches!(focus, Some(crate::focus::Focus::X11(x, _)) if x.xwm_id() == Some(xwm))
+    }
+
+    fn send_selection(&mut self, _: XwmId, selection: SelectionTarget, mime_type: String, fd: std::os::fd::OwnedFd) {
+        use smithay::wayland::selection::{data_device::request_data_device_client_selection, primary_selection::request_primary_client_selection};
+        let seat = &self.server.seat;
+        let sent = match selection {
+            SelectionTarget::Clipboard => request_data_device_client_selection(seat, mime_type, fd).map_err(|e| e.to_string()),
+            SelectionTarget::Primary => request_primary_client_selection(seat, mime_type, fd).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = sent {
+            log::warn!("selection not sent to X11: {e}");
+        }
+    }
+
+    fn new_selection(&mut self, _: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        use smithay::wayland::selection::{data_device::set_data_device_selection, primary_selection::set_primary_selection};
+        let (dh, seat) = (&self.server.handle, &self.server.seat);
+        match selection {
+            SelectionTarget::Clipboard => set_data_device_selection(dh, seat, mime_types, ()),
+            SelectionTarget::Primary => set_primary_selection(dh, seat, mime_types, ()),
+        }
+    }
+
+    fn cleared_selection(&mut self, _: XwmId, selection: SelectionTarget) {
+        use smithay::wayland::selection::{
+            data_device::{clear_data_device_selection, current_data_device_selection_userdata},
+            primary_selection::{clear_primary_selection, current_primary_selection_userdata},
+        };
+        let (dh, seat) = (&self.server.handle, &self.server.seat);
+        match selection {
+            SelectionTarget::Clipboard if current_data_device_selection_userdata(seat).is_some() => clear_data_device_selection(dh, seat),
+            SelectionTarget::Primary if current_primary_selection_userdata(seat).is_some() => clear_primary_selection(dh, seat),
+            _ => {}
         }
     }
 

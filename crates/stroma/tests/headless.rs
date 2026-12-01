@@ -1433,6 +1433,45 @@ fn an_x11_window_fullscreen_from_the_start_is() {
     assert_eq!(full(&s), Some(false));
 }
 
+/// The clipboard both ways between X11 and Wayland: what an X11 program
+/// copies a Wayland one pastes, and what a Wayland one copies an X11
+/// window holding the keys pastes (Steam's fields, 2026-12-01).
+#[test]
+fn the_clipboard_goes_both_ways_between_x11_and_wayland() {
+    let has = |p: &str| std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(p).is_file()));
+    if !has("wl-copy") || !has("wl-paste") {
+        return;
+    }
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let wayland = |s: &Stroma, prog: &str, args: &[&str]| {
+        Command::new(prog)
+            .args(args)
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &s.dir)
+            .env("WAYLAND_DISPLAY", &s.display)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("started")
+    };
+    // X11 to Wayland.
+    let x = s.client_x11(&display, &["--copy", "from X11"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let out = wayland(&s, "wl-paste", &["--no-newline"]).wait_with_output().expect("pasted");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "from X11", "wl-paste said {:?}", String::from_utf8_lossy(&out.stderr));
+    s.act(Action::CloseWindow(None));
+    x.wait_for("closed", Duration::from_secs(5));
+    // Wayland to X11: copied, then pasted in an X11 window with the keys.
+    let mut copier = wayland(&s, "wl-copy", &["--foreground", "from Wayland"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let x = s.client_x11(&display, &["--paste"]);
+    let pasted = x.wait_for("pasted", Duration::from_secs(10));
+    let _ = copier.kill();
+    assert_eq!(pasted, "pasted from Wayland");
+}
+
 /// A menu painted again shows its new picture: Xwayland sends it once the
 /// menu's surface is told it may draw, and a menu never told stayed at its
 /// first picture (Steam's menus all black, 2026-12-01).

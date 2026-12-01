@@ -349,10 +349,55 @@ fn x11(args: &[String]) {
     }
     conn.map_window(win).expect("mapped");
     conn.flush().expect("flushed");
+    // `--copy TEXT`: TEXT on the clipboard, offered as UTF8_STRING; `--paste`:
+    // the clipboard asked for as UTF8_STRING a moment after mapping, and
+    // printed (`pasted TEXT`).
+    let atom = |name: &[u8]| conn.intern_atom(false, name).expect("asked").reply().expect("an atom").atom;
+    let (clipboard, utf8, targets, into) = (atom(b"CLIPBOARD"), atom(b"UTF8_STRING"), atom(b"TARGETS"), atom(b"STROMA_PASTE"));
+    let copy = value("--copy");
+    if copy.is_some() {
+        conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME).expect("owned");
+        conn.flush().expect("flushed");
+        println!("x11 copied");
+    }
+    let paste = args.iter().any(|a| a == "--paste");
     loop {
         match conn.wait_for_event().expect("an event") {
+            Event::SelectionRequest(r) => {
+                let text = copy.clone().unwrap_or_default();
+                let ok = if r.target == targets {
+                    conn.change_property32(PropMode::REPLACE, r.requestor, r.property, AtomEnum::ATOM, &[targets, utf8]).expect("told");
+                    true
+                } else if r.target == utf8 {
+                    conn.change_property8(PropMode::REPLACE, r.requestor, r.property, utf8, text.as_bytes()).expect("given");
+                    true
+                } else {
+                    false
+                };
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: r.time,
+                    requestor: r.requestor,
+                    selection: r.selection,
+                    target: r.target,
+                    property: if ok { r.property } else { x11rb::NONE },
+                };
+                conn.send_event(false, r.requestor, EventMask::NO_EVENT, notify).expect("notified");
+                conn.flush().expect("flushed");
+            }
+            Event::SelectionNotify(n) if n.property != x11rb::NONE => {
+                let got = conn.get_property(true, win, into, AtomEnum::ANY, 0, 1 << 20).expect("asked").reply().expect("the text");
+                println!("pasted {}", String::from_utf8_lossy(&got.value));
+            }
+            Event::SelectionNotify(_) => println!("pasted nothing"),
             Event::MapNotify(_) => {
                 println!("x11 mapped");
+                if paste {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    conn.convert_selection(win, clipboard, utf8, into, x11rb::CURRENT_TIME).expect("asked");
+                    conn.flush().expect("flushed");
+                }
                 // `--repaint COLOUR`: painted again a moment after, as a
                 // menu does when the pointer moves over an item.
                 if let Some(c) = value("--repaint").and_then(|c| u32::from_str_radix(&c, 16).ok()) {

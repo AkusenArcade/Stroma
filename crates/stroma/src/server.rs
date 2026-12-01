@@ -319,8 +319,27 @@ impl SeatHandler for App {
     }
 }
 
+// A Wayland client's clipboard or primary selection offered to X11 too,
+// and read for an X11 client that pastes it (crate::xwayland for the other
+// way).
 impl SelectionHandler for App {
     type SelectionUserData = ();
+
+    fn new_selection(&mut self, ty: smithay::wayland::selection::SelectionTarget, source: Option<smithay::wayland::selection::SelectionSource>, _: Seat<App>) {
+        if let Some(xwm) = self.xwm.as_mut()
+            && let Err(e) = xwm.new_selection(ty, source.map(|s| s.mime_types()))
+        {
+            log::warn!("selection not offered to X11: {e}");
+        }
+    }
+
+    fn send_selection(&mut self, ty: smithay::wayland::selection::SelectionTarget, mime_type: String, fd: OwnedFd, _: Seat<App>, _: &()) {
+        if let Some(xwm) = self.xwm.as_mut()
+            && let Err(e) = xwm.send_selection(ty, mime_type, fd, self.server.events.clone())
+        {
+            log::warn!("selection not read from X11: {e}");
+        }
+    }
 }
 impl DataDeviceHandler for App {
     fn data_device_state(&self) -> &DataDeviceState {
