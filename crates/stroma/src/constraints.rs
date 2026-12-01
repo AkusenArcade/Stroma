@@ -64,6 +64,10 @@ impl App {
     /// hold once the pointer is inside its region.
     pub fn constrain_pointer(&mut self) {
         let Some((surface, at)) = self.pointer_focus.clone() else { return };
+        // Let go by hand: not taken again until the window is pressed.
+        if self.released.as_ref() == Some(&surface) {
+            return;
+        }
         let Some(pointer) = self.server.seat.get_pointer() else { return };
         let local = (self.pointer.0 - at.0, self.pointer.1 - at.1);
         with_pointer_constraint(&surface, &pointer, |c| {
@@ -89,5 +93,49 @@ impl App {
             pointer.set_location(self.pointer.into());
         }
         self.place_cursor();
+    }
+
+    /// Mod+Escape (or `release-pointer`): whatever the window under the
+    /// pointer or holding the keys has taken is let go: its pointer lock or
+    /// confinement, its shortcuts inhibited. A game that holds the pointer
+    /// can always be left. Pressing the window gives them back.
+    pub fn release_pointer(&mut self) {
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        if let Some((surface, _)) = self.pointer_focus.clone()
+            && let Some(pointer) = self.server.seat.get_pointer()
+        {
+            with_pointer_constraint(&surface, &pointer, |c| {
+                if let Some(c) = c
+                    && c.is_active()
+                {
+                    c.deactivate();
+                }
+            });
+            self.released = Some(surface);
+        }
+        let keys = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface());
+        if let Some(surface) = keys
+            && let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&surface)
+        {
+            i.inactivate();
+            if self.released.is_none() {
+                self.released = Some(surface);
+            }
+        }
+        log::info!("pointer and keys released");
+    }
+
+    /// A press on a window: what was released from it is its again.
+    pub fn press_takes_back(&mut self) {
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        let Some(released) = self.released.take() else { return };
+        if self.pointer_focus.as_ref().is_some_and(|(s, _)| *s != released) {
+            self.released = Some(released);
+            return;
+        }
+        if let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&released) {
+            i.activate();
+        }
+        self.constrain_pointer();
     }
 }

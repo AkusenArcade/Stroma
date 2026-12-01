@@ -84,6 +84,9 @@ pub enum Action {
     EnterMode(String),
     LeaveMode,
     ReloadConfig,
+    /// The pointer and the keys let go by the window holding them (a
+    /// game's locked pointer, its shortcuts inhibited) until it is pressed.
+    ReleasePointer,
 }
 
 impl Action {
@@ -109,6 +112,7 @@ impl Action {
             Action::EnterMode(_) => "enter-mode",
             Action::LeaveMode => "leave-mode",
             Action::ReloadConfig => "reload-config",
+            Action::ReleasePointer => "release-pointer",
         }
     }
 }
@@ -165,6 +169,7 @@ impl FromStr for Action {
             "enter-mode" => Ok(Action::EnterMode(text("a mode's name")?)),
             "leave-mode" => none(Action::LeaveMode),
             "reload-config" => none(Action::ReloadConfig),
+            "release-pointer" => none(Action::ReleasePointer),
             _ => Err(format!("no action `{word}`")),
         }
     }

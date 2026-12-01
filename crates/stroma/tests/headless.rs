@@ -369,6 +369,31 @@ fn a_locked_pointer_stays_and_tells_each_movement() {
     assert!(!rest.iter().any(|l| l.starts_with("motion") || l.starts_with("pointer unlocked")), "a locked pointer moved: {rest:?}");
 }
 
+/// Mod+Escape always frees a locked pointer, and a press on the window
+/// gives it back: a game holding the pointer can always be left.
+#[test]
+fn mod_escape_frees_a_locked_pointer_until_the_window_is_pressed() {
+    const ESCAPE: u32 = 1;
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start();
+    let game = s.client(&["--lock-pointer"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    s.input(Input::Motion { x: w.rect[0] + w.rect[2] / 2.0, y: w.rect[1] + w.rect[3] / 2.0 });
+    game.wait_for("pointer locked", Duration::from_secs(5));
+    s.key(SUPER, true);
+    s.key(ESCAPE, true);
+    s.key(ESCAPE, false);
+    s.key(SUPER, false);
+    game.wait_for("pointer unlocked", Duration::from_secs(5));
+    // Free: the pointer moves, and moving over the window does not lock it.
+    s.input(Input::Relative { dx: 10.0, dy: 0.0, ux: 10.0, uy: 0.0 });
+    game.wait_for("motion", Duration::from_secs(5));
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    game.wait_for("pointer locked", Duration::from_secs(5));
+}
+
 /// A layer surface over the windows that asks for the keyboard after it
 /// is shown (`on_demand`, as Bioma's launcher does when its field takes the
 /// keys) gets it without being pressed, and gives it back when a window is

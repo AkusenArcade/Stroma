@@ -97,6 +97,9 @@ pub struct App {
     /// The surface the pointer is over, and its corner in the layout:
     /// what a pointer constraint holds the pointer to.
     pub pointer_focus: Option<(WlSurface, (f64, f64))>,
+    /// A surface whose pointer constraint and shortcut inhibitor were let
+    /// go (Mod+Escape), until it is pressed.
+    pub released: Option<WlSurface>,
     /// A floating window moved by hand (Mod and the left button): which,
     /// and where the pointer was.
     dragging: Option<(WindowId, (f64, f64))>,
@@ -231,6 +234,7 @@ impl App {
             next_window: 0,
             pointer: (0.0, 0.0),
             pointer_focus: None,
+            released: None,
             dragging: None,
             stacked: Vec::new(),
             exit: false,
@@ -932,6 +936,12 @@ impl App {
                     return FilterResult::Intercept(Took::End);
                 }
             }
+            // Mod+Escape always, whatever a window inhibits or binds say:
+            // the pointer and keys let go by a window that holds them.
+            let held_mod = if app.backend.mod_key() == mods::ALT { m.alt && !m.logo } else { m.logo && !m.alt };
+            if held_mod && !m.ctrl && !m.shift && !app.lock.is_locked() && h.raw_latin_sym_or_raw_current_sym() == Some(Keysym::Escape) {
+                return FilterResult::Intercept(Took::Bind(Action::ReleasePointer));
+            }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
             match app.bound(m, sym) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
@@ -1083,6 +1093,9 @@ impl App {
                 }
             }
         }
+        if pressed {
+            self.press_takes_back();
+        }
         if let Some(p) = self.server.seat.get_pointer() {
             let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
             p.button(self, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state });
@@ -1212,6 +1225,7 @@ impl App {
             }
             Action::LeaveMode => self.mode = None,
             Action::ReloadConfig => self.reload_config(),
+            Action::ReleasePointer => self.release_pointer(),
         }
         // A window chosen from the keyboard takes the keys from a layer
         // surface that had them.
