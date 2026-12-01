@@ -151,7 +151,9 @@ impl Dispatch<StromaSceneManagerV1, ()> for App {
                     d.forget(kind, (u64::from(key_hi) << 32) | u64::from(key_lo));
                 }
             }
-            Request::Timing { name, duration, x1, y1, x2, y2 } => app.motion.told(&name, duration, [x1, y1, x2, y2]),
+            Request::Timing { name, duration, x1, y1, x2, y2, stiffness, damping, mass } => {
+                app.motion.told(&name, duration, [x1, y1, x2, y2], [stiffness, damping, mass]);
+            }
             Request::Destroy => {}
         }
     }

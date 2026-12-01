@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use genoma_core::timing::{Curve, Timing};
+use genoma_core::timing::{Curve, Spring, Timing};
 use genoma_render::{Fonts, Renderer};
 use genoma_scene::{Kind, NodeId, Role, Scene, Value, schema::Prop};
 use smithay::{
@@ -460,11 +460,21 @@ impl App {
         self.unlist_window(surface);
         self.opening.remove(&id);
         self.space.close(id);
-        // The content leaves where it stood, over the closing time; its
-        // picture is kept until then, the frame let go after (`frame`).
+        // The opening the other way: the window goes back into the pointer
+        // as its content leaves, over the closing time; its picture is kept
+        // until then, the frame let go after (`frame`).
         let close = self.motion.close;
-        let _ = self.scene.set(w.frame, Prop::Opacity, Value::Number(0.0), Some(close));
-        self.closing.push((w.frame, surface.clone(), Instant::now() + Duration::from_secs_f64(close.duration + close.delay)));
+        let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
+        let s = &mut self.scene;
+        num(s, w.frame, Prop::OffsetX, x - 20.0, Some(close));
+        num(s, w.frame, Prop::OffsetY, y - 14.0, Some(close));
+        num(s, w.frame, Prop::Width, 40.0, Some(close));
+        num(s, w.frame, Prop::Height, 28.0, Some(close));
+        let _ = s.set(w.frame, Prop::Opacity, Value::Number(0.0), Some(close));
+        // A spring has no duration: it is given the time a critically damped
+        // one takes to come within a pixel in a thousand.
+        let lasts = close.spring.map_or(close.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
+        self.closing.push((w.frame, surface.clone(), Instant::now() + Duration::from_secs_f64(lasts + close.delay)));
         self.order();
         self.focus_keyboard();
         self.arrange();
@@ -1280,7 +1290,9 @@ impl App {
 /// How long Stroma's own motion takes. Bioma's timing set is the measure
 /// (`window_open`, `window_close`, `window_move`, told over stroma-scene-v1
 /// when Bioma runs); until it is told, the same values as Bioma's own: a
-/// cell's opening and closing, and its tissue making room.
+/// cell's opening and closing, and for windows making room and the camera
+/// going along its line a critically damped spring (Umbriel's, stiffness
+/// 800): no jolt at the start, and a motion redirected keeps its speed.
 #[derive(Clone, Copy, Debug)]
 pub struct Motion {
     pub open: Timing,
@@ -1293,20 +1305,25 @@ impl Default for Motion {
         let t = |ms: f64, [x1, y1, x2, y2]: [f64; 4]| Timing { duration: ms / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring: None };
         // Bioma's open_flat (a large form does not overshoot) and close.
         let (flat, close) = ([0.2, 0.9, 0.3, 1.0], [0.5, 0.0, 0.9, 0.5]);
-        Motion { open: t(250.0, flat), close: t(150.0, close), moving: t(220.0, flat) }
+        let spring = Spring { stiffness: 800.0, damping: 2.0 * 800f64.sqrt(), mass: 1.0 };
+        Motion { open: t(250.0, flat), close: t(150.0, close), moving: Timing { spring: Some(spring), ..t(0.0, flat) } }
     }
 }
 
 impl Motion {
     /// An entry the shell told (`timing` in stroma-scene-v1).
-    pub fn told(&mut self, name: &str, ms: u32, [x1, y1, x2, y2]: [f64; 4]) {
-        let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring: None };
+    pub fn told(&mut self, name: &str, ms: u32, [x1, y1, x2, y2]: [f64; 4], [stiffness, damping, mass]: [f64; 3]) {
+        let spring = (stiffness > 0.0).then_some(Spring { stiffness, damping, mass: if mass > 0.0 { mass } else { 1.0 } });
+        let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring };
         match name {
             "window_open" => self.open = t,
             "window_close" => self.close = t,
             "window_move" => self.moving = t,
             _ => return,
         }
-        log::info!("timing: {name} {ms} ms, as the shell says");
+        match spring {
+            Some(s) => log::info!("timing: {name} a spring ({} / {:.1}), as the shell says", s.stiffness, s.damping),
+            None => log::info!("timing: {name} {ms} ms, as the shell says"),
+        }
     }
 }
