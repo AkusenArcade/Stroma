@@ -373,7 +373,7 @@ impl App {
         let room = room.and_then(|n| self.space.room_named(&n));
         self.space.set_active_monitor(self.monitor);
         if floating {
-            let size = size.map(|[w, h]| Size { w, h }).or(fixed.then(|| Size { w: max.w as f64, h: max.h as f64 }));
+            let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.w as f64, h: max.h as f64 }));
             // Without a size of the rule's, the client chooses: told none.
             let placeholder = size.unwrap_or(Size { w: self.size.0 as f64 * 0.5, h: self.size.1 as f64 * 0.5 });
             match room {
