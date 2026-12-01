@@ -309,6 +309,16 @@ impl Tty {
                     Ok(_) if !active => {}
                     Ok(fence) => match o.surface.queue_buffer(fence.map(|f| SyncPoint::from(FrameFence(f))), None, ()) {
                         Ok(()) => o.waiting = true,
+                        // Switched to another terminal: logind takes the
+                        // device back a moment before the session is told
+                        // it is paused, and a frame finishing then cannot
+                        // be shown. The buffers are made again when it
+                        // comes back.
+                        Err(smithay::backend::drm::GbmBufferedSurfaceError::DrmError(smithay::backend::drm::DrmError::Access(a)))
+                            if a.source.kind() == std::io::ErrorKind::PermissionDenied =>
+                        {
+                            log::debug!("frame on {name} not shown: the terminal was switched away");
+                        }
                         Err(e) => log::error!("frame on {name}: {e}"),
                     },
                     Err(e) => log::error!("frame on {name}: {e}"),
