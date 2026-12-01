@@ -36,6 +36,9 @@ struct Win {
     mapped: bool,
     /// The size last asked of the client.
     asked: Option<(i32, i32)>,
+    /// The surfaces its last picture was made of (the root and its
+    /// subsurfaces): what it takes with it when it leaves.
+    parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -89,9 +92,9 @@ pub struct App {
     pub motion: Motion,
     /// Windows mapped and not arranged yet: they grow over `motion.open`.
     opening: HashSet<WindowId>,
-    /// Closed windows whose content is still leaving: their frame, their
-    /// surface (its picture kept until then) and when they go.
-    closing: Vec<(NodeId, WlSurface, Instant)>,
+    /// Windows leaving the screen: their frame, the pictures it still
+    /// shows (kept until then) and when they go.
+    closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
     /// For `stats`: frames, render time summed, since when, and the late
@@ -229,7 +232,7 @@ impl App {
             stacked: Vec::new(),
             exit: false,
             start: Instant::now(),
-            motion: Motion::default(),
+            motion: Motion::default().slowed(),
             opening: HashSet::new(),
             closing: Vec::new(),
             frames: 0,
@@ -345,6 +348,13 @@ impl App {
     pub fn window_opened(&mut self, toplevel: ToplevelSurface) {
         self.next_window += 1;
         let id = self.next_window;
+        let frame = self.new_frame();
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new() });
+        self.order();
+    }
+
+    /// A window's frame, not shown until its first picture.
+    fn new_frame(&mut self) -> NodeId {
         let s = &mut self.scene;
         let frame = s.create(Kind::Capsule, Role::None);
         overlay(s, frame);
@@ -352,10 +362,12 @@ impl App {
         col(s, frame, Prop::RimTop, RIM);
         col(s, frame, Prop::RimBottom, LINE);
         num(s, frame, Prop::Radius, 18.0, None);
+        // Said, so that leaving fades from it: a value never set is not
+        // animated from, it is jumped to.
+        num(s, frame, Prop::Opacity, 1.0, None);
         let _ = s.set(frame, Prop::Clip, Value::Bool(true), None);
         let _ = s.set(frame, Prop::Present, Value::Bool(false), None);
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None });
-        self.order();
+        frame
     }
 
     /// A new window's place, decided at its first commit, when its program,
@@ -460,24 +472,58 @@ impl App {
         self.unlist_window(surface);
         self.opening.remove(&id);
         self.space.close(id);
-        // The opening the other way: the window goes back into the pointer
-        // as its content leaves, over the closing time; its picture is kept
-        // until then, the frame let go after (`frame`).
-        let close = self.motion.close;
-        let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
-        let s = &mut self.scene;
-        num(s, w.frame, Prop::OffsetX, x - 20.0, Some(close));
-        num(s, w.frame, Prop::OffsetY, y - 14.0, Some(close));
-        num(s, w.frame, Prop::Width, 40.0, Some(close));
-        num(s, w.frame, Prop::Height, 28.0, Some(close));
-        let _ = s.set(w.frame, Prop::Opacity, Value::Number(0.0), Some(close));
-        // A spring has no duration: it is given the time a critically damped
-        // one takes to come within a pixel in a thousand.
-        let lasts = close.spring.map_or(close.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
-        self.closing.push((w.frame, surface.clone(), Instant::now() + Duration::from_secs_f64(lasts + close.delay)));
+        if !w.mapped {
+            // Already left, at its unmapping, or never shown.
+            self.scene.remove(w.frame);
+            self.surfaces.forget_surface(&self.renderer, surface);
+            self.order();
+            self.focus_keyboard();
+            self.arrange();
+            return;
+        }
+        self.leave(w.frame, &w.parts);
+        self.surfaces.forget_surface(&self.renderer, surface);
         self.order();
         self.focus_keyboard();
         self.arrange();
+    }
+
+    /// A mapped window's client took its picture away (unmapped it): it
+    /// leaves as a closed one does, and a frame of its own waits for it to
+    /// be shown again.
+    fn window_unmapped(&mut self, id: WindowId, root: &WlSurface) {
+        let frame = self.new_frame();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let (old, parts) = (std::mem::replace(&mut w.frame, frame), std::mem::take(&mut w.parts));
+        w.images.clear();
+        w.mapped = false;
+        w.asked = None;
+        self.unlist_window(root);
+        self.opening.remove(&id);
+        self.space.close(id);
+        self.leave(old, &parts);
+        self.order();
+        self.focus_keyboard();
+        self.arrange();
+    }
+
+    /// A window's frame leaving: the opening the other way, back into the
+    /// pointer as its content fades, over the closing time. The pictures it
+    /// shows are kept until it has gone (`sweep_closing`).
+    fn leave(&mut self, frame: NodeId, parts: &[smithay::reexports::wayland_server::backend::ObjectId]) {
+        let kept = self.surfaces.detach(parts);
+        let close = self.motion.close;
+        let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
+        let s = &mut self.scene;
+        num(s, frame, Prop::OffsetX, x - 20.0, Some(close));
+        num(s, frame, Prop::OffsetY, y - 14.0, Some(close));
+        num(s, frame, Prop::Width, 40.0, Some(close));
+        num(s, frame, Prop::Height, 28.0, Some(close));
+        num(s, frame, Prop::Opacity, 0.0, Some(close));
+        // A spring has no duration: it is given the time a critically damped
+        // one takes to come within a pixel in a thousand.
+        let lasts = close.spring.map_or(close.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
+        self.closing.push((frame, kept, Instant::now() + Duration::from_secs_f64(lasts + close.delay)));
     }
 
     /// The closed windows whose content has left, let go.
@@ -489,9 +535,9 @@ impl App {
         if gone.is_empty() {
             return;
         }
-        for (frame, surface, _) in gone {
+        for (frame, kept, _) in gone {
             self.scene.remove(frame);
-            self.surfaces.forget_surface(&self.renderer, &surface);
+            self.surfaces.release(&self.renderer, kept);
         }
         self.order();
     }
@@ -522,7 +568,14 @@ impl App {
         let off = geometry.map_or((0.0, 0.0), |g| (g.loc.x as f32, g.loc.y as f32));
         let parts = self.surfaces.committed(&self.renderer, root, off);
         log::trace!("window {id}: commit, {} parts", parts.len());
+        if parts.is_empty() && self.windows[&id].mapped {
+            self.window_unmapped(id, root);
+            return;
+        }
         let win = self.windows.get_mut(&id).expect("found above");
+        if !parts.is_empty() {
+            win.parts = parts.iter().map(|p| p.surface.clone()).collect();
+        }
         while win.images.len() < parts.len() {
             let n = self.scene.create(Kind::Image, Role::None);
             overlay(&mut self.scene, n);
@@ -1311,14 +1364,20 @@ impl Default for Motion {
 }
 
 impl Motion {
+    /// `STROMA_SLOW=N`: every motion N times slower, to see what it does
+    /// (a debugging aid).
+    pub fn slowed(self) -> Motion {
+        Motion { open: slow(self.open), close: slow(self.close), moving: slow(self.moving) }
+    }
+
     /// An entry the shell told (`timing` in stroma-scene-v1).
     pub fn told(&mut self, name: &str, ms: u32, [x1, y1, x2, y2]: [f64; 4], [stiffness, damping, mass]: [f64; 3]) {
         let spring = (stiffness > 0.0).then_some(Spring { stiffness, damping, mass: if mass > 0.0 { mass } else { 1.0 } });
         let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring };
         match name {
-            "window_open" => self.open = t,
-            "window_close" => self.close = t,
-            "window_move" => self.moving = t,
+            "window_open" => self.open = slow(t),
+            "window_close" => self.close = slow(t),
+            "window_move" => self.moving = slow(t),
             _ => return,
         }
         match spring {
@@ -1326,4 +1385,16 @@ impl Motion {
             None => log::info!("timing: {name} {ms} ms, as the shell says"),
         }
     }
+}
+
+/// A timing `STROMA_SLOW` times slower.
+fn slow(mut t: Timing) -> Timing {
+    let n = std::env::var("STROMA_SLOW").ok().and_then(|v| v.parse::<f64>().ok()).filter(|n| *n > 0.0).unwrap_or(1.0);
+    t.duration *= n;
+    t.delay *= n;
+    if let Some(s) = &mut t.spring {
+        s.stiffness /= n * n;
+        s.damping /= n;
+    }
+    t
 }

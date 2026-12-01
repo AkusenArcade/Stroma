@@ -980,7 +980,9 @@ fn what_stroma_starts_takes_sigterm() {
 #[test]
 fn a_closed_windows_content_leaves_then_all_rests() {
     const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
-    let mut s = Stroma::start();
+    // Eight times slower: the leaving lasts over a second, long enough
+    // to be seen between two requests.
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("8"))]);
     let c = s.client(&["--colour", "c06040"]);
     s.settle();
     let w = s.windows()[0].clone();
@@ -988,6 +990,13 @@ fn a_closed_windows_content_leaves_then_all_rests() {
     assert_eq!(s.pixel(x, y), ORANGE);
     s.act(Action::CloseWindow(None));
     c.wait_for("closed", Duration::from_secs(5));
+    // The client is gone, its buffers with it: what leaves is the picture
+    // Stroma kept.
+    let shot = s.dir.join("leaving.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let leaving = image::open(&shot).unwrap().to_rgba8();
+    let near = |p: &image::Rgba<u8>| p.0[..3].iter().zip(ORANGE).all(|(a, b)| a.abs_diff(b) < 24);
+    assert!(leaving.pixels().any(near), "the window seen while it leaves");
     s.settle();
     assert_ne!(s.pixel(x, y), ORANGE, "the content has left");
     let r = rest(&s);

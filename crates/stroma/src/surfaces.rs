@@ -2,7 +2,7 @@
 //! (dmabuf) or copied once a commit (shared memory), and given back when
 //! the GPU is done with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use genoma_render::{Renderer, external};
 use smithay::{
@@ -28,11 +28,19 @@ pub struct Shown {
     held: Option<WlBuffer>,
     /// A shared-memory copy's own texture, dropped with it.
     copied: Option<u64>,
+    /// A dmabuf's import, which its client may destroy while a leaving
+    /// window still shows it.
+    import: Option<u64>,
 }
+
+/// Pictures a leaving window keeps until it has left (`Surfaces::detach`).
+pub struct Kept(Vec<Shown>);
 
 /// A surface of a window's tree, where it sits in the window, and what it
 /// shows.
 pub struct Part {
+    /// The surface it is the picture of.
+    pub surface: ObjectId,
     pub at: (f32, f32),
     pub size: (f32, f32),
     pub key: u64,
@@ -41,6 +49,14 @@ pub struct Part {
 
 pub struct Surfaces {
     shown: HashMap<ObjectId, Shown>,
+    /// The last picture of a surface whose client took its buffer away
+    /// (unmapped): kept, in case the window it was is leaving, until the
+    /// surface shows something again or is forgotten.
+    left: HashMap<ObjectId, Shown>,
+    /// Imported buffers a leaving window still shows, and those of them
+    /// whose client has destroyed them meanwhile: dropped once let go.
+    pinned: HashSet<u64>,
+    doomed: HashSet<u64>,
     buffers: HashMap<Dmabuf, u64>,
     next: u64,
     /// Buffers the GPU is done with, given back on the loop.
@@ -49,7 +65,7 @@ pub struct Surfaces {
 
 impl Surfaces {
     pub fn new(done: channel::Sender<WlBuffer>) -> Surfaces {
-        Surfaces { shown: HashMap::new(), buffers: HashMap::new(), next: 0, done }
+        Surfaces { shown: HashMap::new(), left: HashMap::new(), pinned: HashSet::new(), doomed: HashSet::new(), buffers: HashMap::new(), next: 0, done }
     }
 
     fn id(&mut self) -> u64 {
@@ -90,12 +106,44 @@ impl Surfaces {
         if let Ok(d) = get_dmabuf(b)
             && let Some(id) = self.buffers.remove(d)
         {
-            renderer.drop_buffer(id);
+            if self.pinned.contains(&id) {
+                self.doomed.insert(id);
+            } else {
+                renderer.drop_buffer(id);
+            }
+        }
+    }
+
+    /// The pictures of these surfaces taken over by a window leaving the
+    /// screen: theirs until `release`, whatever the client does meanwhile.
+    pub fn detach(&mut self, surfaces: &[ObjectId]) -> Kept {
+        let mut kept = Vec::new();
+        for id in surfaces {
+            if let Some(s) = self.shown.remove(id).or_else(|| self.left.remove(id)) {
+                if let Some(i) = s.import {
+                    self.pinned.insert(i);
+                }
+                kept.push(s);
+            }
+        }
+        Kept(kept)
+    }
+
+    /// Pictures a leaving window has done with.
+    pub fn release(&mut self, renderer: &Renderer, kept: Kept) {
+        for s in kept.0 {
+            if let Some(i) = s.import {
+                self.pinned.remove(&i);
+                if self.doomed.remove(&i) {
+                    renderer.drop_buffer(i);
+                }
+            }
+            self.give_back(renderer, s);
         }
     }
 
     pub fn forget_surface(&mut self, renderer: &Renderer, s: &WlSurface) {
-        if let Some(gone) = self.shown.remove(&s.id()) {
+        for gone in [self.shown.remove(&s.id()), self.left.remove(&s.id())].into_iter().flatten() {
             self.give_back(renderer, gone);
         }
     }
@@ -123,11 +171,17 @@ impl Surfaces {
         let id = surface.id();
         let before = self.shown.remove(&id);
         let BufferAssignment::NewBuffer(buffer) = assigned else {
-            if let Some(b) = before {
-                self.give_back(renderer, b);
+            // Taken away: kept aside, for the window's leaving.
+            if let Some(b) = before
+                && let Some(older) = self.left.insert(id, b)
+            {
+                self.give_back(renderer, older);
             }
             return;
         };
+        if let Some(older) = self.left.remove(&id) {
+            self.give_back(renderer, older);
+        }
         let key = self.id();
         let s = scale.max(1) as f32;
         let shown = if let Ok(d) = get_dmabuf(&buffer).cloned() {
@@ -147,6 +201,7 @@ impl Surfaces {
                         opaque: external::opaque(d.format().code as u32),
                         held: Some(buffer),
                         copied: None,
+                        import: Some(b),
                     }
                 }
                 Err(e) => {
@@ -184,6 +239,7 @@ impl Surfaces {
                 opaque: matches!(format, smithay::reexports::wayland_server::protocol::wl_shm::Format::Xrgb8888),
                 held: None,
                 copied: Some(b),
+                import: None,
             }
         };
         if let Some(b) = before {
@@ -219,7 +275,7 @@ impl Surfaces {
                 let b = self.shown.get(&s.id())?;
                 let to = with_states(s, |st| st.cached_state.get::<ViewportCachedState>().current().dst);
                 let size = to.map_or(b.size, |d| (d.w as f32, d.h as f32));
-                Some(Part { at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque: b.opaque })
+                Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque: b.opaque })
             })
             .collect()
     }
