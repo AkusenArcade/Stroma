@@ -14,6 +14,7 @@
 //! terminals, Ctrl+Alt+Backspace ends Stroma.
 
 use std::{
+    collections::HashMap,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::Duration,
@@ -108,6 +109,15 @@ pub struct Tty {
     waiting: bool,
     /// The seat is ours (not switched away from).
     active: bool,
+    /// The monitor's buffers as the renderer keeps them, by the buffer's
+    /// identity (its dma-buf's device and inode): imported once, not at
+    /// every frame.
+    kept: HashMap<(u64, u64), u64>,
+    next_key: u64,
+    /// A frame on the render thread: the buffer it draws into is queued
+    /// when the renderer says it is done (`drawn`).
+    drawing: bool,
+    drawn: smithay::reexports::calloop::channel::Sender<Result<Duration, String>>,
 }
 
 impl Tty {
@@ -208,11 +218,36 @@ impl Tty {
                         // the monitor in HDR again.
                         plain_colour(&t.drm, t.crtc, t.connector);
                         t.surface.reset_buffers();
+                        // Buffers made again: the old ones let go of.
+                        for (_, key) in t.kept.drain() {
+                            app.renderer.forget_target(key);
+                        }
                         t.active = true;
                         t.waiting = false;
                         t.wanted = true;
                         app.layers_dirty = true;
                     }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        // A frame the render thread has finished: its buffer to the monitor,
+        // at the next vertical blank. The loop went on meanwhile.
+        let (drawn, finished) = smithay::reexports::calloop::channel::channel::<Result<Duration, String>>();
+        events
+            .insert_source(finished, |event, _, app: &mut App| {
+                let smithay::reexports::calloop::channel::Event::Msg(result) = event else { return };
+                let Backend::Tty(t) = &mut app.backend else { return };
+                t.drawing = false;
+                match result {
+                    // Switched away meanwhile: the buffers are made again
+                    // when the seat comes back.
+                    Ok(_) if !t.active => {}
+                    Ok(_) => match t.surface.queue_buffer(None, None, ()) {
+                        Ok(()) => t.waiting = true,
+                        Err(e) => log::error!("frame: {e}"),
+                    },
+                    Err(e) => log::error!("frame: {e}"),
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -230,6 +265,10 @@ impl Tty {
             wanted: true,
             waiting: false,
             active: true,
+            kept: HashMap::new(),
+            next_key: 0,
+            drawing: false,
+            drawn,
         })
     }
 
@@ -242,20 +281,41 @@ impl Tty {
     }
 
     pub fn ready(&self) -> bool {
-        self.active && self.wanted && !self.waiting
+        self.active && self.wanted && !self.waiting && !self.drawing
     }
 
     pub fn presented(&mut self) {
         self.wanted = false;
     }
 
-    /// `list` drawn into the monitor's next buffer and queued for the next
-    /// vertical blank.
+    /// `list` drawn into the monitor's next buffer on the render thread;
+    /// queued for the next vertical blank once drawn. Stroma's loop does
+    /// not wait for the GPU: on Akusen's terminal it did, every frame, and
+    /// with a large surface opening (the launcher) input fell behind
+    /// ("your system is too slow") and the GPU ran out of memory.
     pub fn draw(&mut self, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
         let (buffer, _age) = self.surface.next_buffer().map_err(|e| e.to_string())?;
-        renderer.draw_into(external(&buffer)?, list)?;
-        self.surface.queue_buffer(None, None, ()).map_err(|e| e.to_string())?;
-        self.waiting = true;
+        let id = {
+            let fd = buffer.handles().next().ok_or("a buffer without planes")?;
+            let st = smithay::reexports::rustix::fs::fstat(fd).map_err(|e| e.to_string())?;
+            (st.st_dev as u64, st.st_ino as u64)
+        };
+        let key = match self.kept.get(&id) {
+            Some(k) => *k,
+            None => {
+                self.next_key += 1;
+                let k = (0x5754 << 48) | self.next_key;
+                renderer.keep_target(k, external(&buffer)?)?;
+                self.kept.insert(id, k);
+                log::debug!("monitor buffer {k:#x} kept ({} in all)", self.kept.len());
+                k
+            }
+        };
+        self.drawing = true;
+        let drawn = self.drawn.clone();
+        renderer.draw_kept(key, list, move |r| {
+            let _ = drawn.send(r);
+        });
         Ok(())
     }
 

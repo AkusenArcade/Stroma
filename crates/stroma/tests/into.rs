@@ -174,3 +174,49 @@ fn a_glass_frosts_what_is_under_it() {
     assert!(middle[0] > 60 && middle[2] > 60, "red and blue mixed under the glass: {middle:?} (BGRA)");
     assert_eq!(at(&px, 2, 2)[2], 255, "outside the glass, red as drawn");
 }
+
+/// A monitor's buffer kept by the renderer and drawn into without waiting
+/// (`draw_kept`): told when done, and drawn again with the next frame.
+#[test]
+fn a_kept_buffer_is_drawn_into_frame_after_frame() {
+    let Some(mut t) = Into::open() else {
+        eprintln!("no GPU: skipped");
+        return;
+    };
+    let mut buffer: GbmBuffer = t.allocator.create_buffer(W, H, Fourcc::Xrgb8888, &[Modifier::Linear]).expect("a linear buffer");
+    let dmabuf: Dmabuf = buffer.export().expect("exported");
+    let into = external::Dmabuf {
+        fd: dmabuf.handles().next().unwrap().try_clone_to_owned().unwrap(),
+        width: W,
+        height: H,
+        fourcc: Fourcc::Xrgb8888 as u32,
+        modifier: Modifier::Linear.into(),
+        stride: dmabuf.strides().next().unwrap(),
+        offset: dmabuf.offsets().next().unwrap(),
+    };
+    let key = 0x5157_00aa;
+    t.renderer.keep_target(key, into).expect("kept");
+    let stride = dmabuf.strides().next().unwrap() as usize;
+    let mut middle = |t: &mut Into, rgba: [u8; 4]| -> [u8; 4] {
+        let mut list = t.red();
+        list.split();
+        list.push_image(blue(0x5157_00ab ^ u64::from(rgba[1]), Some(Arc::new(rgba.to_vec()))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.renderer.draw_kept(key, list, move |r| {
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told").expect("drawn");
+        let bo: &mut smithay::reexports::gbm::BufferObject<()> = &mut buffer;
+        bo.map(0, 0, W, H, |m| {
+            let i = 32 * stride + 32 * 4;
+            let b = m.buffer();
+            [b[i], b[i + 1], b[i + 2], b[i + 3]]
+        })
+        .expect("mapped")
+    };
+    let first = middle(&mut t, [0, 0, 255, 255]);
+    assert!(first[0] > 200 && first[1] < 50, "blue: {first:?} (BGRA)");
+    let second = middle(&mut t, [0, 255, 0, 255]);
+    assert!(second[1] > 200 && second[0] < 50, "then green, in the same buffer: {second:?} (BGRA)");
+    t.renderer.forget_target(key);
+}

@@ -12,6 +12,7 @@ mod backend;
 mod config_cli;
 mod feed;
 mod foreign_toplevel;
+mod into;
 mod ipc;
 mod cursor;
 mod effects;

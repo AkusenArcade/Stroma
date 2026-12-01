@@ -216,8 +216,17 @@ Progress (2026-12-01):
 - Found on the way: the still-surface picture (layers.rs) needs a size and
   had 0×0 too, so it has never been in use; to look at with the
   measurements before turning it on.
+- His fourth try: the pointer over Bioma (the "under" was the missing
+  frost), Alacritty showing its prompt; opening the launcher froze it all:
+  the GPU ran out of memory for a submission and was lost. Each frame had
+  imported the monitor's buffer again and held Stroma's loop until the GPU
+  was done. Now the buffers are kept by the renderer (by their dma-buf's
+  identity, let go when the seat comes back) and frames are drawn on the
+  render thread, the flip queued when it says done. Headless drawn the same
+  way at 3440×1440, launcher opened ten times: 1 frame late in 1904 (1301
+  in 1302 before), VRAM flat.
 - Next: several monitors (Stroma has one screen by construction today),
-  the buffers imported once, explicit sync.
+  explicit sync.
 
 ### 3. Living in it — 4 weeks
 
