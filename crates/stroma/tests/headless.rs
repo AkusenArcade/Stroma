@@ -322,6 +322,22 @@ fn keys_reach_the_binds_and_the_pointer_the_windows() {
     assert_eq!(s.focused(), Some(second));
 }
 
+/// A press on a layer surface over a window is the layer surface's: Stroma
+/// once found none (their size was Smithay's renderer state, 0×0 under
+/// Stroma), so the pointer went through Bioma to the window under it.
+#[test]
+fn the_pointer_reaches_a_bar_over_a_window() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start();
+    s.window();
+    let bar = s.client(&["--bar", "40", "--zone", "0"]);
+    s.settle();
+    s.input(Input::Motion { x: 500.0, y: 20.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    bar.wait_for("pressed", Duration::from_secs(5));
+}
+
 #[test]
 fn undo_walks_a_move_back() {
     let mut s = Stroma::start();

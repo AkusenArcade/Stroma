@@ -195,7 +195,20 @@ Progress (2026-12-01):
   Stroma's sRGB frames were shown as HDR10. Now `plain_colour` clears the
   connector's `HDR_OUTPUT_METADATA` and `Colorspace` and the CRTC's `CTM`
   and LUTs before the first frame and each time the seat comes back, and
-  logs what it found. Awaiting his second try.
+  logs what it found. His second try: colours right (the log said
+  `Colorspace (9 → 0), HDR_OUTPUT_METADATA (510 → 0)`).
+- Same try: the pointer went through Bioma ("under the membranes") and
+  terminals opened empty, not answering. The first reproduced headless:
+  Smithay measured every layer surface 0×0 (its renderer state, which
+  Stroma does not keep), so no layer surface ever had the pointer, nested
+  too. Fixed (Stroma's own hit test: configured size and input region) with
+  a test. Also: the xcursor crate takes `XDG_DATA_HOME` for a theme folder
+  itself, so Bioma's cursors in ~/.local/share/icons went undrawn under
+  try-bioma; Stroma now sets `XCURSOR_PATH`. The empty terminals did not
+  reproduce headless (Floema with fish answers): open.
+- Found on the way: the still-surface picture (layers.rs) needs a size and
+  had 0×0 too, so it has never been in use; to look at with the
+  measurements before turning it on.
 - Next: several monitors (Stroma has one screen by construction today),
   the buffers imported once, explicit sync.
 

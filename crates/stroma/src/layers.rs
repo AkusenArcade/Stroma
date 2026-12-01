@@ -6,10 +6,13 @@
 
 use genoma_render::{DrawList, Group, Image, Rect};
 use smithay::{
-    desktop::{WindowSurfaceType, layer_map_for_output},
+    desktop::layer_map_for_output,
     output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    wayland::shell::wlr_layer::Layer,
+    wayland::{
+        compositor::{SurfaceAttributes, with_states},
+        shell::wlr_layer::Layer,
+    },
 };
 
 use crate::App;
@@ -24,16 +27,41 @@ pub fn surfaces(output: &Output) -> Vec<WlSurface> {
 }
 
 /// The layer surface at a point of the screen in these layers, the first
-/// listed first: the surface (perhaps a subsurface), its corner on the
-/// screen, and whether it takes the keyboard.
+/// listed first, the topmost of a layer first: the surface, its corner on
+/// the screen, and whether it takes the keyboard.
+///
+/// Found by Stroma itself, from the place the layer map gave the surface,
+/// the size Stroma configured, and the input region its client set (none:
+/// the whole surface). Smithay's `surface_under` and the layer map's sizes
+/// read what only Smithay's own commit handler records, and that handler
+/// takes the buffer Stroma imports itself: every layer surface measured
+/// 0×0, none was ever found, so the pointer went through Bioma to what was
+/// under it (Akusen's first try on a terminal, 2026-12-01). A layer
+/// surface's subsurfaces are not looked into; Bioma's have none.
 pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSurface, (f64, f64), bool)> {
     let map = layer_map_for_output(output);
     for kind in layers {
-        let Some(layer) = map.layer_under(*kind, (x, y)) else { continue };
-        let Some(geo) = map.layer_geometry(layer) else { continue };
-        let local = (x - geo.loc.x as f64, y - geo.loc.y as f64);
-        if let Some((surface, at)) = layer.surface_under(local, WindowSurfaceType::ALL) {
-            return Some((surface, ((geo.loc.x + at.x) as f64, (geo.loc.y + at.y) as f64), layer.can_receive_keyboard_focus()));
+        for layer in map.layers_on(*kind).rev() {
+            let Some(geo) = map.layer_geometry(layer) else { continue };
+            // The size Stroma configured it at: the layer map's own is the
+            // buffer's as Smithay's renderer state records it, 0×0 here.
+            let size = layer.layer_surface().current_state().size.unwrap_or(geo.size);
+            let local = (x - f64::from(geo.loc.x), y - f64::from(geo.loc.y));
+            if local.0 < 0.0 || local.1 < 0.0 || local.0 >= f64::from(size.w) || local.1 >= f64::from(size.h) {
+                continue;
+            }
+            let surface = layer.wl_surface();
+            let takes = with_states(surface, |st| {
+                st.cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .input_region
+                    .as_ref()
+                    .is_none_or(|r| r.contains((local.0.floor() as i32, local.1.floor() as i32)))
+            });
+            if takes {
+                return Some((surface.clone(), (f64::from(geo.loc.x), f64::from(geo.loc.y)), layer.can_receive_keyboard_focus()));
+            }
         }
     }
     None

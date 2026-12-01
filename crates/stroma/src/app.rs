@@ -868,7 +868,8 @@ impl App {
                     .or_else(|| crate::layers::under(&output, x, y, &[Layer::Bottom, Layer::Background]).map(|(s, at, _)| (s, at)))
             }
         };
-        let target = target.map(|(s, at)| (s, at.into()));
+        let target: Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> = target.map(|(s, at)| (s, at.into()));
+        log::debug!("pointer at {x:.0},{y:.0} over {:?}", target.as_ref().map(|t: &(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)| smithay::reexports::wayland_server::Resource::id(&t.0)));
         if let Some(p) = self.server.seat.get_pointer() {
             p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
             p.frame(self);
@@ -1272,7 +1273,9 @@ impl App {
     /// The screen as it stands, drawn into a picture of its own.
     fn screenshot(&mut self, path: &str) -> Result<(), String> {
         let (w, h) = self.size;
-        let list = self.composed(false);
+        // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
+        // drawn (a screenshot leaves it out, as grim does).
+        let list = self.composed(std::env::var_os("STROMA_SHOT_CURSOR").is_some());
         let rgba = self.renderer.snapshot(w, h, list)?;
         image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
     }

@@ -69,6 +69,7 @@ fn options(args: &[String]) -> Result<Options, String> {
 }
 
 fn main() {
+    cursor_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("msg") {
         std::process::exit(ipc::client(&args[1..]));
@@ -88,6 +89,28 @@ fn main() {
         log::error!("{e}");
         std::process::exit(1);
     }
+}
+
+/// Where cursor themes are looked for, said once in `XCURSOR_PATH` when
+/// nothing says it: the xcursor crate takes `XDG_DATA_HOME` itself for a
+/// folder of themes instead of `XDG_DATA_HOME/icons`, so with it set (as
+/// scripts/try-bioma sets it) a theme in ~/.local/share/icons — Bioma's
+/// cursors — was not found and the pointer was not drawn. The order is
+/// libwayland-cursor's; Stroma's children inherit it.
+fn cursor_path() {
+    if std::env::var_os("XCURSOR_PATH").is_some_and(|p| !p.is_empty()) {
+        return;
+    }
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let data_home = std::env::var("XDG_DATA_HOME").ok().filter(|d| !d.is_empty()).or_else(|| home.as_ref().map(|h| format!("{h}/.local/share")));
+    let mut paths: Vec<String> = Vec::new();
+    paths.extend(data_home.map(|d| format!("{d}/icons")));
+    paths.extend(home.as_ref().map(|h| format!("{h}/.icons")));
+    let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    paths.extend(dirs.split(':').filter(|d| !d.is_empty()).map(|d| format!("{d}/icons")));
+    paths.push("/usr/share/pixmaps".into());
+    // SAFETY: the first thing main does, before any thread exists.
+    unsafe { std::env::set_var("XCURSOR_PATH", paths.join(":")) };
 }
 
 fn run(o: Options) -> Result<(), String> {
