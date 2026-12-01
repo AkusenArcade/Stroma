@@ -112,6 +112,24 @@ needs to live in it first, then what nobody else has.
 - **Done when**: Bioma runs nested on Stroma with its cells, glass and
   keybinds, and nothing in it says "unsupported".
 
+Progress (2026-12-01):
+- Bioma's peer: Stroma's `event-stream` (rooms, windows, focus, keyboard)
+  and actions by id; Genoma's `@genoma/compositor` reads them
+  (`compositor.name` "stroma"); workspace and title cells on Stroma.
+  Exclusive zones kept.
+- Popups placed, drawn, grabbed. Every protocol Genoma binds is offered:
+  Smithay's (data-control, primary selection, idle notify and inhibit,
+  cursor shape, fractional scale, shortcuts inhibit, gestures, relative
+  pointer and constraints, text input, virtual keyboard, ext foreign
+  toplevel list, activation, session lock) and Stroma's own
+  (ext-background-effect, wlr screencopy, output management, gamma
+  applied in the frame, virtual pointer, foreign toplevel management).
+  Bioma's lock screen runs on Stroma; Genoma finds nothing missing.
+- Still to do here: ext-workspace (bars other than Bioma), input-method;
+  keyboard (compose, num lock, config watched), pointer (warp, cursor
+  drawn by Stroma), floating windows, rules, named rooms; Bioma's
+  settings writing Stroma's config.
+
 ### 2. On the machine — 4 weeks
 
 - DRM/KMS through Smithay with libseat and udev: hotplug, several monitors,
