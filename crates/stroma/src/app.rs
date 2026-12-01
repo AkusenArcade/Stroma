@@ -18,10 +18,6 @@ use smithay::{
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
-    wayland::{
-        compositor::with_states,
-        shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
-    },
 };
 use stroma_config::{Action, Bind, Keeper, mods};
 use stroma_ipc::{Answer, Input, Recorded, Reply, Request};
@@ -30,7 +26,7 @@ use stroma_space::{Point, Rect, Size, Space, WindowId};
 use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
 struct Win {
-    toplevel: ToplevelSurface,
+    toplevel: crate::window::Toplevel,
     frame: NodeId,
     images: Vec<NodeId>,
     mapped: bool,
@@ -41,6 +37,8 @@ struct Win {
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
     /// The origin of the head it was last put on (crate::heads).
     origin: Option<(f32, f32)>,
+    /// Its place in the layout as last told (an X11 window's).
+    asked_place: Option<(i32, i32)>,
     /// Over its whole monitor (xdg fullscreen, or `toggle-fullscreen`).
     fullscreen: bool,
 }
@@ -136,6 +134,13 @@ pub struct App {
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     /// The pointer is on the monitors' cursor planes, not in the frames.
     pub cursor_on_planes: bool,
+    /// X11 programs: Xwayland's window manager, xwayland-shell, and what
+    /// Stroma keeps of them (crate::xwayland).
+    pub xwm: Option<smithay::xwayland::X11Wm>,
+    pub xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState,
+    pub x11: crate::xwayland::X11,
+    /// Run as a session (`--session`).
+    pub session: bool,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -190,6 +195,7 @@ impl App {
         crate::foreign_toplevel::global(&server.handle);
         crate::workspaces::global(&server.handle);
         let syncobj = crate::sync::global(&server.handle, &renderer);
+        let server_handle = server.handle.clone();
         let mut app = App {
             server,
             backend,
@@ -241,6 +247,10 @@ impl App {
             workspaces: Default::default(),
             syncobj,
             cursor_on_planes: false,
+            xwm: None,
+            xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<App>(&server_handle),
+            x11: Default::default(),
+            session: false,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());
@@ -342,11 +352,11 @@ impl App {
 
     // Windows.
 
-    pub fn window_opened(&mut self, toplevel: ToplevelSurface) {
+    pub fn window_opened(&mut self, toplevel: crate::window::Toplevel) {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None, fullscreen: false });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None, asked_place: None, fullscreen: false });
         self.order();
     }
 
@@ -383,13 +393,9 @@ impl App {
             room = room.or(r.room.clone());
             size = size.or(r.size);
         }
-        let parent = self.windows[&id].toplevel.parent().is_some();
-        let (min, max) = with_states(root, |s| {
-            let mut c = s.cached_state.get::<SurfaceCachedState>();
-            let c = c.current();
-            (c.min_size, c.max_size)
-        });
-        let fixed = max.w > 0 && max.h > 0 && min == max;
+        let parent = self.windows[&id].toplevel.is_dialog();
+        let (min, max) = self.windows[&id].toplevel.limits();
+        let fixed = max.0 > 0 && max.1 > 0 && min == max;
         let floating = floating.unwrap_or(parent || fixed);
         let room = room.and_then(|n| self.space.room_named(&n));
         // A new window opens on the head the pointer is on.
@@ -397,7 +403,7 @@ impl App {
         self.space.set_active_monitor(self.heads[head].monitor);
         let screen = self.heads[head].size;
         if floating {
-            let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.w as f64, h: max.h as f64 }));
+            let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.0 as f64, h: max.1 as f64 }));
             // Without a size of the rule's, the client chooses: told none.
             let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
             match room {
@@ -408,7 +414,8 @@ impl App {
                 let win = self.windows.get_mut(&id).expect("found above");
                 let asked = (s.w.round() as i32, s.h.round() as i32);
                 win.asked = Some(asked);
-                win.toplevel.with_pending_state(|st| st.size = Some(asked.into()));
+                win.asked_place = None;
+                win.toplevel.ask(asked, (0, 0));
             }
         } else {
             match room {
@@ -422,11 +429,7 @@ impl App {
 
     /// A window's title and program, as its client last said ("" for none).
     pub fn title_of(&self, surface: &WlSurface) -> (String, String) {
-        with_states(surface, |s| {
-            let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
-            Some((d.title.clone().unwrap_or_default(), d.app_id.clone().unwrap_or_default()))
-        })
-        .unwrap_or_default()
+        self.window_of(surface).map(|id| self.windows[&id].toplevel.title_and_app()).unwrap_or_default()
     }
 
     /// A window's title or program changed: the list of windows told.
@@ -464,24 +467,15 @@ impl App {
     /// its frame without rim or corners, over the other windows and the
     /// bars; focused when it goes fullscreen.
     pub fn set_fullscreen(&mut self, surface: &WlSurface, on: bool) {
-        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
         let Some(id) = self.window_of(surface) else { return };
         let Some(win) = self.windows.get_mut(&id) else { return };
         if win.fullscreen == on {
-            if win.toplevel.is_initial_configure_sent() {
-                win.toplevel.send_configure();
-            }
+            win.toplevel.resend();
             return;
         }
         win.fullscreen = on;
         win.asked = None;
-        win.toplevel.with_pending_state(|s| {
-            if on {
-                s.states.set(State::Fullscreen);
-            } else {
-                s.states.unset(State::Fullscreen);
-            }
-        });
+        win.toplevel.set_fullscreen(on);
         let f = win.frame;
         let s = &mut self.scene;
         num(s, f, Prop::Radius, if on { 0.0 } else { 18.0 }, None);
@@ -497,10 +491,8 @@ impl App {
         self.arrange();
         // The size may be the same (a floating window the screen's size):
         // the state goes all the same.
-        if let Some(win) = self.windows.get(&id)
-            && win.toplevel.is_initial_configure_sent()
-        {
-            win.toplevel.send_pending_configure();
+        if let Some(win) = self.windows.get(&id) {
+            win.toplevel.send();
         }
         self.apply_vrr();
         self.layers_dirty = true;
@@ -515,6 +507,25 @@ impl App {
 
     pub fn fullscreen_on(&self, head: usize) -> bool {
         self.fullscreen_window(head).is_some()
+    }
+
+    /// The X11 windows among Stroma's, with their surfaces.
+    pub fn windows_x11(&self) -> Vec<(smithay::xwayland::X11Surface, WlSurface)> {
+        self.windows.values().filter_map(|w| w.toplevel.x11().map(|x| (x.clone(), w.toplevel.wl_surface().clone()))).collect()
+    }
+
+    /// An X11 window asks for a size: a floating one gets it; a tiled one
+    /// is told its place and size again (X11 waits for an answer).
+    pub fn x11_resize_request(&mut self, surface: &WlSurface, size: (i32, i32)) {
+        let Some(id) = self.window_of(surface) else { return };
+        if self.space.is_floating(id) && !self.windows[&id].fullscreen {
+            self.space.resize_floating(id, Size { w: f64::from(size.0), h: f64::from(size.1) });
+        }
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.asked = None;
+            w.asked_place = None;
+        }
+        self.arrange();
     }
 
     /// The head a window's surface is on.
@@ -646,8 +657,8 @@ impl App {
             // A layer surface or a popup: drawn in phase 1.
             return;
         };
-        let geometry = with_states(root, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
-        let off = geometry.map_or((0.0, 0.0), |g| (g.loc.x as f32, g.loc.y as f32));
+        let (gx, gy) = self.windows[&id].toplevel.geometry_offset();
+        let off = (gx as f32, gy as f32);
         let parts = self.surfaces.committed(&self.renderer, root, off);
         log::trace!("window {id}: commit, {} parts", parts.len());
         if parts.is_empty() && self.windows[&id].mapped {
@@ -682,9 +693,9 @@ impl App {
         }
         // A floating window is the size its client drew it.
         if self.space.is_floating(id) && !parts.is_empty() {
-            let (w, h) = geometry.map_or_else(
+            let (w, h) = self.windows[&id].toplevel.geometry_size().map_or_else(
                 || parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1))),
-                |g| (g.size.w as f32, g.size.h as f32),
+                |g| (g.0 as f32, g.1 as f32),
             );
             let size = Size { w: w as f64, h: h as f64 };
             if !self.windows[&id].mapped {
@@ -722,12 +733,15 @@ impl App {
     /// Every window to where the space puts it, seen through its head's
     /// camera, around that head's origin in the scene of windows.
     pub fn arrange(&mut self) {
-        let views: Vec<(stroma_space::MonitorId, Point, (f32, f32))> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin)).collect();
+        // Each head: its monitor, its camera's corner, its origin in the
+        // scene of windows, its corner in the layout.
+        type View = (stroma_space::MonitorId, Point, (f32, f32), (i32, i32));
+        let views: Vec<View> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin, self.heads[i].at)).collect();
         // Dragged by hand, a window follows the pointer at once.
         let timing = if self.dragging.is_some() { None } else { Some(self.motion.moving) };
         for p in self.space.arrange() {
             let monitor = self.space.monitor_of_room(p.room);
-            let Some(&(_, view, origin)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
+            let Some(&(_, view, origin, corner)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
             let room = self.space.room_rect(p.room);
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             // Fullscreen: its whole room, exclusive zones and all.
@@ -736,13 +750,17 @@ impl App {
                 _ => p.rect,
             };
             let size = (r.w.round() as i32, r.h.round() as i32);
+            // Where it is in the layout: an X11 window is told.
+            let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1);
             // A floating window's size is its client's.
-            if (!p.floating || win.fullscreen) && win.asked != Some(size) {
+            if (!p.floating || win.fullscreen) && (win.asked != Some(size) || (win.toplevel.x11().is_some() && win.asked_place != Some(at))) {
                 win.asked = Some(size);
-                win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
-                if win.toplevel.is_initial_configure_sent() {
-                    win.toplevel.send_pending_configure();
-                }
+                win.asked_place = Some(at);
+                win.toplevel.ask(size, at);
+                win.toplevel.send();
+            } else if win.asked_place != Some(at) {
+                win.asked_place = Some(at);
+                win.toplevel.moved(at);
             }
             if win.mapped {
                 // A new window grows over the opening time, the others make
@@ -782,13 +800,20 @@ impl App {
             let output = &self.heads[self.pointer_head()].output;
             let surface = self.lock.surface_on(output).or(self.lock.surface()).cloned();
             if let Some(k) = self.server.seat.get_keyboard() {
-                k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+                k.set_focus(self, surface.map(crate::focus::Focus::from), SERIAL_COUNTER.next_serial());
             }
             return;
         }
         let surface = self.heads.iter().find_map(|h| crate::layers::keeping_keys(&h.output))
             .or_else(|| self.layer_keys.clone())
-            .or_else(|| self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.wl_surface().clone()));
+            .map(crate::focus::Focus::from)
+            .or_else(|| self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.focus()));
+        // An X11 window brought over the others in X's own stacking.
+        if let Some(crate::focus::Focus::X11(x, _)) = &surface
+            && let Some(wm) = self.xwm.as_mut()
+        {
+            let _ = wm.raise_window(x.as_ref());
+        }
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
@@ -930,7 +955,7 @@ impl App {
         }
         let output = self.heads[head].output.clone();
         let on_layout = |(s, at, _): (WlSurface, (f64, f64), bool)| (s, (at.0 + corner.0, at.1 + corner.1));
-        let popup = self.popup_under(x, y);
+        let popup = self.popup_under(x, y).or_else(|| self.x11_overlay_under(x, y));
         // Under a fullscreen window the bars are hidden: only the overlay
         // is over it.
         let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
@@ -1031,9 +1056,7 @@ impl App {
         let (lx, ly) = self.heads[head].local(x, y);
         // A fullscreen window takes the whole screen.
         if let Some(id) = self.fullscreen_window(head) {
-            let win = &self.windows[&id];
-            let g = with_states(win.toplevel.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
-            let o = g.map_or((0, 0), |g| (g.loc.x, g.loc.y));
+            let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
             return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));
         }
@@ -1045,8 +1068,7 @@ impl App {
         }
         let rect = self.space.arrange().into_iter().find(|w| w.window == id)?.rect;
         let win = self.windows.get(&id).filter(|w| w.mapped)?;
-        let g = with_states(win.toplevel.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry);
-        let o = g.map_or((0, 0), |g| (g.loc.x, g.loc.y));
+        let o = win.toplevel.geometry_offset();
         let at = self.heads[head].at;
         Some((id, (rect.x - view.x - o.0 as f64 + f64::from(at.0), rect.y - view.y - o.1 as f64 + f64::from(at.1))))
     }
@@ -1067,7 +1089,7 @@ impl App {
             Action::CloseWindow(which) => {
                 for id in which.map_or_else(|| self.space.targets(), |id| vec![id]) {
                     if let Some(w) = self.windows.get(&id) {
-                        w.toplevel.send_close();
+                        w.toplevel.close();
                     }
                 }
             }
@@ -1171,16 +1193,23 @@ impl App {
     /// where Stroma is, waited for (the startup programs come after); at
     /// its end, told it is gone.
     pub fn tell_session(&self, on: bool) {
-        const VARS: [&str; 5] = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", stroma_ipc::SOCKET_ENV];
+        let mut vars = vec!["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", stroma_ipc::SOCKET_ENV];
+        // Xwayland's, once it is ready; taken back at the end.
+        if self.x11.display.is_some() || !on {
+            vars.push("DISPLAY");
+        }
         let mut command = if on {
             let mut c = std::process::Command::new("dbus-update-activation-environment");
-            c.arg("--systemd").args(VARS);
+            c.arg("--systemd").args(&vars);
             c
         } else {
             let mut c = std::process::Command::new("systemctl");
-            c.args(["--user", "unset-environment"]).args(VARS);
+            c.args(["--user", "unset-environment"]).args(&vars);
             c
         };
+        if let Some(d) = self.x11.display {
+            command.env("DISPLAY", format!(":{d}"));
+        }
         let status = command
             .env("WAYLAND_DISPLAY", &self.server.socket)
             .env(stroma_ipc::SOCKET_ENV, &self.socket_path)
@@ -1223,6 +1252,7 @@ impl App {
             .env("XDG_CURRENT_DESKTOP", "Stroma")
             .env("XDG_SESSION_DESKTOP", "Stroma")
             .env_remove("DISPLAY")
+            .envs(self.x11.display.map(|d| ("DISPLAY", format!(":{d}"))))
             .env_remove("WAYLAND_SOCKET")
             // Nested, the compositor around is not this one's programs'.
             .env_remove("NIRI_SOCKET")
@@ -1296,11 +1326,8 @@ impl App {
             .filter_map(|p| {
                 let w = self.windows.get(&p.window)?;
                 let surface = w.toplevel.wl_surface();
-                let (app_id, title) = with_states(surface, |s| {
-                    let d = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
-                    Some((d.app_id.clone(), d.title.clone()))
-                })
-                .unwrap_or_default();
+                let (title, app_id) = w.toplevel.title_and_app();
+                let (title, app_id) = ((!title.is_empty()).then_some(title), (!app_id.is_empty()).then_some(app_id));
                 let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
                 let room = self.space.room_rect(p.room).unwrap_or_default();
                 let spot = self.space.place(p.window).map(|pl| pl.spot);
@@ -1353,7 +1380,7 @@ impl App {
 
     /// The window holding the keyboard, if a window does.
     pub fn keyboard_window(&self) -> Option<u64> {
-        let surface = self.server.seat.get_keyboard()?.current_focus()?;
+        let surface = self.server.seat.get_keyboard()?.current_focus()?.surface()?;
         self.window_of(&surface)
     }
 
@@ -1400,6 +1427,8 @@ impl App {
                 self.draw_popups(&mut list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
             }
         }
+        // X11's menus and tooltips, where X11 puts them, over the windows.
+        self.draw_x11_overlays(&mut list, head);
         let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
         self.draw_layers(&mut list, head, over);
         if let Some(fed) = self.feed.list.as_ref().filter(|_| head == 0) {

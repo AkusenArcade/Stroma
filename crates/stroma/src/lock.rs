@@ -120,7 +120,7 @@ impl App {
         let output = self.heads[self.pointer_head()].output.clone();
         let surface = self.lock.surface_on(&output).or(self.lock.surface()).cloned();
         if let Some(k) = self.server.seat.get_keyboard() {
-            k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            k.set_focus(self, surface.map(crate::focus::Focus::from), SERIAL_COUNTER.next_serial());
         }
     }
 

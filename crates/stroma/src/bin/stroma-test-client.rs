@@ -7,6 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
+//!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -39,6 +40,12 @@
 //! keys; the keyboard is listened to whatever the shell: `keys` when it
 //! enters the surface, `keys gone` when it leaves. `--fullscreen` asks for
 //! the window fullscreen before its first commit, as a game does.
+//!
+//! `--x11` is an X11 window instead (on DISPLAY, through Xwayland): one
+//! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
+//! It says `x11 mapped` once mapped, `x11 configured X Y W H` at each
+//! configure. With `--override X Y` it is an override-redirect window there
+//! (a menu's kind), 200 × 100.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -266,8 +273,52 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceHandleV1, Client> 
     }
 }
 
+/// `--x11`: an X11 window, its own loop.
+fn x11(args: &[String]) {
+    use x11rb::{
+        connection::Connection,
+        protocol::{Event, xproto::*},
+        wrapper::ConnectionExt as _,
+    };
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let pixel = value("--colour").and_then(|c| u32::from_str_radix(&c, 16).ok()).unwrap_or(0x40_80_c0);
+    let at: Option<(i16, i16)> = args.iter().position(|a| a == "--override").map(|i| (args[i + 1].parse().expect("an x"), args[i + 2].parse().expect("a y")));
+    let (conn, n) = x11rb::connect(None).expect("an X display");
+    let root = conn.setup().roots[n].root;
+    let (w, h) = if at.is_some() { (200, 100) } else { (400, 300) };
+    let (x, y) = at.unwrap_or((0, 0));
+    let win = conn.generate_id().expect("an id");
+    let aux = CreateWindowAux::new()
+        .background_pixel(pixel)
+        .override_redirect(u32::from(at.is_some()))
+        .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE);
+    conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a window");
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-x11\0stroma-x11\0").expect("its class");
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Stroma X11 test client").expect("its name");
+    let protocols = conn.intern_atom(false, b"WM_PROTOCOLS").expect("asked").reply().expect("an atom").atom;
+    let delete = conn.intern_atom(false, b"WM_DELETE_WINDOW").expect("asked").reply().expect("an atom").atom;
+    conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete]).expect("its protocols");
+    conn.map_window(win).expect("mapped");
+    conn.flush().expect("flushed");
+    loop {
+        match conn.wait_for_event().expect("an event") {
+            Event::MapNotify(_) => println!("x11 mapped"),
+            Event::ConfigureNotify(e) if e.window == win => println!("x11 configured {} {} {} {}", e.x, e.y, e.width, e.height),
+            Event::ClientMessage(e) if e.data.as_data32()[0] == delete => {
+                println!("closed");
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--x11") {
+        x11(&args);
+        return;
+    }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let app_id = value("--app-id").unwrap_or_else(|| "stroma.test".into());
     let colour = value("--colour")

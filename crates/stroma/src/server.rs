@@ -162,6 +162,10 @@ impl CompositorHandler for App {
         &mut self.server.compositor
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        // Xwayland's own connection carries Smithay's state, not Stroma's.
+        if let Some(x) = client.get_data::<smithay::xwayland::XWaylandClientData>() {
+            return &x.compositor_state;
+        }
         &client.get_data::<ClientState>().expect("every client is inserted with its state").compositor
     }
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -185,7 +189,7 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
-        if self.lock_committed(&root) || self.cursor_committed(&root) || self.popup_committed(&root) {
+        if self.lock_committed(&root) || self.cursor_committed(&root) || self.popup_committed(&root) || self.x11_overlay_committed(&root) {
             return;
         }
         // A layer surface: placed again by its anchors, margins and size,
@@ -224,7 +228,7 @@ impl XdgShellHandler for App {
                 s.states.set(edge);
             }
         });
-        self.window_opened(surface);
+        self.window_opened(crate::window::Toplevel::Xdg(surface));
     }
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.window_closed(surface.wl_surface());
@@ -298,14 +302,14 @@ impl DmabufHandler for App {
 }
 
 impl SeatHandler for App {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = crate::focus::Focus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
     fn seat_state(&mut self) -> &mut SeatState<App> {
         &mut self.server.seats
     }
-    fn focus_changed(&mut self, seat: &Seat<App>, focused: Option<&WlSurface>) {
-        let client = focused.and_then(|s| self.server.handle.get_client(s.id()).ok());
+    fn focus_changed(&mut self, seat: &Seat<App>, focused: Option<&crate::focus::Focus>) {
+        let client = focused.and_then(|f| f.surface()).and_then(|s| self.server.handle.get_client(s.id()).ok());
         set_data_device_focus(&self.server.handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.server.handle, seat, client);
     }
@@ -367,6 +371,7 @@ fn initial_sent(layer: &MappedLayer) -> bool {
 }
 
 delegate_layer_shell!(App);
+smithay::delegate_xwayland_shell!(App);
 delegate_viewporter!(App);
 delegate_compositor!(App);
 delegate_data_device!(App);

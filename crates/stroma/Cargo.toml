@@ -25,3 +25,5 @@ calloop.workspace = true
 wayland-scanner.workspace = true
 wayland-backend.workspace = true
 xcursor = "0.3"
+# The test client's X11 window (`--x11`); Smithay's Xwayland uses the same.
+x11rb = "0.13"

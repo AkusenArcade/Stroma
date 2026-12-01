@@ -244,6 +244,15 @@ impl Drop for Stroma {
             let _ = c.kill();
             let _ = c.wait();
         }
+        // Asked to end first, as a session would: it lets go of what it
+        // holds outside its folder (Xwayland's display lock and sockets in
+        // /tmp). Killed if it does not.
+        // SAFETY: kill(2) on our own child's pid.
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -1231,4 +1240,78 @@ fn toggle_fullscreen_goes_and_comes_back() {
     let back = place(&s);
     assert!(!back.fullscreen);
     assert_eq!(back.place, before.place);
+}
+
+impl Stroma {
+    /// Started with Xwayland (headless runs without, unless asked), and
+    /// its display once it is ready; None where Xwayland is not installed.
+    fn start_x11() -> Option<(Stroma, String)> {
+        let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("Xwayland").is_file()));
+        if !found {
+            eprintln!("no Xwayland: skipped");
+            return None;
+        }
+        let s = Stroma::start_with(&[("STROMA_XWAYLAND", std::ffi::OsStr::new("1"))]);
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(d) = s.log().lines().find_map(|l| l.split("Xwayland ready: DISPLAY=").nth(1).map(str::to_owned)) {
+                return Some((s, d.trim().to_owned()));
+            }
+            assert!(Instant::now() < until, "Xwayland never ready; the log:\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A test client on Xwayland's display (`--x11`).
+    fn client_x11(&mut self, display: &str, args: &[&str]) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stroma-test-client"))
+            .arg("--x11")
+            .args(args)
+            .env_clear()
+            .env("DISPLAY", display)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the test client started");
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(l);
+            }
+        });
+        self.clients.push(child);
+        Client { lines }
+    }
+}
+
+/// An X11 window is one of Stroma's windows: laid out, named by its class,
+/// drawn, focused, and closed by Stroma's close (WM_DELETE_WINDOW).
+#[test]
+fn an_x11_window_is_laid_out_drawn_and_closed() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let x = s.client_x11(&display, &["--colour", "c06040"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window among Stroma's");
+    assert!(w.focused, "a new X11 window takes the focus");
+    // Told its place and size in the layout, as X11 windows are.
+    let told = x.wait_for("x11 configured", Duration::from_secs(5));
+    assert!(told.ends_with(&format!("{} {}", w.rect[2] as i32, w.rect[3] as i32)), "told {told}, laid out {:?}", w.rect);
+    assert_eq!(s.pixel(w.place[0] + 50.0, w.place[1] + 50.0), ORANGE);
+    s.act(Action::CloseWindow(None));
+    x.wait_for("closed", Duration::from_secs(5));
+}
+
+/// An override-redirect window (a menu, a tooltip) is drawn where X11 puts
+/// it, over the windows, and is not laid out.
+#[test]
+fn an_x11_menu_is_drawn_where_x11_puts_it() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    s.window();
+    let menu = s.client_x11(&display, &["--colour", "20a040", "--override", "700", "400"]);
+    menu.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
+    assert!(s.windows().iter().all(|w| w.app_id.as_deref() != Some("stroma-x11")), "a menu laid out as a window");
 }

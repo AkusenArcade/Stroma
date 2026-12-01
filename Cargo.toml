@@ -26,6 +26,8 @@ smithay = { version = "0.7", default-features = false, features = [
     "backend_gbm_has_create_with_modifiers2",
     "backend_gbm_has_fd_for_plane",
     "backend_libinput",
+    # X11 programs (phase 3): Xwayland run and managed by Stroma.
+    "xwayland",
 ] }
 smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
 serde = { version = "1", features = ["derive"] }

@@ -113,7 +113,7 @@ impl App {
     pub fn grab_popup(&mut self, surface: PopupSurface, seat: &Seat<App>, serial: Serial) {
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else { return };
-        let Ok(mut grab) = self.popups.manager.grab_popup(root, kind, seat, serial) else { return };
+        let Ok(mut grab) = self.popups.manager.grab_popup(crate::focus::Focus::from(root), kind, seat, serial) else { return };
         if let Some(k) = seat.get_keyboard() {
             if k.is_grabbed() && !(k.has_grab(serial) || k.has_grab(grab.previous_serial().unwrap_or(serial))) {
                 grab.ungrab(PopupUngrabStrategy::All);

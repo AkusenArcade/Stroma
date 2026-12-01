@@ -326,6 +326,22 @@ Stroma instead of niri/Umbriel, and the first public test package.
 - Permissions (capture, input injection, clipboard) asked by dialogs Bioma
   draws, like its polkit agent; Stroma's own when Bioma is absent.
 - Optional session restore (applications and places).
+- Progress (2026-12-01): Xwayland built in. Stroma spawns it rootless (on
+  the screens and nested; headless with `STROMA_XWAYLAND=1`), is its
+  window manager (Smithay's X11Wm), and tells DISPLAY to everything it
+  starts and to the session, from the spawn on (a program connecting
+  before Xwayland is ready waits in the socket's queue). An X11 window is
+  one of Stroma's windows once xwayland-shell names its surface
+  (`window.rs`: xdg or X11, the layout asks either the same): tiled,
+  floating, fullscreen, focused (X's input focus set, raised in X's
+  stacking: `focus.rs`), closed by WM_DELETE_WINDOW, told its place in the
+  layout (the root window's coordinates are the layout's).
+  Override-redirect windows (menus, tooltips) are drawn where X11 puts
+  them, over the windows, and take the pointer first. At its end Stroma
+  lets Xwayland go, removing its display's lock and sockets. Two headless
+  tests on an X11 test client (`stroma-test-client --x11`). Left: the
+  clipboard and drag between X11 and Wayland, starting at the first X11
+  client, Xft.dpi.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

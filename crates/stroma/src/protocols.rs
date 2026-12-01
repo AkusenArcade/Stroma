@@ -122,7 +122,7 @@ impl App {
     /// the client, and nothing of Stroma's runs.
     pub fn shortcuts_inhibited(&self) -> bool {
         use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
-        let Some(surface) = self.server.seat.get_keyboard().and_then(|k| k.current_focus()) else { return false };
+        let Some(surface) = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface()) else { return false };
         self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&surface).is_some_and(|i| i.is_active())
     }
 

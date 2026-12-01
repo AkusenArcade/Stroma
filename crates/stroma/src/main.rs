@@ -13,6 +13,7 @@ mod app;
 mod backend;
 mod config_cli;
 mod feed;
+mod focus;
 mod foreign_toplevel;
 mod into;
 mod ipc;
@@ -31,7 +32,9 @@ mod server;
 mod surfaces;
 mod sync;
 mod watch;
+mod window;
 mod workspaces;
+mod xwayland;
 mod virtual_pointer;
 
 use std::{
@@ -147,6 +150,7 @@ fn run(o: Options) -> Result<(), String> {
     log::info!("{} ({})", renderer.adapter_info().name, renderer.adapter_info().device_pci_bus_id);
 
     let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
+    let headless = o.headless.is_some();
     let (backend, heads) = match (o.headless, seat) {
         (_, Some(seat)) => {
             let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer)?;
@@ -198,7 +202,14 @@ fn run(o: Options) -> Result<(), String> {
     // A session: what systemd and D-Bus start (portals, the programs a
     // notification or a link opens) finds Stroma, before the startup
     // programs come.
+    // X11 programs: on the screens and nested; headless only when asked
+    // (tests run many Stromas, each would make its X11 display). Before the
+    // session's environment and the startup programs: they get DISPLAY.
+    if !headless || std::env::var_os("STROMA_XWAYLAND").is_some() {
+        app.start_xwayland();
+    }
     if o.session {
+        app.session = true;
         app.tell_session(true);
     }
     for cmd in startup {
@@ -226,6 +237,7 @@ fn run(o: Options) -> Result<(), String> {
         let _ = app.server.handle.flush_clients();
         app.backend.flush();
     }
+    app.stop_xwayland();
     if o.session {
         app.tell_session(false);
     }
