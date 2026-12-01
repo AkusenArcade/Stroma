@@ -225,6 +225,19 @@ Progress (2026-12-01):
   render thread, the flip queued when it says done. Headless drawn the same
   way at 3440×1440, launcher opened ten times: 1 frame late in 1904 (1301
   in 1302 before), VRAM flat.
+- His fifth try: the launcher again ran the GPU out of memory, and a
+  headless run with Bioma's organisms did the same in a minute (it took
+  his Umbriel session down with it). Genoma's drawing into a buffer never
+  let go of the pictures of the groups it drew, and the organisms' blur
+  changes its key at every frame: +256 MiB every 11 s. Fixed in Genoma
+  (the same letting go as a surface's frame): flat at 342 MiB for 100 s,
+  launcher opened twenty times with no frame late. Receding organisms'
+  glass now keeps its round corners (Genoma's scaled rounded rectangle).
+- His sixth try: no crash, but the launcher could not be typed into.
+  Stroma gave a layer surface the keys only when pressed and never read
+  what it asked for; now `exclusive` keeps them over the windows,
+  `on_demand` takes them when asked until a window is chosen, `none` gives
+  them back (two headless tests). His seventh try: the launcher types.
 - Next: several monitors (Stroma has one screen by construction today),
   explicit sync.
 
