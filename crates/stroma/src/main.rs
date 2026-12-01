@@ -3,6 +3,8 @@
 //!   stroma                        nested in the session around (until phase 2)
 //!   stroma --headless[=WxH[+WxH…]] no screen (or several side by side): for tests
 //!   stroma --tty                  the screens themselves, from a virtual terminal
+//!   stroma --session              the same, as the session a greeter starts:
+//!                                 systemd and D-Bus told where it is
 //!   stroma --config <file>        another configuration
 //!   stroma msg …                  asks a running Stroma (see `stroma msg`)
 //!   stroma config …               reads and changes the configuration's files
@@ -50,16 +52,21 @@ pub const SCREEN: SurfaceId = 1;
 struct Options {
     headless: Option<Vec<(u32, u32)>>,
     tty: bool,
+    session: bool,
     config: Option<std::path::PathBuf>,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
-    let mut o = Options { headless: None, tty: false, config: None };
+    let mut o = Options { headless: None, tty: false, session: false, config: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--headless" => o.headless = Some(vec![(1920, 1080)]),
             "--tty" => o.tty = true,
+            "--session" => {
+                o.tty = true;
+                o.session = true;
+            }
             "--config" => o.config = Some(it.next().ok_or("--config needs a file")?.into()),
             s if s.starts_with("--headless=") => {
                 let mut sizes = Vec::new();
@@ -188,6 +195,12 @@ fn run(o: Options) -> Result<(), String> {
     feed::listen(&events.handle(), &feed_path)?;
     log::info!("scene feed: {}", feed_path.display());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
+    // A session: what systemd and D-Bus start (portals, the programs a
+    // notification or a link opens) finds Stroma, before the startup
+    // programs come.
+    if o.session {
+        app.tell_session(true);
+    }
     for cmd in startup {
         app.spawn(&cmd);
     }
@@ -212,6 +225,9 @@ fn run(o: Options) -> Result<(), String> {
         app.tell_workspaces();
         let _ = app.server.handle.flush_clients();
         app.backend.flush();
+    }
+    if o.session {
+        app.tell_session(false);
     }
     let _ = std::fs::remove_file(&socket_path);
     let _ = std::fs::remove_file(&feed_path);

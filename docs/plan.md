@@ -292,9 +292,14 @@ Progress (2026-12-01):
 - Variable refresh per monitor: `vrr = "off" | "on" | "fullscreen"` in a
   `[[monitor]]` table; on a terminal the CRTC's `VRR_ENABLED`, set between
   flips, where the connector says `vrr_capable`.
-- Next: his try on the terminal of all of it; then direct scanout of a
-  fullscreen window, tearing (`tearing-control`), and the session (greeter
-  entry, units).
+- The session: `stroma --session` (a terminal's Stroma that tells systemd
+  and D-Bus its WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP before its startup
+  programs, and takes them back at its end); `scripts/stroma-session`
+  (what a greeter starts, logging to the journal as `stroma`) and
+  `scripts/install-session` (builds, writes stroma.desktop, says the sudo
+  command that offers it in the greeter).
+- Next: his try on the terminal of all of it, then from the greeter; then
+  direct scanout of a fullscreen window and tearing (`tearing-control`).
 
 ### 3. Living in it — 4 weeks
 

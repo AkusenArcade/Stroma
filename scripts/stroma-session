@@ -1,0 +1,18 @@
+#!/bin/sh
+# Stroma as a session, as a greeter starts it (stroma.desktop, which
+# `scripts/install-session` writes): Stroma on the screens, systemd and
+# D-Bus told where it is. Its startup programs (Bioma, with Bioma's
+# `scripts/install --compositor stroma --autostart`) come from its config.
+#
+# The binary: STROMA_BIN, else `stroma` on the PATH, else the release build
+# beside this checkout's scripts (~/.cache/stroma-target).
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Stroma
+export XDG_SESSION_DESKTOP=Stroma
+bin="${STROMA_BIN:-$(command -v stroma)}"
+[ -n "$bin" ] || bin="$HOME/.cache/stroma-target/release/stroma"
+# The log where try-bioma keeps its own: the journal, tagged stroma.
+if command -v systemd-cat >/dev/null 2>&1; then
+    exec systemd-cat -t stroma "$bin" --session
+fi
+exec "$bin" --session

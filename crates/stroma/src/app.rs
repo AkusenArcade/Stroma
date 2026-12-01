@@ -1167,6 +1167,34 @@ impl App {
         self.pointer_moved((c.x - view.x).round() + f64::from(at.0), (c.y - view.y).round() + f64::from(at.1), time);
     }
 
+    /// As a session (`--session`): systemd's and D-Bus's environment told
+    /// where Stroma is, waited for (the startup programs come after); at
+    /// its end, told it is gone.
+    pub fn tell_session(&self, on: bool) {
+        const VARS: [&str; 5] = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", stroma_ipc::SOCKET_ENV];
+        let mut command = if on {
+            let mut c = std::process::Command::new("dbus-update-activation-environment");
+            c.arg("--systemd").args(VARS);
+            c
+        } else {
+            let mut c = std::process::Command::new("systemctl");
+            c.args(["--user", "unset-environment"]).args(VARS);
+            c
+        };
+        let status = command
+            .env("WAYLAND_DISPLAY", &self.server.socket)
+            .env(stroma_ipc::SOCKET_ENV, &self.socket_path)
+            .env("XDG_CURRENT_DESKTOP", "Stroma")
+            .env("XDG_SESSION_DESKTOP", "Stroma")
+            .env("XDG_SESSION_TYPE", "wayland")
+            .status();
+        match status {
+            Ok(s) if s.success() => log::info!("session environment {}", if on { "told" } else { "taken back" }),
+            Ok(s) => log::warn!("session environment: {s}"),
+            Err(e) => log::warn!("session environment: {e}"),
+        }
+    }
+
     pub fn spawn(&self, cmd: &str) {
         use std::os::unix::process::CommandExt;
         // `sh` puts the program in the background and goes at once: the
