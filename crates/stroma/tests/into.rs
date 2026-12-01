@@ -220,3 +220,58 @@ fn a_kept_buffer_is_drawn_into_frame_after_frame() {
     assert!(second[1] > 200 && second[0] < 50, "then green, in the same buffer: {second:?} (BGRA)");
     t.renderer.forget_target(key);
 }
+
+/// Drawn into a kept buffer with a fence (`draw_kept_fenced`): told at once
+/// with a sync_file, not once the GPU is done; waiting on the sync_file, as
+/// a monitor's flip does, the picture is there.
+#[test]
+fn a_fenced_frame_is_there_once_its_fence_is_signalled() {
+    let Some(mut t) = Into::open() else {
+        eprintln!("no GPU: skipped");
+        return;
+    };
+    let mut buffer: GbmBuffer = t.allocator.create_buffer(W, H, Fourcc::Xrgb8888, &[Modifier::Linear]).expect("a linear buffer");
+    let dmabuf: Dmabuf = buffer.export().expect("exported");
+    let into = external::Dmabuf {
+        fd: dmabuf.handles().next().unwrap().try_clone_to_owned().unwrap(),
+        width: W,
+        height: H,
+        fourcc: Fourcc::Xrgb8888 as u32,
+        modifier: Modifier::Linear.into(),
+        stride: dmabuf.strides().next().unwrap(),
+        offset: dmabuf.offsets().next().unwrap(),
+    };
+    let key = 0x5157_00ac;
+    t.renderer.keep_target(key, into).expect("kept");
+    let stride = dmabuf.strides().next().unwrap() as usize;
+    let mut fenced = 0;
+    for (n, rgba) in [[0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 255, 255]].into_iter().enumerate() {
+        let mut list = t.red();
+        list.split();
+        list.push_image(blue(0x5157_00ad + n as u64, Some(Arc::new(rgba.to_vec()))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.renderer.draw_kept_fenced(key, list, move |r| {
+            let _ = tx.send(r);
+        });
+        let fence = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told").expect("drawn");
+        if let Some(fd) = fence {
+            fenced += 1;
+            let mut p = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+            let ready = rustix::event::poll(&mut p, Some(&rustix::time::Timespec { tv_sec: 5, tv_nsec: 0 })).expect("polled");
+            assert_eq!(ready, 1, "the fence never signalled");
+        }
+        let bo: &mut smithay::reexports::gbm::BufferObject<()> = &mut buffer;
+        let px = bo
+            .map(0, 0, W, H, |m| {
+                let i = 32 * stride + 32 * 4;
+                let b = m.buffer();
+                [b[i], b[i + 1], b[i + 2], b[i + 3]]
+            })
+            .expect("mapped");
+        let (want, other) = if rgba[1] == 255 { (1, 0) } else { (0, 1) };
+        assert!(px[want] > 200 && px[other] < 50, "frame {n}: {px:?} (BGRA) for {rgba:?}");
+    }
+    // A GPU with VK_KHR_external_semaphore_fd gives a fence for each.
+    eprintln!("{fenced} of 3 frames fenced");
+    t.renderer.forget_target(key);
+}

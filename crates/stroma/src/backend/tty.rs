@@ -46,6 +46,7 @@ use smithay::{
     },
     utils::DeviceFd,
 };
+use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use stroma_ipc::Input;
 
 use crate::{App, backend::Backend};
@@ -147,7 +148,36 @@ pub struct Tty {
     /// The seat is ours (not switched away from).
     active: bool,
     next_key: u64,
-    drawn: smithay::reexports::calloop::channel::Sender<(String, Result<Duration, String>)>,
+    drawn: smithay::reexports::calloop::channel::Sender<(String, Result<Option<OwnedFd>, String>)>,
+}
+
+/// A frame's end as the GPU will signal it: a sync_file Genoma exported.
+/// Handed to the monitor's flip (`IN_FENCE_FD`), so neither the render
+/// thread nor Stroma's loop waits for the GPU.
+#[derive(Debug)]
+struct FrameFence(OwnedFd);
+
+impl FrameFence {
+    fn poll(&self, timeout: Option<&smithay::reexports::rustix::time::Timespec>) -> bool {
+        use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
+        let mut p = [PollFd::new(&self.0, PollFlags::IN)];
+        poll(&mut p, timeout).is_ok_and(|n| n > 0)
+    }
+}
+
+impl Fence for FrameFence {
+    fn is_signaled(&self) -> bool {
+        self.poll(Some(&smithay::reexports::rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 }))
+    }
+    fn wait(&self) -> Result<(), Interrupted> {
+        if self.poll(None) { Ok(()) } else { Err(Interrupted) }
+    }
+    fn is_exportable(&self) -> bool {
+        true
+    }
+    fn export(&self) -> Option<OwnedFd> {
+        self.0.try_clone().ok()
+    }
 }
 
 impl Tty {
@@ -248,7 +278,7 @@ impl Tty {
 
         // A frame the render thread has finished: its buffer to its
         // monitor, at the next vertical blank. The loop went on meanwhile.
-        let (drawn, finished) = smithay::reexports::calloop::channel::channel::<(String, Result<Duration, String>)>();
+        let (drawn, finished) = smithay::reexports::calloop::channel::channel::<(String, Result<Option<OwnedFd>, String>)>();
         events
             .insert_source(finished, |event, _, app: &mut App| {
                 let smithay::reexports::calloop::channel::Event::Msg((name, result)) = event else { return };
@@ -260,7 +290,7 @@ impl Tty {
                     // Switched away meanwhile: the buffers are made again
                     // when the seat comes back.
                     Ok(_) if !active => {}
-                    Ok(_) => match o.surface.queue_buffer(None, None, ()) {
+                    Ok(fence) => match o.surface.queue_buffer(fence.map(|f| SyncPoint::from(FrameFence(f))), None, ()) {
                         Ok(()) => o.waiting = true,
                         Err(e) => log::error!("frame on {name}: {e}"),
                     },
@@ -385,10 +415,13 @@ impl Tty {
     }
 
     /// `list` drawn into the named monitor's next buffer on the render
-    /// thread; queued for its next vertical blank once drawn. Stroma's
-    /// loop does not wait for the GPU: on Akusen's terminal it did, every
-    /// frame, and with a large surface opening (the launcher) input fell
-    /// behind ("your system is too slow") and the GPU ran out of memory.
+    /// thread; queued for its next vertical blank as soon as it is
+    /// submitted, with a fence of the GPU's end that the flip itself waits
+    /// on. Neither Stroma's loop nor the render thread waits for the GPU:
+    /// on Akusen's terminal the loop once did, every frame, and with a
+    /// large surface opening (the launcher) input fell behind ("your system
+    /// is too slow") and the GPU ran out of memory; the render thread did
+    /// until explicit sync, holding every other monitor's frame behind it.
     pub fn draw(&mut self, name: &str, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
         let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
         let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
@@ -411,7 +444,7 @@ impl Tty {
         o.drawing = true;
         let drawn = self.drawn.clone();
         let name = name.to_owned();
-        renderer.draw_kept(key, list, move |r| {
+        renderer.draw_kept_fenced(key, list, move |r| {
             let _ = drawn.send((name, r));
         });
         Ok(())

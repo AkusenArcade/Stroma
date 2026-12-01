@@ -272,8 +272,16 @@ Progress (2026-12-01):
   to 50 ms a commit). Given back, a buffer's release point is signalled.
   vkcube on headless Stroma: every frame with an acquire and a release
   point, 60 frames a second.
-- Next: the frame's own fence to the display (`IN_FENCE_FD`) instead of
-  the render thread waiting for the GPU before the flip.
+- Explicit sync, second half: a monitor's frame is handed to its flip
+  with its own fence. Genoma opens its device with
+  VK_KHR_external_semaphore_fd (through wgpu-hal: wgpu does not enable
+  it), submits a screen's frame with an exportable semaphore and returns
+  it at once as a sync_file; the tty queues the buffer with it and the
+  display waits on it (`IN_FENCE_FD`). Neither the loop nor the render
+  thread waits for the GPU now. A test draws three fenced frames into a
+  kept buffer: each fenced, each right once its fence is signalled.
+- Next: his try on the terminal (a game or vkcube, both screens), then
+  the rest of phase 2: direct scanout, hardware cursor, VRR, tearing.
 
 ### 3. Living in it — 4 weeks
 
