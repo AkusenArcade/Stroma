@@ -57,9 +57,21 @@ pub struct Into {
 impl Into {
     pub fn new(renderer: &Renderer, size: (u32, u32)) -> Result<Into, String> {
         let mut allocator = allocator(renderer)?;
+        // STROMA_INTO_SCANOUT: buffers as a monitor's are made, with the
+        // renderer's modifiers (tiled, compressed) instead of linear ones;
+        // then they cannot be read back for a screenshot.
+        let scanout = std::env::var_os("STROMA_INTO_SCANOUT").is_some();
+        let modifiers: Vec<Modifier> = if scanout {
+            renderer.formats().into_iter().filter(|(c, _)| *c == Fourcc::Xrgb8888 as u32).map(|(_, m)| Modifier::from(m)).collect()
+        } else {
+            vec![Modifier::Linear]
+        };
         let mut buffers = Vec::new();
         for n in 0..3u64 {
-            let buffer = allocator.create_buffer(size.0, size.1, Fourcc::Xrgb8888, &[Modifier::Linear]).map_err(|e| e.to_string())?;
+            let buffer = allocator.create_buffer(size.0, size.1, Fourcc::Xrgb8888, &modifiers).map_err(|e| e.to_string())?;
+            if n == 0 {
+                log::info!("drawing into {:?} buffers", smithay::backend::allocator::Buffer::format(&buffer).modifier);
+            }
             let key = (0x5755 << 48) | n;
             renderer.keep_target(key, crate::backend::tty::external(&buffer.export().map_err(|e| e.to_string())?)?)?;
             buffers.push((buffer, key));
