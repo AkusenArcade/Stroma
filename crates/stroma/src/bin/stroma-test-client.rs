@@ -5,6 +5,7 @@
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
+//!                      [--point X Y]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -20,7 +21,9 @@
 //! draws nothing (a transparent surface); `--blur` asks for what is under
 //! the whole surface to be blurred (ext-background-effect). `--gamma` sets
 //! the output's ramps to straight lines ending at these gains, as a night
-//! light would (wlr-gamma-control), and says `gamma`.
+//! light would (wlr-gamma-control), and says `gamma`. `--point` moves the
+//! pointer there through a virtual pointer (wlr-virtual-pointer), on a
+//! 1920 × 1080 extent, and says `pointed`.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -198,6 +201,16 @@ fn main() {
         println!("gamma");
         // Kept while the client lives: the ramps go with it.
         std::mem::forget(control);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--point") {
+        use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
+        let (x, y): (u32, u32) = (args[i + 1].parse().expect("x"), args[i + 2].parse().expect("y"));
+        let manager: ZwlrVirtualPointerManagerV1 = globals.bind(&qh, 1..=2, Ignore).expect("zwlr_virtual_pointer_manager_v1");
+        let pointer = manager.create_virtual_pointer(None, &qh, Ignore);
+        pointer.motion_absolute(0, x, y, 1920, 1080);
+        pointer.frame();
+        queue.roundtrip(&mut client).expect("moved");
+        println!("pointed");
     }
     if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;

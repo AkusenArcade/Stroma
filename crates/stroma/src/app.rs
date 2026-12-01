@@ -173,6 +173,7 @@ impl App {
         crate::screencopy::global(&server.handle);
         crate::output_management::global(&server.handle);
         crate::gamma::global(&server.handle);
+        crate::virtual_pointer::global(&server.handle);
         let mut black = Scene::new(fonts.clone());
         let black_node = black.create(Kind::Capsule, Role::None);
         overlay(&mut black, black_node);
@@ -530,6 +531,11 @@ impl App {
             Input::Key { code, pressed } => self.key(code, pressed, time),
             Input::Axis { dy, steps } => self.pointer_axis(dy, steps, time),
         }
+    }
+
+    /// Where the pointer is on the screen.
+    pub fn pointer_position(&self) -> (f64, f64) {
+        self.pointer
     }
 
     pub fn key(&mut self, code: u32, pressed: bool, time: u32) {

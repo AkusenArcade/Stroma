@@ -20,6 +20,7 @@ mod scene;
 mod screencopy;
 mod server;
 mod surfaces;
+mod virtual_pointer;
 
 use std::{
     sync::{Arc, Mutex},

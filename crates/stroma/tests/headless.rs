@@ -724,3 +724,20 @@ fn gamma_ramps_tint_the_screen_while_their_client_lives() {
     s.settle();
     assert_eq!(s.pixel(x, y), [0xc0, 0x60, 0x40], "the ramps gone with their client");
 }
+
+#[test]
+fn a_virtual_pointer_moves_the_focus() {
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    assert_eq!(s.focused(), Some(second));
+    let w = s.windows().into_iter().find(|w| w.id == first).unwrap().place;
+    let (x, y) = ((w[0] + w[2] / 2.0) as u32, (w[1] + w[3] / 2.0) as u32);
+    let c = s.client(&["--bar", "10", "--zone", "0", "--clear", "--point", &x.to_string(), &y.to_string()]);
+    c.wait_for("pointed", Duration::from_secs(5));
+    let until = Instant::now() + Duration::from_secs(2);
+    while s.focused() != Some(first) {
+        assert!(Instant::now() < until, "the focus never followed the virtual pointer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
