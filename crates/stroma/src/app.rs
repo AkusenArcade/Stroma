@@ -1631,15 +1631,17 @@ impl App {
         let touched = std::mem::take(&mut self.touched);
         let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();
         let fullscreen: Vec<bool> = (0..self.heads.len()).map(|i| self.fullscreen_on(i)).collect();
-        let any = all || scene || motion.moving || !touched.is_empty() || grounds.iter().any(|&g| g);
         log::trace!("frame: all {all}, scene {scene}, touched {touched:?}, moving {}", motion.moving);
-        // What changed is every head's to show; each shows it when it can
-        // take a frame: on a terminal at its own vertical blank, so a 60 Hz
-        // monitor does not hold back a 165 Hz one. A head showing a
-        // fullscreen window shows only it and the overlay: it is drawn when
-        // they change, at their pace, not at every change elsewhere.
+        // Each head shows what changed on it, when it can take a frame: on a
+        // terminal at its own vertical blank, so a 60 Hz monitor does not
+        // hold back a 165 Hz one. A surface's change is its head's alone
+        // (Bioma's organisms animating on one monitor no longer redraw the
+        // other); Stroma's scene of windows and what is no surface's are
+        // every head's. A head showing a fullscreen window shows only it and
+        // the overlay: drawn when they change, at their pace.
         for (i, h) in self.heads.iter_mut().enumerate() {
-            let wanted = if fullscreen[i] { all || motion.moving || grounds[i] || touched.contains(&i) } else { any };
+            let own = all || motion.moving || grounds[i] || touched.contains(&i);
+            let wanted = if fullscreen[i] { own } else { own || scene };
             if wanted {
                 h.pending = true;
             }

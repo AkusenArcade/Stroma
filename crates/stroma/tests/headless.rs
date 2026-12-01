@@ -1372,6 +1372,21 @@ fn a_fullscreen_window_rests_its_monitor_from_what_it_hides() {
     assert!(!under.said("animated"), "a bar under a fullscreen window was told to draw");
 }
 
+/// A surface's change redraws its own monitor only: a bar animating on one
+/// monitor leaves the other at rest. Every change once redrew every
+/// monitor, Bioma's organisms on one keeping both at full rate.
+#[test]
+fn a_bar_animating_on_one_monitor_leaves_the_other_at_rest() {
+    let mut s = Stroma::start_heads("1920x1080+1920x1080");
+    s.input(Input::Motion { x: 2500.0, y: 500.0 });
+    let bar = s.client(&["--bar", "40", "--animate", "1"]);
+    let before: Vec<u64> = s.monitors().iter().map(|m| m.frames).collect();
+    bar.wait_for("animated", Duration::from_secs(10));
+    let after: Vec<u64> = s.monitors().iter().map(|m| m.frames).collect();
+    assert!(after[1] - before[1] > 30, "the bar's monitor drew {} frames", after[1] - before[1]);
+    assert!(after[0] - before[0] <= 3, "the other monitor drew {} frames", after[0] - before[0]);
+}
+
 /// A fullscreen window drawing draws its monitor, at its own pace.
 #[test]
 fn a_fullscreen_window_drawing_draws_its_monitor() {
