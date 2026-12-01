@@ -10,6 +10,33 @@ use serde::{Deserialize, Serialize};
 /// The socket, from `STROMA_SOCKET`, which Stroma sets for what it starts.
 pub const SOCKET_ENV: &str = "STROMA_SOCKET";
 
+/// The configuration's main file, which Stroma sets for what it starts:
+/// `stroma config` changes the one in use.
+pub const CONFIG_ENV: &str = "STROMA_CONFIG";
+
+/// What a key can be bound to whole, in a picker: every action that needs
+/// no word of the person's (a command, an id, a mode's name).
+pub const PICKABLE: &[&str] = &[
+    "close-window",
+    "toggle-floating",
+    "center-column",
+    "focus-column -1",
+    "focus-column 1",
+    "move-column -1",
+    "move-column 1",
+    "switch-room -1",
+    "switch-room 1",
+    "send-to-room -1",
+    "send-to-room 1",
+    "undo",
+    "toggle-selected",
+    "clear-selection",
+    "switch-layout next",
+    "power-monitors off",
+    "reload-config",
+    "quit",
+];
+
 /// Where a Stroma on `wayland_display` listens.
 pub fn socket_path(wayland_display: &str) -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);

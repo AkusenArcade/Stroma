@@ -110,3 +110,103 @@ fn rooms_and_rules_read_and_match() {
     assert!(crate::load(&f).unwrap_err().contains("no room `nowhere`"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lists_are_joined_and_the_later_rule_wins() {
+    let d = Dir::new("lists");
+    d.write("bioma.toml", "startup = [\"a\"]\n[[room]]\nname = \"web\"\n[[rule]]\napp-id = \"x\"\nfloating = true\n");
+    let p = d.write(
+        "config.toml",
+        "include = [\"bioma.toml\"]\nstartup = [\"b\"]\n[[room]]\nname = \"web\"\nmonitor = \"DP-1\"\n[[room]]\nname = \"mail\"\n[[rule]]\napp-id = \"x\"\nfloating = false\n",
+    );
+    let c = load(&p).unwrap().config;
+    assert_eq!(c.startup, ["a", "b"]);
+    assert_eq!(c.rooms.len(), 2);
+    assert_eq!(c.rooms[0].monitor.as_deref(), Some("DP-1"), "the later says, where the first stood");
+    assert_eq!(c.rules.len(), 2);
+    assert_eq!(c.rules[1].floating, Some(false));
+}
+
+#[test]
+fn a_file_of_biomas_is_included_and_wins_over_the_main_one() {
+    let d = Dir::new("write");
+    let main = d.write("config.toml", "# mine\n[layout]\ngap = 8 # tight\ncolumn = 0.6\n\n[input]\nwarp = false\n");
+    edit::write_included(&main, "bioma-settings.toml", "[layout]\ngap = 20\n").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert!(text.starts_with("include = [\"bioma-settings.toml\"]") || text.contains("include = [\"bioma-settings.toml\"]"), "{text}");
+    assert!(text.contains("# mine") && text.contains("column = 0.6") && !text.contains("gap"), "{text}");
+    let c = load(&main).unwrap().config;
+    assert_eq!((c.layout.gap, c.layout.column, c.input.warp), (20.0, 0.6, false));
+    // Written again: included once.
+    edit::write_included(&main, "bioma-settings.toml", "[layout]\ngap = 4\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&main).unwrap().matches("bioma-settings.toml").count(), 1);
+    assert_eq!(load(&main).unwrap().config.layout.gap, 4.0);
+}
+
+#[test]
+fn a_change_that_would_not_read_writes_nothing() {
+    let d = Dir::new("refuse");
+    let main = d.write("config.toml", "[layout]\ngap = 8\n");
+    let e = edit::write_included(&main, "bioma-settings.toml", "[layout]\ngapp = 20\n").unwrap_err();
+    assert!(e.contains("gapp"), "{e}");
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "[layout]\ngap = 8\n");
+    assert!(!d.0.join("bioma-settings.toml").exists());
+    assert!(edit::write_included(&main, "../x.toml", "").is_err());
+    assert!(edit::write_included(&main, "config.toml", "").is_err());
+}
+
+#[test]
+fn no_main_file_is_made_with_the_include() {
+    let d = Dir::new("nomain");
+    let main = d.0.join("config.toml");
+    edit::write_included(&main, "bioma-settings.toml", "[input]\nwarp = false\n").unwrap();
+    assert!(std::fs::read_to_string(&main).unwrap().contains("include = [\"bioma-settings.toml\"]"));
+    assert!(!load(&main).unwrap().config.input.warp);
+}
+
+#[test]
+fn the_first_bind_elsewhere_keeps_stromas_own() {
+    let d = Dir::new("firstbind");
+    let main = d.0.join("config.toml");
+    edit::bind(&main, "bioma-binds.toml", "Mod+T", "spawn floema", Some("Files")).unwrap();
+    let c = load(&main).unwrap().config;
+    assert!(c.keybinds.iter().any(|b| b.action == Action::Quit), "Stroma's own are kept");
+    assert!(c.keybinds.iter().any(|b| b.action == Action::Spawn("floema".into())));
+    let list = edit::binds(&main).unwrap();
+    let t = list.iter().find(|b| b.chord == "Mod+T").unwrap();
+    assert_eq!((t.title.as_deref(), t.file.ends_with("bioma-binds.toml")), (Some("Files"), true));
+    // Binding a chord the main file has takes it out of the main file.
+    edit::bind(&main, "bioma-binds.toml", "Mod+Q", "spawn other", None).unwrap();
+    let list = edit::binds(&main).unwrap();
+    assert_eq!(list.iter().filter(|b| b.chord == "Mod+Q").count(), 1);
+}
+
+#[test]
+fn a_bind_is_rekeyed_and_removed_where_it_stands() {
+    let d = Dir::new("rekey");
+    let main = d.write("config.toml", "[keybinds]\n# leave\n\"Mod+Shift+E\" = \"quit\" # Leave\n\"Mod+Q\" = \"close-window\"\n");
+    edit::rebind(&main, &main, "Shift+Mod+E", "Mod+Alt+E").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert_eq!(text, "[keybinds]\n# leave\n\"Mod+Alt+E\" = \"quit\" # Leave\n\"Mod+Q\" = \"close-window\"\n");
+    let list = edit::binds(&main).unwrap();
+    assert_eq!(list[0].title.as_deref(), Some("Leave"));
+    edit::unbind(&main, &main, "Mod+Q").unwrap();
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "[keybinds]\n# leave\n\"Mod+Alt+E\" = \"quit\" # Leave\n");
+    assert!(edit::unbind(&main, &main, "Mod+Q").is_err());
+    assert!(edit::rebind(&main, &main, "Mod+Alt+E", "Mod+Hyper+E").is_err());
+}
+
+#[test]
+fn stromas_own_keys_are_changed_in_the_main_file() {
+    let d = Dir::new("own");
+    let main = d.0.join("config.toml");
+    let empty = Path::new("");
+    edit::rebind(&main, empty, "Mod+Q", "Mod+W").unwrap();
+    let list = edit::binds(&main).unwrap();
+    assert!(list.iter().all(|b| b.file == main.display().to_string()));
+    assert!(list.iter().any(|b| b.chord == "Mod+W" && b.action == "close-window"));
+    assert!(!list.iter().any(|b| b.chord == "Mod+Q"));
+    // Written now: the empty path means nothing any more.
+    assert!(edit::unbind(&main, empty, "Mod+W").is_err());
+    edit::unbind(&main, &main, "Mod+W").unwrap();
+}

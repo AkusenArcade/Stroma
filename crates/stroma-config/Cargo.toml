@@ -11,3 +11,4 @@ stroma-ipc = { path = "../stroma-ipc" }
 serde.workspace = true
 toml.workspace = true
 regex = "1"
+toml_edit = "0.25"

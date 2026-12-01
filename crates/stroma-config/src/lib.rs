@@ -1,8 +1,10 @@
 //! Stroma's configuration.
 //!
 //! One TOML file, `$XDG_CONFIG_HOME/stroma/config.toml`, which may `include`
-//! others (Bioma's Settings write theirs and the user includes it). What a
-//! file says wins over what it includes, key by key. A file that cannot be
+//! others (Bioma's Settings write theirs, and [`edit`] includes them). What a
+//! file says wins over what it includes, key by key; the lists (`rule`,
+//! `room`, `monitor`, `startup`) are joined instead, the includes' first,
+//! and a later rule, room or monitor of one name wins. A file that cannot be
 //! read as a whole changes nothing: the last good configuration stays and
 //! the problem is said, so a mistake never costs the session.
 
@@ -11,11 +13,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 pub use stroma_ipc::Action;
 use toml::{Table, Value};
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub mod edit;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
     pub layout: Layout,
@@ -24,41 +28,48 @@ pub struct Config {
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
     pub startup: Vec<String>,
-    #[serde(deserialize_with = "binds")]
+    #[serde(deserialize_with = "binds", skip_serializing)]
     pub keybinds: Vec<Bind>,
     /// Named sets of keys, entered by `enter-mode <name>`; Escape leaves.
-    #[serde(deserialize_with = "modes")]
+    #[serde(deserialize_with = "modes", skip_serializing)]
     pub modes: BTreeMap<String, Vec<Bind>>,
     /// Rooms declared by name: at the head of their monitor's line, kept
     /// when empty.
     #[serde(rename = "room")]
     pub rooms: Vec<RoomDecl>,
-    /// What a new window is given by its program or title, the first rule
-    /// that says a thing winning for that thing.
+    /// What a new window is given by its program or title, the last rule
+    /// that says a thing winning for that thing (a file's own rules come
+    /// after those it includes).
     #[serde(rename = "rule")]
     pub rules: Vec<Rule>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct RoomDecl {
     pub name: String,
     /// Its monitor by name; the first one without.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
 }
 
 /// A window rule. `app-id` and `title` are regular expressions, matched
 /// anywhere in the text unless anchored; a rule with neither matches every
 /// window.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Rule {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub floating: Option<bool>,
     /// A declared room's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
     /// Width and height, logical units (floating windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
 }
 
@@ -70,7 +81,7 @@ impl Rule {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Layout {
     pub gap: f64,
@@ -85,7 +96,7 @@ impl Default for Layout {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Input {
     pub keyboard: Keyboard,
@@ -103,7 +114,7 @@ impl Default for Input {
 
 /// The pointer's look: an XCursor theme and its size in logical units.
 /// Empty and 0 take `XCURSOR_THEME` and `XCURSOR_SIZE`, else "default", 24.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cursor {
     pub theme: String,
@@ -111,7 +122,7 @@ pub struct Cursor {
 }
 
 /// As xkb has it: `layout = "us,it"`, `variant = "intl,"`.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Keyboard {
     pub layout: String,
@@ -127,7 +138,7 @@ impl Default for Keyboard {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Axis {
     #[default]
@@ -135,10 +146,11 @@ pub enum Axis {
     Vertical,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct MonitorConfig {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
     /// Whether the screen stands upright: independent of `axis`.
     #[serde(default)]
@@ -254,16 +266,33 @@ pub struct Loaded {
     pub files: Vec<PathBuf>,
 }
 
+/// How a file's text is had: from the disk, or (to check a change before it
+/// is written) from what it would become.
+pub type Reader<'a> = &'a dyn Fn(&Path) -> std::io::Result<String>;
+
+fn from_disk(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
 /// `path` and what it includes, read as one. No file is no problem: the
 /// defaults are a configuration.
 pub fn load(path: &Path) -> Result<Loaded, String> {
+    load_with(path, &from_disk)
+}
+
+/// [`load`], each file's text had from `reader`.
+pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     let mut files = Vec::new();
-    let mut table = read(path, 0, &mut files)?;
+    let mut table = read(path, 0, &mut files, reader)?;
     if !table.contains_key("keybinds") {
         let defaults: Table = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
         table.insert("keybinds".into(), Value::Table(defaults));
     }
-    let config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
+    let mut config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
+    // One name, one room and one monitor: the later says how it is, where
+    // the first stood.
+    config.rooms = last_by_name(std::mem::take(&mut config.rooms), |r| r.name.clone());
+    config.monitors = last_by_name(std::mem::take(&mut config.monitors), |m| m.name.clone());
     // A rule that cannot match is a mistake to say now, not a rule
     // silently never taken.
     for (n, r) in config.rules.iter().enumerate() {
@@ -282,13 +311,27 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
 }
 
 /// Deep enough for Bioma's file and one of the user's own; a loop stops here.
-const DEEPEST: usize = 4;
+pub(crate) const DEEPEST: usize = 4;
 
-fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<Table, String> {
+fn last_by_name<T>(list: Vec<T>, name: impl Fn(&T) -> String) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(list.len());
+    for item in list {
+        match out.iter().position(|o| name(o) == name(&item)) {
+            Some(i) => out[i] = item,
+            None => out.push(item),
+        }
+    }
+    out
+}
+
+/// The top-level keys whose lists every file adds to.
+pub(crate) const LISTS: &[&str] = &["rule", "room", "monitor", "startup"];
+
+fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>, reader: Reader) -> Result<Table, String> {
     if depth > DEEPEST {
         return Err(format!("{}: included too deep (a file including itself?)", path.display()));
     }
-    let text = match std::fs::read_to_string(path) {
+    let text = match reader(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             files.push(path.to_owned());
@@ -308,18 +351,20 @@ fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<Table, St
             let Value::String(name) = item else {
                 return Err(format!("{}: `include` is a list of files", path.display()));
             };
-            merge(&mut merged, read(&dir.join(name), depth + 1, files)?);
+            merge(&mut merged, read(&dir.join(name), depth + 1, files, reader)?, true);
         }
     }
-    merge(&mut merged, own);
+    merge(&mut merged, own, true);
     Ok(merged)
 }
 
-/// `over` laid on `base`: tables key by key, everything else replaced.
-fn merge(base: &mut Table, over: Table) {
+/// `over` laid on `base`: tables key by key, the top level's lists joined,
+/// everything else replaced.
+fn merge(base: &mut Table, over: Table, top: bool) {
     for (k, v) in over {
         match (base.get_mut(&k), v) {
-            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o, false),
+            (Some(Value::Array(b)), Value::Array(o)) if top && LISTS.contains(&k.as_str()) => b.extend(o),
             (_, v) => {
                 base.insert(k, v);
             }

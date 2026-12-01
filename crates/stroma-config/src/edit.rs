@@ -1,0 +1,368 @@
+//! Changes to the configuration's files, made as a person would make them:
+//! the text kept as written (comments, order, spacing), nothing written
+//! unless the whole configuration still reads with the change, and every
+//! file replaced at once, never half-written.
+//!
+//! Bioma's Settings make them through `stroma config`. Each of its pages
+//! writes a whole file of its own beside config.toml ([`write_included`]),
+//! which config.toml is made to include, and what that file sets is taken
+//! out of config.toml, which would otherwise win over it. The keybinds page
+//! also rewrites a bind where it stands, in whatever file holds it
+//! ([`rebind`], [`unbind`]).
+
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+use toml_edit::{Array, DocumentMut, Item, Key, Table, TableLike, Value};
+
+use crate::{Chord, DEFAULT_KEYBINDS, LISTS, load_with};
+
+/// What a file starts with when a change is the first thing written in it.
+const MAIN_HEAD: &str = "\
+# Stroma's configuration. What this file says wins over the files it
+# includes; Bioma's Settings write files of their own beside it, and
+# include them here.
+";
+
+/// The texts a change would leave, by path, laid over what the disk has.
+struct Pending {
+    main: PathBuf,
+    texts: HashMap<PathBuf, String>,
+    order: Vec<PathBuf>,
+}
+
+impl Pending {
+    fn new(main: &Path) -> Pending {
+        Pending { main: main.to_owned(), texts: HashMap::new(), order: Vec::new() }
+    }
+
+    fn text(&self, path: &Path) -> io::Result<String> {
+        match self.texts.get(path) {
+            Some(t) => Ok(t.clone()),
+            None => std::fs::read_to_string(path),
+        }
+    }
+
+    /// A file as a document; one that is not there yet is an empty one.
+    fn doc(&self, path: &Path) -> Result<Option<DocumentMut>, String> {
+        match self.text(path) {
+            Ok(t) => t.parse().map(Some).map_err(|e: toml_edit::TomlError| format!("{}: {}", path.display(), e.to_string().trim())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn set(&mut self, path: &Path, text: String) {
+        if !self.order.iter().any(|p| p == path) {
+            self.order.push(path.to_owned());
+        }
+        self.texts.insert(path.to_owned(), text);
+    }
+
+    /// Every file of the configuration, each after what it includes: the
+    /// order the loader lays them down in.
+    fn walk(&self) -> Result<Vec<(PathBuf, DocumentMut)>, String> {
+        fn go(p: &Pending, path: &Path, depth: usize, out: &mut Vec<(PathBuf, DocumentMut)>) -> Result<(), String> {
+            if depth > crate::DEEPEST {
+                return Err(format!("{}: included too deep (a file including itself?)", path.display()));
+            }
+            let Some(doc) = p.doc(path)? else { return Ok(()) };
+            let dir = path.parent().unwrap_or(Path::new("."));
+            if let Some(list) = doc.get("include").and_then(Item::as_array) {
+                for name in list.iter().filter_map(Value::as_str) {
+                    go(p, &dir.join(name), depth + 1, out)?;
+                }
+            }
+            out.push((path.to_owned(), doc));
+            Ok(())
+        }
+        let mut out = Vec::new();
+        go(self, &self.main, 0, &mut out)?;
+        Ok(out)
+    }
+
+    /// Whether any file binds a key: if none does, Stroma's own are in use.
+    fn binds_any(&self) -> Result<bool, String> {
+        Ok(self.walk()?.iter().any(|(_, d)| d.get("keybinds").is_some()))
+    }
+
+    /// The configuration as the change would leave it, read as Stroma reads it.
+    fn check(&self) -> Result<(), String> {
+        load_with(&self.main, &|p| self.text(p)).map(|_| ())
+    }
+
+    /// Each file changed written, those included first, the main one last:
+    /// Stroma, which reads again on each, sees no include of a missing file.
+    fn commit(self) -> Result<(), String> {
+        let mut order = self.order;
+        order.sort_by_key(|p| *p == self.main);
+        for path in order {
+            let text = &self.texts[&path];
+            if std::fs::read_to_string(&path).ok().as_ref() == Some(text) {
+                continue;
+            }
+            write_atomic(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// `text` written over `path` (over the file a link points to) by a rename:
+/// whoever reads it sees the old file or the new, never half of one.
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let dir = target.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{}.new", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, &target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// A file Bioma may name: a TOML file beside the main one.
+fn beside(main: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.contains('/') || name.starts_with('.') || !name.ends_with(".toml") {
+        return Err(format!("`{name}` is not a file's name beside config.toml (a name ending in .toml)"));
+    }
+    let main_name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if name == main_name {
+        return Err(format!("`{name}` is the main file"));
+    }
+    Ok(main.parent().unwrap_or(Path::new(".")).join(name))
+}
+
+fn same_chord(a: &str, b: &str) -> bool {
+    match (a.parse::<Chord>(), b.parse::<Chord>()) {
+        (Ok(a), Ok(b)) => a.mods == b.mods && a.key.eq_ignore_ascii_case(&b.key),
+        _ => a == b,
+    }
+}
+
+/// `name` in the main document's `include` list, at its end, once.
+fn include(doc: &mut DocumentMut, name: &str) -> Result<(), String> {
+    let item = doc.entry("include").or_insert(Item::Value(Value::Array(Array::new())));
+    let Some(list) = item.as_array_mut() else {
+        return Err("`include` in config.toml is not a list of files".into());
+    };
+    if !list.iter().any(|v| v.as_str() == Some(name)) {
+        list.push(name);
+    }
+    Ok(())
+}
+
+/// What `over` sets, taken out of `base`, which would win over it: plain
+/// values key by key, binds by chord. Lists are joined, not replaced, so
+/// they stay.
+fn take_out(base: &mut dyn TableLike, over: &dyn TableLike, top: bool) {
+    for (k, item) in over.iter() {
+        if top && (k == "include" || LISTS.contains(&k)) {
+            continue;
+        }
+        let chords = top && k == "keybinds";
+        let Some(mine) = base.get_mut(k) else { continue };
+        match (mine.as_table_like_mut(), item.as_table_like()) {
+            (Some(mine), Some(theirs)) if chords => {
+                let gone: Vec<String> =
+                    mine.iter().map(|(c, _)| c.to_owned()).filter(|c| theirs.iter().any(|(t, _)| same_chord(c, t))).collect();
+                for c in gone {
+                    mine.remove(&c);
+                }
+            }
+            (Some(mine), Some(theirs)) => {
+                take_out(mine, theirs, false);
+                if mine.is_empty() {
+                    base.remove(k);
+                }
+            }
+            _ => {
+                base.remove(k);
+            }
+        }
+    }
+}
+
+/// `text` written as the file `name` beside the main one, `main` made to
+/// include it and what it sets taken out of `main`. When this file is the
+/// first to bind a key, Stroma's own binds are written into `main` first, so
+/// they are not lost (a configuration that binds anything uses only what it
+/// binds). Nothing is written if the configuration would not read.
+pub fn write_included(main: &Path, name: &str, text: &str) -> Result<(), String> {
+    let path = beside(main, name)?;
+    let theirs: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("{name}: {}", e.to_string().trim()))?;
+    if theirs.contains_key("include") {
+        return Err(format!("{name}: a file of Bioma's includes nothing"));
+    }
+    let mut p = Pending::new(main);
+    let defaults_in_use = !p.binds_any()?;
+    let mut doc = main_doc(&p)?;
+    include(&mut doc, name)?;
+    if defaults_in_use && theirs.contains_key("keybinds") && !doc.contains_key("keybinds") {
+        doc.insert("keybinds", Item::Table(own_keys()));
+    }
+    take_out(doc.as_table_mut(), theirs.as_table(), true);
+    p.set(&path, text.to_owned());
+    p.set(main, doc.to_string());
+    p.check()?;
+    p.commit()
+}
+
+/// One bind as a file holds it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct BindLine {
+    /// The file it is written in; empty for Stroma's own, in use because no
+    /// file binds anything.
+    pub file: String,
+    pub chord: String,
+    pub action: String,
+    /// The comment at the end of its line, if there is one.
+    pub title: Option<String>,
+}
+
+/// The binds of `[keybinds]`, in the order Stroma lays them down: a file's
+/// after those of the files it includes, so of two binds of one chord the
+/// later wins.
+pub fn binds(main: &Path) -> Result<Vec<BindLine>, String> {
+    let p = Pending::new(main);
+    let mut out = Vec::new();
+    let mut any = false;
+    for (path, doc) in p.walk()? {
+        let Some(table) = doc.get("keybinds").and_then(Item::as_table_like) else { continue };
+        any = true;
+        for (chord, item) in table.iter() {
+            let Some(v) = item.as_value() else { continue };
+            let title = v.decor().suffix().and_then(|s| s.as_str()).and_then(|s| s.trim().strip_prefix('#')).map(|s| s.trim().to_owned());
+            out.push(BindLine {
+                file: path.display().to_string(),
+                chord: chord.to_owned(),
+                action: v.as_str().unwrap_or_default().to_owned(),
+                title: title.filter(|t| !t.is_empty()),
+            });
+        }
+    }
+    if !any {
+        let doc: DocumentMut = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
+        for (chord, item) in doc.iter() {
+            out.push(BindLine {
+                file: String::new(),
+                chord: chord.to_owned(),
+                action: item.as_str().unwrap_or_default().to_owned(),
+                title: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `chord` bound to `action` in the file `name` beside the main one (made
+/// and included if it is not yet), `title` the comment at its end; the same
+/// chord taken out of the main file.
+pub fn bind(main: &Path, name: &str, chord: &str, action: &str, title: Option<&str>) -> Result<(), String> {
+    chord.parse::<Chord>()?;
+    action.parse::<crate::Action>()?;
+    let path = beside(main, name)?;
+    let p = Pending::new(main);
+    let mut doc = p.doc(&path)?.unwrap_or_default();
+    let table = doc.entry("keybinds").or_insert(Item::Table(Table::new()));
+    let Some(table) = table.as_table_like_mut() else { return Err(format!("{name}: `keybinds` is not a table")) };
+    let gone: Vec<String> = table.iter().map(|(c, _)| c.to_owned()).filter(|c| same_chord(c, chord)).collect();
+    for c in gone {
+        table.remove(&c);
+    }
+    let mut v = Value::from(action);
+    if let Some(t) = title.map(|t| t.replace('\n', " ")).filter(|t| !t.trim().is_empty()) {
+        v.decor_mut().set_suffix(format!(" # {}", t.trim()));
+    }
+    table.insert(chord, Item::Value(v));
+    write_included(main, name, &doc.to_string())
+}
+
+/// Stroma's own keys as a `[keybinds]` table, a comment saying why they
+/// are written where they are.
+fn own_keys() -> Table {
+    let mut own: Table = DEFAULT_KEYBINDS.trim_start().parse::<DocumentMut>().expect("the default keybinds are TOML").as_table().clone();
+    own.decor_mut().set_prefix("\n# Stroma's own keys, written here when another file first bound one.\n");
+    own
+}
+
+/// The main file, as it is or as it starts.
+fn main_doc(p: &Pending) -> Result<DocumentMut, String> {
+    Ok(p.doc(&p.main)?.unwrap_or_else(|| format!("{MAIN_HEAD}\ninclude = []\n").parse().expect("the head is TOML")))
+}
+
+/// The file of the configuration a bind is in, by its path, and that path.
+/// An empty path is Stroma's own keys, in use because no file binds any:
+/// they are written into the main file, to be changed there.
+fn holding(p: &Pending, file: &Path) -> Result<(PathBuf, DocumentMut), String> {
+    if file.as_os_str().is_empty() {
+        if p.binds_any()? {
+            return Err("Stroma's own keys are not in use: a file binds keys".into());
+        }
+        let mut doc = main_doc(p)?;
+        doc.insert("keybinds", Item::Table(own_keys()));
+        return Ok((p.main.clone(), doc));
+    }
+    p.walk()?
+        .into_iter()
+        .find(|(path, _)| path == file)
+        .ok_or_else(|| format!("{} is not a file of this configuration", file.display()))
+}
+
+fn binds_of<'a>(doc: &'a mut DocumentMut, file: &Path) -> Result<&'a mut Table, String> {
+    doc.get_mut("keybinds")
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| format!("{}: no [keybinds] table", file.display()))
+}
+
+/// The bind of `chord` taken out of `file`, where it stands.
+pub fn unbind(main: &Path, file: &Path, chord: &str) -> Result<(), String> {
+    let mut p = Pending::new(main);
+    let (file, mut doc) = holding(&p, file)?;
+    let table = binds_of(&mut doc, &file)?;
+    let Some(key) = table.iter().map(|(c, _)| c.to_owned()).find(|c| same_chord(c, chord)) else {
+        return Err(format!("{}: nothing bound to {chord}", file.display()));
+    };
+    table.remove(&key);
+    p.set(&file, doc.to_string());
+    p.check()?;
+    p.commit()
+}
+
+/// The bind of `old` given the chord `new`, in its place in `file`, its
+/// action and comment kept.
+pub fn rebind(main: &Path, file: &Path, old: &str, new: &str) -> Result<(), String> {
+    new.parse::<Chord>()?;
+    let mut p = Pending::new(main);
+    let (file, mut doc) = holding(&p, file)?;
+    let table = binds_of(&mut doc, &file)?;
+    if !table.iter().any(|(c, _)| same_chord(c, old)) {
+        return Err(format!("{}: nothing bound to {old}", file.display()));
+    }
+    // A table's order is its keys': taken out and put back, one renamed.
+    let keys: Vec<Key> = table.iter().filter_map(|(c, _)| table.key(c).cloned()).collect();
+    let mut items: Vec<(Key, Item, bool)> = Vec::new();
+    for k in keys {
+        let item = table.remove(k.get()).expect("a key just listed");
+        let renamed = same_chord(k.get(), old);
+        let k = if renamed { Key::new(new).with_leaf_decor(k.leaf_decor().clone()) } else { k };
+        items.push((k, item, renamed));
+    }
+    for (k, item, renamed) in items {
+        // One already bound to the new chord in this file gives way.
+        if !renamed && same_chord(k.get(), new) {
+            continue;
+        }
+        table.insert_formatted(&k, item);
+    }
+    p.set(&file, doc.to_string());
+    p.check()?;
+    p.commit()
+}

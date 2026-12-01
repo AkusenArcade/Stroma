@@ -125,10 +125,25 @@ Progress (2026-12-01):
   (ext-background-effect, wlr screencopy, output management, gamma
   applied in the frame, virtual pointer, foreign toplevel management).
   Bioma's lock screen runs on Stroma; Genoma finds nothing missing.
-- Still to do here: ext-workspace (bars other than Bioma), input-method;
-  keyboard (compose, num lock, config watched), pointer (warp, cursor
-  drawn by Stroma), floating windows, rules, named rooms; Bioma's
-  settings writing Stroma's config.
+- The config watched (its directory, made if missing) and num lock
+  applied; the pointer drawn by Stroma (XCursor theme, cursor-shape,
+  client cursors) and warped; floating windows (rules, dialogs, fixed
+  sizes, Mod+drag, `toggle-floating`); `[[rule]]` by app-id and title
+  (float, room, size; the later rule wins), `[[room]]` declared rooms.
+- Bioma's Settings write Stroma's config (2026-12-01): `stroma config`
+  (check, get, write, binds, bind, unbind, rebind, actions) edits the
+  files as text (toml_edit: comments and order kept), writes nothing the
+  whole configuration would not read with, and replaces files by a
+  rename. Bioma's pages write `bioma-settings.toml` (gaps, focus follows
+  the pointer, num lock, declared rooms, rules), `bioma-keyboard.toml`,
+  `bioma-cursor.toml` and `bioma-binds.toml` beside config.toml, which
+  is made to include them and loses the keys they set; the keybinds page
+  rewrites any bind where it stands. Lists (`rule`, `room`, `monitor`,
+  `startup`) join across files instead of replacing. The first file to
+  bind a key writes Stroma's own keys into config.toml, so they are not
+  lost.
+- Still to do here: ext-workspace (bars other than Bioma), input-method,
+  compose.
 
 ### 2. On the machine — 4 weeks
 

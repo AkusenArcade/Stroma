@@ -357,7 +357,8 @@ impl App {
         }
         let (title, app_id) = self.title_of(root);
         let (mut floating, mut room, mut size) = (None, None, None);
-        for r in self.config.config().rules.iter().filter(|r| r.matches(&app_id, &title)) {
+        // The last rule that says a thing wins it.
+        for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title)) {
             floating = floating.or(r.floating);
             room = room.or(r.room.clone());
             size = size.or(r.size);
@@ -923,6 +924,7 @@ impl App {
             .arg(format!("{cmd} &"))
             .env("WAYLAND_DISPLAY", &self.server.socket)
             .env(stroma_ipc::SOCKET_ENV, &self.socket_path)
+            .env(stroma_ipc::CONFIG_ENV, self.config.path())
             .env("XDG_CURRENT_DESKTOP", "Stroma")
             .env("XDG_SESSION_DESKTOP", "Stroma")
             .env_remove("DISPLAY")

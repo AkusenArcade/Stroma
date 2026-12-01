@@ -63,6 +63,13 @@ impl Watch {
             }
         }
         for dir in dirs {
+            // The config's own directory, made if it is not there yet: what
+            // Bioma's Settings write first goes there, and is seen.
+            if !dir.exists()
+                && let Err(e) = std::fs::create_dir_all(&dir)
+            {
+                log::warn!("config: cannot make {}: {e}", dir.display());
+            }
             let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM;
             match inotify::add_watch(&self.fd, &dir, flags) {
                 Ok(wd) => self.dirs.push((wd, dir)),

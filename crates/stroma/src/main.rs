@@ -4,9 +4,11 @@
 //!   stroma --headless[=WxH]       no screen: for tests
 //!   stroma --config <file>        another configuration
 //!   stroma msg …                  asks a running Stroma (see `stroma msg`)
+//!   stroma config …               reads and changes the configuration's files
 
 mod app;
 mod backend;
+mod config_cli;
 mod feed;
 mod foreign_toplevel;
 mod ipc;
@@ -66,6 +68,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("msg") {
         std::process::exit(ipc::client(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("config") {
+        std::process::exit(config_cli::run(&args[1..]));
     }
     env_logger::Builder::from_env(env_logger::Env::new().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")).init();
     let o = match options(&args) {
