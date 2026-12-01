@@ -27,6 +27,7 @@ mod scene;
 mod screencopy;
 mod server;
 mod surfaces;
+mod sync;
 mod watch;
 mod workspaces;
 mod virtual_pointer;
@@ -40,7 +41,7 @@ pub use app::App;
 use genoma_render::{Renderer, SurfaceId, cosmic_text::FontSystem};
 use smithay::reexports::{
     calloop::{EventLoop, channel},
-    wayland_server::{Display, protocol::wl_buffer::WlBuffer},
+    wayland_server::Display,
 };
 
 /// The renderer's first target: the nested window, or the first head's.
@@ -156,12 +157,12 @@ fn run(o: Options) -> Result<(), String> {
     };
     let server = server::Server::start(display, events.handle(), &renderer, &config.config().input.keyboard)?;
 
-    let (done, given_back) = channel::channel::<WlBuffer>();
+    let (done, given_back) = channel::channel::<surfaces::Given>();
     events
         .handle()
         .insert_source(given_back, |e, _, _| {
-            if let channel::Event::Msg(b) = e {
-                b.release();
+            if let channel::Event::Msg((b, release)) = e {
+                surfaces::give(&b, release.as_ref());
             }
         })
         .map_err(|e| e.to_string())?;

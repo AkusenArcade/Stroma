@@ -14,6 +14,7 @@ use smithay::{
     wayland::{
         compositor::{BufferAssignment, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward},
         dmabuf::get_dmabuf,
+        drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState},
         shm::with_buffer_contents,
         viewporter::ViewportCachedState,
     },
@@ -26,6 +27,9 @@ pub struct Shown {
     pub opaque: bool,
     /// A dmabuf, held until its successor is drawn.
     held: Option<WlBuffer>,
+    /// Its client's release point (explicit sync), signalled when it is
+    /// given back.
+    release: Option<DrmSyncPoint>,
     /// A shared-memory copy's own texture, dropped with it.
     copied: Option<u64>,
     /// A dmabuf's import, which its client may destroy while a leaving
@@ -60,11 +64,24 @@ pub struct Surfaces {
     buffers: HashMap<Dmabuf, u64>,
     next: u64,
     /// Buffers the GPU is done with, given back on the loop.
-    done: channel::Sender<WlBuffer>,
+    done: channel::Sender<Given>,
+}
+
+/// A buffer given back: released, and its release point signalled.
+pub type Given = (WlBuffer, Option<DrmSyncPoint>);
+
+/// A buffer given back now: released, and its release point signalled.
+pub fn give(buffer: &WlBuffer, release: Option<&DrmSyncPoint>) {
+    buffer.release();
+    if let Some(p) = release
+        && let Err(e) = p.signal()
+    {
+        log::warn!("release point: {e}");
+    }
 }
 
 impl Surfaces {
-    pub fn new(done: channel::Sender<WlBuffer>) -> Surfaces {
+    pub fn new(done: channel::Sender<Given>) -> Surfaces {
         Surfaces { shown: HashMap::new(), left: HashMap::new(), pinned: HashSet::new(), doomed: HashSet::new(), buffers: HashMap::new(), next: 0, done }
     }
 
@@ -151,8 +168,9 @@ impl Surfaces {
     fn give_back(&self, renderer: &Renderer, before: Shown) {
         if let Some(h) = before.held {
             let tx = self.done.clone();
+            let release = before.release;
             renderer.when_done(move || {
-                let _ = tx.send(h);
+                let _ = tx.send((h, release));
             });
         }
         if let Some(c) = before.copied {
@@ -162,10 +180,11 @@ impl Surfaces {
 
     /// What a surface has attached, taken in.
     fn take(&mut self, renderer: &Renderer, surface: &WlSurface) {
-        let (assigned, scale) = with_states(surface, |s| {
+        let (assigned, scale, release) = with_states(surface, |s| {
             let mut a = s.cached_state.get::<SurfaceAttributes>();
             let a = a.current();
-            (a.buffer.take(), a.buffer_scale)
+            let release = s.cached_state.get::<DrmSyncobjCachedState>().current().release_point.take();
+            (a.buffer.take(), a.buffer_scale, release)
         });
         let Some(assigned) = assigned else { return };
         let id = surface.id();
@@ -185,13 +204,8 @@ impl Surfaces {
         let key = self.id();
         let s = scale.max(1) as f32;
         let shown = if let Ok(d) = get_dmabuf(&buffer).cloned() {
-            // Drawn by the client, perhaps not yet by its GPU: the kernel's
-            // fence says (implicit sync). Explicit sync replaces this wait
-            // in phase 2.
-            for fd in d.handles() {
-                let mut p = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
-                let _ = rustix::event::poll(&mut p, Some(&rustix::time::Timespec { tv_sec: 0, tv_nsec: 50_000_000 }));
-            }
+            // Ready: its commit waited for its acquire point or its fence
+            // (crate::sync).
             match self.import(renderer, &d) {
                 Ok(b) => {
                     renderer.name(key, b, before.as_ref().map(|x| x.key));
@@ -200,13 +214,14 @@ impl Surfaces {
                         size: (d.width() as f32 / s, d.height() as f32 / s),
                         opaque: external::opaque(d.format().code as u32),
                         held: Some(buffer),
+                        release,
                         copied: None,
                         import: Some(b),
                     }
                 }
                 Err(e) => {
                     log::error!("import: {e}");
-                    buffer.release();
+                    give(&buffer, release.as_ref());
                     return;
                 }
             }
@@ -225,7 +240,7 @@ impl Surfaces {
                 out.resize(w * h * 4, 0);
                 (w as u32, h as u32, out, data.format)
             });
-            buffer.release();
+            give(&buffer, release.as_ref());
             let Ok((w, h, data, format)) = got else { return };
             let b = self.id();
             if let Err(e) = renderer.bring(b, external::External::Pixels { width: w, height: h, data }) {
@@ -238,6 +253,7 @@ impl Surfaces {
                 size: (w as f32 / s, h as f32 / s),
                 opaque: matches!(format, smithay::reexports::wayland_server::protocol::wl_shm::Format::Xrgb8888),
                 held: None,
+                release: None,
                 copied: Some(b),
                 import: None,
             }

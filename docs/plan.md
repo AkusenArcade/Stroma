@@ -261,7 +261,19 @@ Progress (2026-12-01):
   frame is on screen, so each monitor goes at its own vertical blank, and
   a surface is told it may draw again only by its own monitor's frame.
   The lock is confirmed once every head has drawn a locked frame.
-- Next: his try on both screens, then explicit sync.
+- His try on both screens: "everything works well, everything very
+  smooth". Left: organisms' glass with square corners when behind (Genoma:
+  depth under a perspective now keeps a rounded rectangle).
+- Explicit sync, first half: `linux-drm-syncobj-v1` offered (on the render
+  node of the GPU Stroma draws on, where the kernel waits on a timeline
+  point by eventfd). A client's commit is held back without the loop
+  waiting until its buffer is ready: its acquire point, or, without
+  syncobj, the dma-buf's own fence (Stroma used to poll it on the loop, up
+  to 50 ms a commit). Given back, a buffer's release point is signalled.
+  vkcube on headless Stroma: every frame with an acquire and a release
+  point, 60 frames a second.
+- Next: the frame's own fence to the display (`IN_FENCE_FD`) instead of
+  the render thread waiting for the GPU before the flip.
 
 ### 3. Living in it — 4 weeks
 

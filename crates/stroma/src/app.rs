@@ -130,6 +130,8 @@ pub struct App {
     pub gamma: crate::gamma::Gamma,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     pub workspaces: crate::workspaces::Workspaces,
+    /// `linux-drm-syncobj-v1`, where the kernel can wait on its points.
+    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
@@ -183,6 +185,7 @@ impl App {
         crate::virtual_pointer::global(&server.handle);
         crate::foreign_toplevel::global(&server.handle);
         crate::workspaces::global(&server.handle);
+        let syncobj = crate::sync::global(&server.handle, &renderer);
         let mut app = App {
             server,
             backend,
@@ -232,6 +235,7 @@ impl App {
             gamma: Default::default(),
             foreign_toplevels: Default::default(),
             workspaces: Default::default(),
+            syncobj,
             recorder: std::env::var_os("STROMA_RECORD").and_then(|p| match std::fs::File::create(&p) {
                 Ok(f) => {
                     log::info!("recording input to {}", std::path::Path::new(&p).display());

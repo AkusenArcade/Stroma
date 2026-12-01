@@ -43,6 +43,8 @@ use crate::App;
 
 pub struct Server {
     pub handle: DisplayHandle,
+    /// The loop: what waits for a client's buffer is put on it.
+    pub events: LoopHandle<'static, App>,
     pub socket: String,
     compositor: CompositorState,
     pub xdg: XdgShellState,
@@ -115,6 +117,7 @@ impl Server {
             seats,
             seat,
             _outputs: OutputManagerState::new_with_xdg_output::<App>(&handle),
+            events: events.clone(),
             handle,
             socket,
         };
@@ -161,6 +164,10 @@ impl CompositorHandler for App {
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().expect("every client is inserted with its state").compositor
     }
+    fn new_surface(&mut self, surface: &WlSurface) {
+        crate::sync::watch(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         if self.effects.commit(surface) {
             self.layers_dirty = true;
