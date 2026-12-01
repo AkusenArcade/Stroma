@@ -1280,11 +1280,13 @@ impl App {
         // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
         // drawn (a screenshot leaves it out, as grim does).
         let list = self.composed(std::env::var_os("STROMA_SHOT_CURSOR").is_some());
-        // STROMA_SHOT_INTO: drawn as a terminal draws its frames (Genoma's
-        // `draw_into` on a GBM buffer), for what only the terminal shows.
+        // STROMA_SHOT_INTO, and always on a terminal: drawn as a terminal
+        // draws its frames (Genoma's `draw_into` on a GBM buffer), so a
+        // picture of what the monitor was sent can be set beside what it
+        // shows.
         let rgba = if let Some(f) = &self.into_frame {
             f.clone()
-        } else if std::env::var_os("STROMA_SHOT_INTO").is_some() {
+        } else if std::env::var_os("STROMA_SHOT_INTO").is_some() || matches!(self.backend, Backend::Tty(_)) {
             self.shot_into(w, h, list)?
         } else {
             self.renderer.snapshot(w, h, list)?
