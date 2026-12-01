@@ -5,7 +5,7 @@
 //!   stroma-test-client [--app-id ID] [--colour RRGGBB] [--animate SECONDS]
 //!                      [--bar HEIGHT] [--popup W H [--grab]] [--lock]
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
-//!                      [--point X Y]
+//!                      [--point X Y] [--fixed W H]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -23,7 +23,8 @@
 //! the output's ramps to straight lines ending at these gains, as a night
 //! light would (wlr-gamma-control), and says `gamma`. `--point` moves the
 //! pointer there through a virtual pointer (wlr-virtual-pointer), on a
-//! 1920 × 1080 extent, and says `pointed`.
+//! 1920 × 1080 extent, and says `pointed`. `--fixed` makes a window of one
+//! size only (its minimum and maximum both W × H), as many dialogs are.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -113,6 +114,7 @@ struct Client {
     seats: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
     clear: bool,
+    fixed: Option<(u32, u32)>,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
 }
@@ -151,6 +153,11 @@ fn main() {
             let window = xdg.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
             window.set_title("Stroma test client");
             window.set_app_id(app_id);
+            if let Some(i) = args.iter().position(|a| a == "--fixed") {
+                let (w, h): (u32, u32) = (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"));
+                window.set_min_size(Some((w, h)));
+                window.set_max_size(Some((w, h)));
+            }
             window.commit();
             Shell::Window(window)
         }
@@ -178,6 +185,7 @@ fn main() {
         seats: SeatState::new(&globals, &qh),
         pointer: None,
         clear: args.iter().any(|a| a == "--clear"),
+        fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
     };
     let gains: Option<Vec<f64>> = args.iter().position(|a| a == "--gamma").map(|i| args[i + 1..i + 4].iter().map(|v| v.parse().expect("a gain")).collect());
@@ -293,8 +301,10 @@ impl WindowHandler for Client {
     }
 
     fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &Window, configure: WindowConfigure, _: u32) {
-        let w = configure.new_size.0.map_or(256, |v| v.get());
-        let h = configure.new_size.1.map_or(256, |v| v.get());
+        // Told no size, it chooses: its fixed one, or 256 square.
+        let own = self.fixed.unwrap_or((256, 256));
+        let w = configure.new_size.0.map_or(own.0, |v| v.get());
+        let h = configure.new_size.1.map_or(own.1, |v| v.get());
         self.configured(qh, w, h);
     }
 }

@@ -92,3 +92,21 @@ fn modes_and_monitors_are_read() {
     assert_eq!(c.monitors[0].axis, Axis::Vertical);
     assert_eq!(c.modes["resize"].len(), 2);
 }
+
+#[test]
+fn rooms_and_rules_read_and_match() {
+    let dir = std::env::temp_dir().join(format!("stroma-config-rules-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("config.toml");
+    std::fs::write(&f, "[[room]]\nname = \"web\"\n\n[[rule]]\napp-id = \"^firefox$\"\nroom = \"web\"\n\n[[rule]]\ntitle = \"Picture-in-Picture\"\nfloating = true\nsize = [480, 270]\n").unwrap();
+    let c = crate::load(&f).unwrap().config;
+    assert_eq!(c.rooms[0].name, "web");
+    assert!(c.rules[0].matches("firefox", "anything") && !c.rules[0].matches("firefox-esr", ""));
+    assert!(c.rules[1].matches("firefox", "Picture-in-Picture") && c.rules[1].floating == Some(true));
+    // Mistakes are said, the file refused as a whole.
+    std::fs::write(&f, "[[rule]]\napp-id = \"(\"\n").unwrap();
+    assert!(crate::load(&f).unwrap_err().contains("rule 1: app-id"));
+    std::fs::write(&f, "[[rule]]\nroom = \"nowhere\"\n").unwrap();
+    assert!(crate::load(&f).unwrap_err().contains("no room `nowhere`"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

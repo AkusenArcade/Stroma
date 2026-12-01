@@ -24,6 +24,10 @@ use std::{
 use stroma_ipc::{Action, Event, Input, Reply, Request, Stats, Window};
 
 static TURN: Mutex<()> = Mutex::new(());
+thread_local! {
+    /// The config the next Stroma of this test starts with.
+    static CONFIG: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 // evdev codes.
@@ -64,6 +68,12 @@ impl Stroma {
         Stroma::start_with(&[])
     }
 
+    /// Started with this config file.
+    fn start_config(toml: &str) -> Stroma {
+        CONFIG.with(|c| *c.borrow_mut() = Some(toml.to_owned()));
+        Stroma::start_with(&[])
+    }
+
     fn start_with(env: &[(&str, &std::ffi::OsStr)]) -> Stroma {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("stroma-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
@@ -72,6 +82,9 @@ impl Stroma {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let log = std::fs::File::create(dir.join("stroma.log")).unwrap();
+        if let Some(toml) = CONFIG.with(|c| c.borrow_mut().take()) {
+            std::fs::write(dir.join("config.toml"), toml).unwrap();
+        }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stroma"));
         cmd.args(["--headless", "--config"])
             .arg(dir.join("config.toml"))
@@ -841,4 +854,57 @@ fn the_pointer_is_drawn_and_follows_a_keyboard_focus() {
     let (with, without) = (grim_shot(&s, true), grim_shot(&s, false));
     assert!(differing(&with, &without, middle) > 20, "the arrow warped to the focused window");
     assert_eq!(differing(&with, &without, (1500, 500)), 0, "and gone from where it was");
+}
+
+#[test]
+fn a_window_of_one_size_floats_in_the_middle() {
+    let mut s = Stroma::start();
+    s.window();
+    s.client(&["--fixed", "400", "300"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.floating).expect("a floating window");
+    assert_eq!((w.place[2], w.place[3]), (400.0, 300.0), "its own size");
+    assert!(((w.place[0] + 200.0) - 960.0).abs() < 1.0 && ((w.place[1] + 150.0) - 540.0).abs() < 1.0, "in the middle: {:?}", w.place);
+    assert!(w.focused);
+    // Mod and the left button move it; the tiles stay.
+    let tiles: Vec<_> = s.windows().into_iter().filter(|w| !w.floating).map(|w| w.place).collect();
+    let (x, y) = (w.place[0] + 50.0, w.place[1] + 50.0);
+    s.input(Input::Motion { x, y });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Motion { x: x + 120.0, y: y + 40.0 });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.key(SUPER, false);
+    let moved = s.windows().into_iter().find(|v| v.id == w.id).unwrap().place;
+    assert_eq!((moved[0] - w.place[0], moved[1] - w.place[1]), (120.0, 40.0));
+    assert_eq!(s.windows().into_iter().filter(|w| !w.floating).map(|w| w.place).collect::<Vec<_>>(), tiles);
+}
+
+#[test]
+fn rules_send_windows_to_declared_rooms_and_float_them() {
+    let mut s = Stroma::start_config(
+        "[[room]]\nname = \"web\"\n\n[[rule]]\napp-id = \"^org\\\\.test\\\\.Web$\"\nroom = \"web\"\n\n[[rule]]\napp-id = \"Picture\"\nfloating = true\nsize = [480, 270]\n",
+    );
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "the declared room", |s| s.rooms.iter().any(|r| r.name.as_deref() == Some("web")));
+    let web = seen.rooms.iter().find(|r| r.name.as_deref() == Some("web")).unwrap().id;
+    assert_eq!(seen.rooms[0].id, web, "at the head of the line");
+    s.client(&["--app-id", "org.test.Web"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("org.test.Web")).unwrap();
+    assert_eq!(w.room, web);
+    s.client(&["--app-id", "org.test.Picture"]);
+    s.settle();
+    let p = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("org.test.Picture")).unwrap();
+    assert!(p.floating);
+    assert_eq!((p.place[2], p.place[3]), (480.0, 270.0), "the rule's size");
+    // Tiled again, and floating again, by the action.
+    s.act(Action::FocusWindow(p.id));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    assert!(!s.windows().into_iter().find(|w| w.id == p.id).unwrap().floating);
+    s.act(Action::ToggleFloating);
+    s.settle();
+    assert!(s.windows().into_iter().find(|w| w.id == p.id).unwrap().floating);
 }

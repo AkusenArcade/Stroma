@@ -60,6 +60,12 @@ pub struct Room {
     pub name: Option<String>,
     zones: Vec<Zone>,
     focused_zone: usize,
+    /// Windows over the tiles, each with its rectangle from the room's
+    /// corner; the last is on top.
+    floating: Vec<(WindowId, Rect)>,
+    /// The floating window last focused here, while the focus stayed on
+    /// the floating ones.
+    floating_focus: Option<WindowId>,
 }
 
 impl Room {
@@ -69,15 +75,22 @@ impl Room {
     }
 
     fn new(id: RoomId, axis: Axis) -> Room {
-        Room { id, name: None, zones: vec![Zone { share: 1.0, axis, strip: Strip::default() }], focused_zone: 0 }
+        Room { id, name: None, zones: vec![Zone { share: 1.0, axis, strip: Strip::default() }], focused_zone: 0, floating: Vec::new(), floating_focus: None }
     }
 
     fn is_empty(&self) -> bool {
-        self.zones.iter().all(|z| z.strip.is_empty())
+        self.zones.iter().all(|z| z.strip.is_empty()) && self.floating.is_empty()
     }
 
+    /// Its windows, the tiled ones first, then the floating ones from the
+    /// bottom up.
     pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.zones.iter().flat_map(|z| z.strip.windows())
+        self.zones.iter().flat_map(|z| z.strip.windows()).chain(self.floating.iter().map(|(w, _)| *w))
+    }
+
+    /// The window that has, or last had, the focus here.
+    fn focus_here(&self) -> Option<WindowId> {
+        self.floating_focus.or_else(|| self.zones[self.focused_zone].strip.focused())
     }
 
     fn find(&self, w: WindowId) -> Option<(usize, scrolling::Spot)> {
@@ -142,6 +155,7 @@ pub struct Placed {
     pub window: WindowId,
     pub rect: Rect,
     pub room: RoomId,
+    pub floating: bool,
 }
 
 #[derive(Debug, Default)]
@@ -297,16 +311,19 @@ impl Space {
                 let u = m.usable;
                 let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
-                    out.extend(zone.strip.arrange(area, zone.axis, gap).into_iter().map(|(window, rect)| Placed { window, rect, room: *id }));
+                    out.extend(zone.strip.arrange(area, zone.axis, gap).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false }));
                 }
+                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true }));
             }
         }
         out
     }
 
-    /// The window at a point of the plane.
+    /// The window at a point of the plane: a floating one over the tiles,
+    /// the topmost first.
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
-        self.arrange().into_iter().find(|w| w.rect.contains(p)).map(|w| w.window)
+        let placed = self.arrange();
+        placed.iter().rev().find(|w| w.floating && w.rect.contains(p)).or_else(|| placed.iter().find(|w| !w.floating && w.rect.contains(p))).map(|w| w.window)
     }
 
     // Windows.
@@ -344,7 +361,126 @@ impl Space {
     }
 
     pub fn room_of(&self, w: WindowId) -> Option<RoomId> {
-        self.place(w).map(|p| p.room)
+        self.place(w).map(|p| p.room).or_else(|| self.floating_room(w))
+    }
+
+    fn floating_room(&self, w: WindowId) -> Option<RoomId> {
+        self.rooms.values().find(|r| r.floating.iter().any(|(x, _)| *x == w)).map(|r| r.id)
+    }
+
+    pub fn is_floating(&self, w: WindowId) -> bool {
+        self.floating_room(w).is_some()
+    }
+
+    // Floating windows.
+
+    /// A rectangle of `size` in the middle of a room's usable area, from
+    /// the room's corner.
+    fn centred(&self, room: RoomId, size: Size) -> Rect {
+        let u = self.room_home(room).map_or(Rect::default(), |(m, _)| self.monitors[m].usable);
+        let (w, h) = (size.w.min(u.w).max(1.0), size.h.min(u.h).max(1.0));
+        Rect::new((u.x + (u.w - w) / 2.0).round(), (u.y + (u.h - h) / 2.0).round(), w, h)
+    }
+
+    /// A new window, floating in the middle of the active room, focused.
+    pub fn open_floating(&mut self, w: WindowId, size: Size) -> Option<RoomId> {
+        let room = self.active_room(self.active?)?;
+        self.open_floating_in(w, room, size)
+    }
+
+    /// A new window floating in the middle of `room`, focused.
+    pub fn open_floating_in(&mut self, w: WindowId, room: RoomId, size: Size) -> Option<RoomId> {
+        let rect = self.centred(room, size);
+        self.rooms.get_mut(&room)?.floating.push((w, rect));
+        self.focus(w);
+        self.tidy();
+        Some(room)
+    }
+
+    /// A tiled window made floating in its room, in the middle, at `size`;
+    /// a floating one tiled again where the room's focus is.
+    pub fn toggle_floating(&mut self, w: WindowId, size: Size) {
+        if let Some(room) = self.floating_room(w) {
+            let r = self.rooms.get_mut(&room).expect("found above");
+            r.floating.retain(|(x, _)| *x != w);
+            r.floating_focus = None;
+            let zone = r.focused_zone;
+            let width = self.settings.column;
+            let spot = r.zones[zone].strip.open(w, width);
+            self.log.record(vec![Change::Moved { window: w, from: None, to: Some(Place { room, zone, spot }) }]);
+        } else if let Some(from) = self.take(w) {
+            let rect = self.centred(from.room, size);
+            self.rooms.get_mut(&from.room).expect("its room").floating.push((w, rect));
+        }
+        self.focus(w);
+        self.tidy();
+    }
+
+    /// A floating window at a new size, put back in the middle of its
+    /// room: what its first picture does, the size being its client's.
+    pub fn recentre_floating(&mut self, w: WindowId, size: Size) {
+        let Some(room) = self.floating_room(w) else { return };
+        let rect = self.centred(room, size);
+        if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
+            *r = rect;
+        }
+    }
+
+    /// A floating window moved by hand.
+    pub fn move_floating(&mut self, w: WindowId, by: Point) {
+        let Some(room) = self.floating_room(w) else { return };
+        if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
+            *r = r.moved(by);
+        }
+    }
+
+    /// A floating window's size, as its client chose it.
+    pub fn resize_floating(&mut self, w: WindowId, size: Size) {
+        let Some(room) = self.floating_room(w) else { return };
+        if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
+            r.w = size.w;
+            r.h = size.h;
+        }
+    }
+
+    // Named rooms.
+
+    /// A room the config declares, by name, on a monitor: kept when empty,
+    /// at the head of its line after the other declared ones. Declared
+    /// again, the same room.
+    pub fn declare_room(&mut self, monitor: MonitorId, name: &str) -> Option<RoomId> {
+        if let Some(r) = self.room_named(name) {
+            return Some(r);
+        }
+        let axis = self.monitor(monitor)?.axis;
+        let id = RoomId(self.id());
+        let mut room = Room::new(id, axis);
+        room.name = Some(name.to_owned());
+        self.rooms.insert(id, room);
+        let named = self.monitor(monitor)?.rooms.iter().take_while(|r| self.rooms[r].name.is_some()).count();
+        let active = self.active_room(monitor);
+        let m = self.monitor_mut(monitor)?;
+        m.rooms.insert(named, id);
+        m.active = active.and_then(|a| m.rooms.iter().position(|r| *r == a)).unwrap_or(0);
+        self.tidy();
+        Some(id)
+    }
+
+    pub fn room_named(&self, name: &str) -> Option<RoomId> {
+        self.rooms.values().find(|r| r.name.as_deref() == Some(name)).map(|r| r.id)
+    }
+
+    /// A new tiled window in a given room, focused.
+    pub fn open_in(&mut self, w: WindowId, room: RoomId) -> Option<Place> {
+        let width = self.settings.column;
+        let r = self.rooms.get_mut(&room)?;
+        let zone = r.focused_zone;
+        let spot = r.zones[zone].strip.open(w, width);
+        let place = Place { room, zone, spot };
+        self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
+        self.focus(w);
+        self.tidy();
+        Some(place)
     }
 
     /// A new window, on the active monitor's active room, focused.
@@ -363,11 +499,24 @@ impl Space {
 
     /// A window gone; the one beside it takes the focus.
     pub fn close(&mut self, w: WindowId) {
+        if let Some(room) = self.floating_room(w) {
+            let r = self.rooms.get_mut(&room).expect("found above");
+            r.floating.retain(|(x, _)| *x != w);
+            if r.floating_focus == Some(w) {
+                r.floating_focus = r.floating.last().map(|(x, _)| *x);
+            }
+            self.selection.retain(|x| *x != w);
+            if self.focused == Some(w) {
+                self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+            }
+            self.tidy();
+            return;
+        }
         let Some(from) = self.take(w) else { return };
         self.selection.retain(|x| *x != w);
         self.log.record(vec![Change::Moved { window: w, from: Some(from), to: None }]);
         if self.focused == Some(w) {
-            self.focused = self.rooms.get(&from.room).and_then(|r| r.zones[from.zone].strip.focused());
+            self.focused = self.rooms.get(&from.room).and_then(Room::focus_here);
         }
         self.tidy();
     }
@@ -387,8 +536,25 @@ impl Space {
     }
 
     pub fn focus(&mut self, w: WindowId) {
+        if let Some(room) = self.floating_room(w) {
+            self.focused = Some(w);
+            let r = self.rooms.get_mut(&room).expect("found above");
+            // Raised: the focused floating window is on top.
+            if let Some(i) = r.floating.iter().position(|(x, _)| *x == w) {
+                let f = r.floating.remove(i);
+                r.floating.push(f);
+            }
+            r.floating_focus = Some(w);
+            if let Some((m, i)) = self.room_home(room) {
+                self.monitors[m].active = i;
+            }
+            return;
+        }
         let Some(place) = self.place(w) else { return };
         self.focused = Some(w);
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.floating_focus = None;
+        }
         let gap = self.settings.gap;
         let size = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable);
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
@@ -452,17 +618,28 @@ impl Space {
     /// and the focus with them.
     pub fn send_to_room(&mut self, by: isize) {
         let targets = self.targets();
-        let Some(first) = targets.first().and_then(|w| self.place(*w)) else { return };
-        let Some((m, i)) = self.room_home(first.room) else { return };
+        let Some(first) = targets.first().and_then(|w| self.room_of(*w)) else { return };
+        let Some((m, i)) = self.room_home(first) else { return };
         let line = &self.monitors[m].rooms;
         let to = (i as isize + by).clamp(0, line.len() as isize - 1) as usize;
         let room = line[to];
-        if room == first.room {
+        if room == first {
             return;
         }
         let width = self.settings.column;
         let mut changes = Vec::new();
         for w in &targets {
+            // A floating window keeps its rectangle in the new room.
+            if let Some(from) = self.floating_room(*w) {
+                let r = self.rooms.get_mut(&from).expect("found above");
+                let Some(i) = r.floating.iter().position(|(x, _)| x == w) else { continue };
+                let f = r.floating.remove(i);
+                if r.floating_focus == Some(*w) {
+                    r.floating_focus = None;
+                }
+                self.rooms.get_mut(&room).expect("in the line").floating.push(f);
+                continue;
+            }
             let Some(from) = self.take(*w) else { continue };
             let r = self.rooms.get_mut(&room).unwrap();
             let zone = r.focused_zone;
@@ -482,13 +659,13 @@ impl Space {
         let Some((m, i)) = self.room_home(room) else { return };
         self.monitors[m].active = i;
         self.active = Some(self.monitors[m].id);
-        self.focused = self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused());
+        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
         self.tidy();
     }
 
     /// The room's window that has, or last had, the focus.
     pub fn room_focus(&self, room: RoomId) -> Option<WindowId> {
-        self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused())
+        self.rooms.get(&room).and_then(Room::focus_here)
     }
 
     pub fn room(&self, id: RoomId) -> Option<&Room> {
@@ -501,7 +678,7 @@ impl Space {
         let to = (m.active as isize + by).clamp(0, m.rooms.len() as isize - 1) as usize;
         m.active = to;
         let room = m.rooms[to];
-        self.focused = self.rooms.get(&room).and_then(|r| r.zones[r.focused_zone].strip.focused());
+        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
         self.tidy();
     }
 

@@ -186,3 +186,55 @@ fn windows_keep_out_of_what_a_bar_keeps() {
     assert_eq!(r.y - room.y, 40.0 + s.settings.gap);
     assert_eq!(r.h, size.h - 40.0 - 2.0 * s.settings.gap);
 }
+
+#[test]
+fn a_floating_window_sits_over_the_tiles_and_is_found_first() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open_floating(2, Size { w: 400.0, h: 300.0 });
+    assert!(s.is_floating(2) && !s.is_floating(1));
+    assert_eq!(s.focused(), Some(2));
+    let f = s.arrange().into_iter().find(|p| p.window == 2).unwrap();
+    assert!(f.floating);
+    let room = s.room_rect(s.room_of(2).unwrap()).unwrap();
+    assert!((f.rect.centre().x - room.centre().x).abs() < 1.0, "centred: {:?}", f.rect);
+    assert_eq!(s.window_at(f.rect.centre()), Some(2), "over the tile under it");
+    s.move_floating(2, Point { x: 10.0, y: 5.0 });
+    let g = s.arrange().into_iter().find(|p| p.window == 2).unwrap().rect;
+    assert_eq!((g.x - f.rect.x, g.y - f.rect.y), (10.0, 5.0));
+    // Closed, the focus goes back to the tile.
+    s.close(2);
+    assert_eq!(s.focused(), Some(1));
+}
+
+#[test]
+fn floating_toggles_and_travels() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    s.toggle_floating(2, Size { w: 300.0, h: 200.0 });
+    assert!(s.is_floating(2));
+    assert_eq!(s.room_focus(s.room_of(2).unwrap()), Some(2));
+    let home = s.room_of(2).unwrap();
+    s.send_to_room(1);
+    assert!(s.is_floating(2), "still floating where it went");
+    assert_ne!(s.room_of(2), Some(home));
+    s.toggle_floating(2, Size { w: 300.0, h: 200.0 });
+    assert!(!s.is_floating(2) && s.place(2).is_some());
+}
+
+#[test]
+fn declared_rooms_head_the_line_and_stay_empty() {
+    let (mut s, m) = space();
+    s.open(1);
+    let web = s.declare_room(m, "web").unwrap();
+    let chat = s.declare_room(m, "chat").unwrap();
+    assert_eq!(s.declare_room(m, "web"), Some(web), "the same room again");
+    let line = s.monitors()[0].rooms().to_vec();
+    assert_eq!(&line[..2], &[web, chat]);
+    assert_eq!(s.active_room(m), s.room_of(1), "the shown room stays shown");
+    s.open_in(2, web);
+    s.send_to_room(1);
+    assert!(s.monitors()[0].rooms().contains(&web), "kept when emptied");
+    assert_eq!(s.room_named("chat"), Some(chat));
+}

@@ -77,6 +77,11 @@ pub struct App {
     pub size: (u32, u32),
     back: NodeId,
     pointer: (f64, f64),
+    /// A floating window moved by hand (Mod and the left button): which,
+    /// and where the pointer was.
+    dragging: Option<(WindowId, (f64, f64))>,
+    /// The windows' frames in the order last given to the scene.
+    stacked: Vec<NodeId>,
     pub exit: bool,
     start: Instant,
     grow: Timing,
@@ -211,6 +216,8 @@ impl App {
             size: (0, 0),
             back,
             pointer: (0.0, 0.0),
+            dragging: None,
+            stacked: Vec::new(),
             exit: false,
             start: Instant::now(),
             // Until the timing set comes from Bioma (phase 5): its spring.
@@ -247,6 +254,7 @@ impl App {
         app.bind_keys();
         app.apply_numlock();
         app.resize(size.0, size.1);
+        app.declare_rooms();
         app
     }
 
@@ -267,6 +275,16 @@ impl App {
                 Some(Key { mods: m, sym, action: b.action.clone() })
             })
             .collect()
+    }
+
+    /// The rooms the config declares, on their monitors. One removed from
+    /// the config stays until it is emptied and left.
+    fn declare_rooms(&mut self) {
+        let name = self.server.output.name();
+        let rooms = self.config.config().rooms.clone();
+        for d in rooms.iter().filter(|d| d.monitor.as_ref().is_none_or(|m| *m == name)) {
+            self.space.declare_room(self.monitor, &d.name);
+        }
     }
 
     /// Num lock as the config says (on by default): set at the start and
@@ -306,6 +324,7 @@ impl App {
         self.bind_keys();
         self.apply_numlock();
         self.cursor.configure(&c.input.cursor);
+        self.declare_rooms();
         self.arrange();
         log::info!("config reloaded");
     }
@@ -325,8 +344,54 @@ impl App {
         let _ = s.set(frame, Prop::Clip, Value::Bool(true), None);
         let _ = s.set(frame, Prop::Present, Value::Bool(false), None);
         self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None });
+        self.order();
+    }
+
+    /// A new window's place, decided at its first commit, when its program,
+    /// title, parent and size limits are known: the rules first, then a
+    /// dialog or a window of one fixed size floats, the rest is tiled.
+    pub fn place_new(&mut self, root: &WlSurface) {
+        let Some(id) = self.window_of(root) else { return };
+        if self.space.room_of(id).is_some() {
+            return;
+        }
+        let (title, app_id) = self.title_of(root);
+        let (mut floating, mut room, mut size) = (None, None, None);
+        for r in self.config.config().rules.iter().filter(|r| r.matches(&app_id, &title)) {
+            floating = floating.or(r.floating);
+            room = room.or(r.room.clone());
+            size = size.or(r.size);
+        }
+        let parent = self.windows[&id].toplevel.parent().is_some();
+        let (min, max) = with_states(root, |s| {
+            let mut c = s.cached_state.get::<SurfaceCachedState>();
+            let c = c.current();
+            (c.min_size, c.max_size)
+        });
+        let fixed = max.w > 0 && max.h > 0 && min == max;
+        let floating = floating.unwrap_or(parent || fixed);
+        let room = room.and_then(|n| self.space.room_named(&n));
         self.space.set_active_monitor(self.monitor);
-        self.space.open(id);
+        if floating {
+            let size = size.map(|[w, h]| Size { w, h }).or(fixed.then(|| Size { w: max.w as f64, h: max.h as f64 }));
+            // Without a size of the rule's, the client chooses: told none.
+            let placeholder = size.unwrap_or(Size { w: self.size.0 as f64 * 0.5, h: self.size.1 as f64 * 0.5 });
+            match room {
+                Some(r) => self.space.open_floating_in(id, r, placeholder),
+                None => self.space.open_floating(id, placeholder),
+            };
+            if let Some(s) = size {
+                let win = self.windows.get_mut(&id).expect("found above");
+                let asked = (s.w.round() as i32, s.h.round() as i32);
+                win.asked = Some(asked);
+                win.toplevel.with_pending_state(|st| st.size = Some(asked.into()));
+            }
+        } else {
+            match room {
+                Some(r) => self.space.open_in(id, r),
+                None => self.space.open(id),
+            };
+        }
         self.order();
         self.arrange();
     }
@@ -392,11 +457,16 @@ impl App {
     /// The scene's order: the windows, oldest first.
     fn order(&mut self) {
         let root = self.scene.root();
-        let mut all = Vec::new();
-        let mut ids: Vec<_> = self.windows.keys().copied().collect();
+        let floating: Vec<WindowId> = self.space.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect();
+        let mut ids: Vec<_> = self.windows.keys().copied().filter(|id| !floating.contains(id)).collect();
         ids.sort_unstable();
-        all.extend(ids.iter().map(|id| self.windows[id].frame));
-        self.scene.set_children(root, &all);
+        // The tiles, oldest first, then the floating windows as stacked.
+        ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
+        let all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame).collect();
+        if all != self.stacked {
+            self.scene.set_children(root, &all);
+            self.stacked = all;
+        }
     }
 
     pub fn committed(&mut self, root: &WlSurface) {
@@ -431,6 +501,21 @@ impl App {
                 }
             }
         }
+        // A floating window is the size its client drew it.
+        if self.space.is_floating(id) && !parts.is_empty() {
+            let (w, h) = geometry.map_or_else(
+                || parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1))),
+                |g| (g.size.w as f32, g.size.h as f32),
+            );
+            let size = Size { w: w as f64, h: h as f64 };
+            if !self.windows[&id].mapped {
+                self.space.recentre_floating(id, size);
+            } else {
+                self.space.resize_floating(id, size);
+            }
+            self.arrange();
+        }
+        let win = self.windows.get_mut(&id).expect("found above");
         if !win.mapped && !parts.is_empty() {
             win.mapped = true;
             let (title, app_id) = self.title_of(root);
@@ -461,11 +546,14 @@ impl App {
     /// Every window to where the space puts it, seen through the camera.
     pub fn arrange(&mut self) {
         let view = self.view();
+        // Dragged by hand, a window follows the pointer without a spring.
+        let timing = if self.dragging.is_some() { None } else { Some(self.grow) };
         for p in self.space.arrange() {
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             let r = p.rect;
             let size = (r.w.round() as i32, r.h.round() as i32);
-            if win.asked != Some(size) {
+            // A floating window's size is its client's.
+            if !p.floating && win.asked != Some(size) {
                 win.asked = Some(size);
                 win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
                 if win.toplevel.is_initial_configure_sent() {
@@ -473,7 +561,7 @@ impl App {
                 }
             }
             if win.mapped {
-                let (f, g) = (win.frame, Some(self.grow));
+                let (f, g) = (win.frame, timing);
                 let s = &mut self.scene;
                 num(s, f, Prop::OffsetX, (r.x - view.x).round() as f32, g);
                 num(s, f, Prop::OffsetY, (r.y - view.y).round() as f32, g);
@@ -481,6 +569,7 @@ impl App {
                 num(s, f, Prop::Height, r.h.round() as f32, g);
             }
         }
+        self.order();
         self.backend.redraw();
     }
 
@@ -555,6 +644,13 @@ impl App {
         }
     }
 
+    /// Whether the modifier Stroma's binds call Mod is held.
+    fn mod_held(&self) -> bool {
+        let Some(k) = self.server.seat.get_keyboard() else { return false };
+        let m = k.modifier_state();
+        if self.backend.mod_key() == mods::ALT { m.alt } else { m.logo }
+    }
+
     /// Where the pointer is on the screen.
     pub fn pointer_position(&self) -> (f64, f64) {
         self.pointer
@@ -601,7 +697,12 @@ impl App {
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
-        self.pointer = (x, y);
+        let from = std::mem::replace(&mut self.pointer, (x, y));
+        if let Some((id, _)) = self.dragging {
+            self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
+            self.arrange();
+            return;
+        }
         // The pointer is Stroma's to draw: it moved, a frame shows it.
         if !matches!(self.cursor.status, smithay::input::pointer::CursorImageStatus::Hidden) {
             self.layers_dirty = true;
@@ -646,6 +747,26 @@ impl App {
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
+        // Mod and the left button move a floating window; the client hears
+        // neither the press nor the release.
+        const BTN_LEFT: u32 = 0x110;
+        if button == BTN_LEFT && !self.lock.is_locked() {
+            if !pressed && self.dragging.take().is_some() {
+                self.arrange();
+                return;
+            }
+            if pressed
+                && self.mod_held()
+                && let Some((id, _)) = self.under(x, y)
+                && self.space.is_floating(id)
+            {
+                self.dragging = Some((id, (x, y)));
+                self.space.focus(id);
+                self.focus_keyboard();
+                self.arrange();
+                return;
+            }
+        }
         if pressed && !self.lock.is_locked() && self.popup_under(x, y).is_none() {
             let output = self.server.output.clone();
             match crate::layers::under(&output, x, y, &[Layer::Overlay, Layer::Top]) {
@@ -724,6 +845,18 @@ impl App {
             }
             Action::ShowRoom(id) => self.space.show_room(stroma_space::RoomId(id)),
             Action::CenterColumn => self.space.center_column(),
+            Action::ToggleFloating => {
+                let placed = self.space.arrange();
+                for id in self.space.targets() {
+                    // Floating, it keeps its size, up to most of the screen.
+                    let r = placed.iter().find(|p| p.window == id).map_or(Rect::default(), |p| p.rect);
+                    let size = Size { w: r.w.min(self.size.0 as f64 * 0.8), h: r.h.min(self.size.1 as f64 * 0.8) };
+                    self.space.toggle_floating(id, size);
+                    if let Some(w) = self.windows.get_mut(&id) {
+                        w.asked = None;
+                    }
+                }
+            }
             // Nested and headless there are no monitors of Stroma's own to
             // power: the screens come in phase 2.
             Action::PowerMonitors(on) => log::info!("power-monitors {}: no monitors of Stroma's own yet", if on { "on" } else { "off" }),
@@ -885,7 +1018,7 @@ impl App {
                     column: spot.map_or(0, |s| s.column + 1),
                     row: spot.map_or(0, |s| s.row + 1),
                     pid,
-                    floating: false,
+                    floating: p.floating,
                     urgent: false,
                 })
             })

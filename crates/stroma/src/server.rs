@@ -216,6 +216,7 @@ impl CompositorHandler for App {
         if let Some(t) = self.server.xdg.toplevel_surfaces().iter().find(|t| t.wl_surface() == &root).cloned()
             && !t.is_initial_configure_sent()
         {
+            self.place_new(&root);
             t.send_configure();
         }
         self.committed(&root);

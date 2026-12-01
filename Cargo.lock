@@ -1819,6 +1819,7 @@ dependencies = [
 name = "stroma-config"
 version = "0.0.0"
 dependencies = [
+ "regex",
  "serde",
  "stroma-ipc",
  "toml",

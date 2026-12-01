@@ -34,6 +34,8 @@ pub enum Action {
     SwitchLayout(String),
     /// The focused column in the middle of the screen.
     CenterColumn,
+    /// The targets out of the tiles to float over them, or back.
+    ToggleFloating,
     /// The monitors' power: off blanks them, the session still running.
     PowerMonitors(bool),
     /// The column so many places away; negative is left (or up).
@@ -64,6 +66,7 @@ impl Action {
             Action::ShowRoom(_) => "show-room",
             Action::SwitchLayout(_) => "switch-layout",
             Action::CenterColumn => "center-column",
+            Action::ToggleFloating => "toggle-floating",
             Action::PowerMonitors(_) => "power-monitors",
             Action::FocusColumn(_) => "focus-column",
             Action::MoveColumn(_) => "move-column",
@@ -110,6 +113,7 @@ impl FromStr for Action {
             "focus-window" => Ok(Action::FocusWindow(id()?)),
             "show-room" => Ok(Action::ShowRoom(id()?)),
             "center-column" => none(Action::CenterColumn),
+            "toggle-floating" => none(Action::ToggleFloating),
             "power-monitors" => match rest {
                 "on" => Ok(Action::PowerMonitors(true)),
                 "off" => Ok(Action::PowerMonitors(false)),

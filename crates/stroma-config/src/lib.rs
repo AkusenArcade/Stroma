@@ -29,6 +29,45 @@ pub struct Config {
     /// Named sets of keys, entered by `enter-mode <name>`; Escape leaves.
     #[serde(deserialize_with = "modes")]
     pub modes: BTreeMap<String, Vec<Bind>>,
+    /// Rooms declared by name: at the head of their monitor's line, kept
+    /// when empty.
+    #[serde(rename = "room")]
+    pub rooms: Vec<RoomDecl>,
+    /// What a new window is given by its program or title, the first rule
+    /// that says a thing winning for that thing.
+    #[serde(rename = "rule")]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RoomDecl {
+    pub name: String,
+    /// Its monitor by name; the first one without.
+    pub monitor: Option<String>,
+}
+
+/// A window rule. `app-id` and `title` are regular expressions, matched
+/// anywhere in the text unless anchored; a rule with neither matches every
+/// window.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Rule {
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub floating: Option<bool>,
+    /// A declared room's name.
+    pub room: Option<String>,
+    /// Width and height, logical units (floating windows).
+    pub size: Option<[f64; 2]>,
+}
+
+impl Rule {
+    /// Whether a window of this program and title is this rule's.
+    pub fn matches(&self, app_id: &str, title: &str) -> bool {
+        let hit = |re: &Option<String>, text: &str| re.as_ref().is_none_or(|r| regex::Regex::new(r).is_ok_and(|re| re.is_match(text)));
+        hit(&self.app_id, app_id) && hit(&self.title, title)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -197,6 +236,7 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+S" = "toggle-selected"
 "Mod+Shift+S" = "clear-selection"
 "Mod+Shift+C" = "reload-config"
+"Mod+V" = "toggle-floating"
 "#;
 
 /// The file Stroma reads, unless told another.
@@ -224,6 +264,20 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
         table.insert("keybinds".into(), Value::Table(defaults));
     }
     let config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
+    // A rule that cannot match is a mistake to say now, not a rule
+    // silently never taken.
+    for (n, r) in config.rules.iter().enumerate() {
+        for (what, re) in [("app-id", &r.app_id), ("title", &r.title)] {
+            if let Some(re) = re
+                && let Err(e) = regex::Regex::new(re)
+            {
+                return Err(format!("rule {}: {what} `{re}`: {e}", n + 1));
+            }
+        }
+        if r.room.as_ref().is_some_and(|room| !config.rooms.iter().any(|d| &d.name == room)) {
+            return Err(format!("rule {}: no room `{}` is declared", n + 1, r.room.as_deref().unwrap_or_default()));
+        }
+    }
     Ok(Loaded { config, files })
 }
 
