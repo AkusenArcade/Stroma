@@ -298,8 +298,20 @@ Progress (2026-12-01):
   (what a greeter starts, logging to the journal as `stroma`) and
   `scripts/install-session` (builds, writes stroma.desktop, says the sudo
   command that offers it in the greeter).
-- Next: his try on the terminal of all of it, then from the greeter; then
-  direct scanout of a fullscreen window and tearing (`tearing-control`).
+- His try of all of it on a terminal: explicit sync, cursor planes,
+  fullscreen and VRR fine. His first evening from the greeter (2026-12-01)
+  with games, and what it found: variable refresh never held (every flip
+  Smithay commits writes `VRR_ENABLED` as it holds it: now set through the
+  surface), and a game's monitor flipped at full rate for every change on
+  the other monitor. Now a head is redrawn only for what changed on it (a
+  surface's change touches its head; Stroma's scene of windows and what is
+  no surface's touch all), and a head showing a fullscreen window only for
+  it and the overlay, the layers it hides not called back. His Bioma at
+  rest, headless at 165 Hz: 165 + 165 frames a second before, 96 + 61
+  after. Programs installed in ~/.local/bin were not found from the
+  greeter: `stroma-session` goes through the login shell first.
+- Next: his second evening from the greeter; then direct scanout of a
+  fullscreen window, and tearing (Smithay 0.7 has no `tearing-control`).
 
 ### 3. Living in it — 4 weeks
 
@@ -339,9 +351,19 @@ Stroma instead of niri/Umbriel, and the first public test package.
   Override-redirect windows (menus, tooltips) are drawn where X11 puts
   them, over the windows, and take the pointer first. At its end Stroma
   lets Xwayland go, removing its display's lock and sockets. Two headless
-  tests on an X11 test client (`stroma-test-client --x11`). Left: the
-  clipboard and drag between X11 and Wayland, starting at the first X11
-  client, Xft.dpi.
+  tests on an X11 test client (`stroma-test-client --x11`).
+- Progress (2026-12-02), after his first evening with games: X11's menus
+  are called back (Xwayland held each at its first, black picture:
+  Steam's); a window fullscreen before it is mapped (Wine sets the state,
+  no request) or undecorated at a monitor's size is fullscreen; the
+  clipboard and primary selection go both ways between X11 and Wayland.
+  Games: relative pointer motion (libinput and the virtual pointer, as
+  `Input::Relative`), pointer lock and confinement honoured, Mod+Escape
+  built in to free them (and a window's inhibited shortcuts) until the
+  window is pressed; wp-presentation (vertical blank time and sequence
+  from DRM), wp-fifo and wp-commit-timing (vkcube keeps its pace through
+  both). Left: drag between X11 and Wayland, starting Xwayland at the
+  first X11 client, Xft.dpi, content type, gamescope and overlays checked.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
