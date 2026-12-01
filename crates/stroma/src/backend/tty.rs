@@ -37,7 +37,7 @@ use smithay::{
     },
     reexports::{
         calloop::LoopHandle,
-        drm::control::{Device as _, ModeTypeFlags, connector, crtc},
+        drm::control::{AtomicCommitFlags, Device as _, ModeTypeFlags, atomic::AtomicModeReq, connector, crtc, property},
         input::Libinput,
         rustix::fs::OFlags,
     },
@@ -94,6 +94,10 @@ impl Seat {
 pub struct Tty {
     session: LibSeatSession,
     drm: DrmDevice,
+    /// The monitor's CRTC and connector, set back to plain colour each time
+    /// the seat comes back (`plain_colour`).
+    crtc: crtc::Handle,
+    connector: connector::Handle,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     libinput: Libinput,
     pub screen: Screen,
@@ -136,6 +140,7 @@ impl Tty {
         .clone();
         let mode = *conn.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&conn.modes()[0]);
         let crtc = crtc_for(&drm, &conn).ok_or("no CRTC free for the monitor")?;
+        plain_colour(&drm, crtc, conn.handle());
         let drm_surface = drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
         let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
         let formats = renderer.formats().into_iter().map(|(code, modifier)| Format {
@@ -199,6 +204,9 @@ impl Tty {
                         if let Err(e) = t.drm.activate(false) {
                             log::error!("KMS: {e}");
                         }
+                        // The compositor on the other terminal may have put
+                        // the monitor in HDR again.
+                        plain_colour(&t.drm, t.crtc, t.connector);
                         t.surface.reset_buffers();
                         t.active = true;
                         t.waiting = false;
@@ -209,9 +217,12 @@ impl Tty {
             })
             .map_err(|e| e.to_string())?;
 
+        let connector = conn.handle();
         Ok(Tty {
             session: seat.session,
             drm,
+            crtc,
+            connector,
             surface,
             libinput,
             pointer: (f64::from(w) / 2.0, f64::from(h) / 2.0),
@@ -252,6 +263,51 @@ impl Tty {
         if let Err(e) = self.session.change_vt(vt) {
             log::warn!("terminal {vt}: {e}");
         }
+    }
+}
+
+/// The monitor back to plain SDR colour before Stroma draws on it. What the
+/// compositor that had the screen before set stays on the connector and the
+/// CRTC, and Smithay sets none of it: Umbriel driving DP-1 in HDR left its
+/// HDR metadata and BT.2020 colour space there, so Stroma's sRGB frames were
+/// shown as HDR10 — far too saturated and contrasted (Akusen's first try on
+/// a terminal, 2026-12-01). Cleared here: the connector's
+/// `HDR_OUTPUT_METADATA` and `Colorspace` (to "Default"), the CRTC's `CTM`,
+/// `DEGAMMA_LUT` and `GAMMA_LUT`. Stroma's own colour (HDR, phase 4) will
+/// set them on purpose.
+fn plain_colour(drm: &DrmDevice, crtc: crtc::Handle, connector: connector::Handle) {
+    let mut req = AtomicModeReq::new();
+    let mut cleared: Vec<String> = Vec::new();
+    let mut clear = |object: smithay::reexports::drm::control::RawResourceHandle, props: std::io::Result<smithay::reexports::drm::control::PropertyValueSet>| {
+        let Ok(props) = props else { return };
+        for (handle, value) in props.iter() {
+            let Ok(info) = drm.get_property(*handle) else { continue };
+            let name = info.name().to_string_lossy().into_owned();
+            let plain = match (name.as_str(), info.value_type()) {
+                ("HDR_OUTPUT_METADATA" | "CTM" | "DEGAMMA_LUT" | "GAMMA_LUT", _) => 0,
+                ("Colorspace", property::ValueType::Enum(values)) => {
+                    let (raw, named) = values.values();
+                    match named.iter().position(|v| v.name().to_bytes() == b"Default") {
+                        Some(i) => raw[i],
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if *value != plain {
+                req.add_raw_property(object, *handle, plain);
+                cleared.push(format!("{name} ({value} → {plain})"));
+            }
+        }
+    };
+    clear(connector.into(), drm.get_properties(connector));
+    clear(crtc.into(), drm.get_properties(crtc));
+    if cleared.is_empty() {
+        return;
+    }
+    match drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
+        Ok(()) => log::info!("monitor colour made plain: {}", cleared.join(", ")),
+        Err(e) => log::warn!("monitor colour left as found ({}): {e}", cleared.join(", ")),
     }
 }
 

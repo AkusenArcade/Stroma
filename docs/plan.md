@@ -188,8 +188,16 @@ Progress (2026-12-01):
   terminals switched (Ctrl+Alt+Fn) and the session paused and taken back;
   Ctrl+Alt+Backspace always ends it. Genoma still waits for the GPU before
   each flip, and imports the buffer each frame.
-- Next: what his try shows; then several monitors (Stroma has one screen
-  by construction today), the buffers imported once, explicit sync.
+- His first try (2026-12-01): Bioma on DP-1 at 3440×1440 165 Hz, but
+  "very saturated and very contrasted", where nested was right. DP-1 was
+  left in HDR by Umbriel (`hdr = "on"`): its HDR metadata and BT.2020
+  colour space stay on the connector, Smithay clears none of it, and
+  Stroma's sRGB frames were shown as HDR10. Now `plain_colour` clears the
+  connector's `HDR_OUTPUT_METADATA` and `Colorspace` and the CRTC's `CTM`
+  and LUTs before the first frame and each time the seat comes back, and
+  logs what it found. Awaiting his second try.
+- Next: several monitors (Stroma has one screen by construction today),
+  the buffers imported once, explicit sync.
 
 ### 3. Living in it — 4 weeks
 
