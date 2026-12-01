@@ -752,3 +752,38 @@ fn a_lock_surface_gets_its_frames() {
     let n: u64 = c.wait_for("animated", Duration::from_secs(5))["animated ".len()..].parse().unwrap();
     assert!(n >= 55, "{n} frames in a second");
 }
+
+#[test]
+fn a_config_saved_is_read_again_by_itself() {
+    const J: u32 = 36;
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    let super_j = |s: &Stroma| {
+        s.key(SUPER, true);
+        s.key(J, true);
+        s.key(J, false);
+        s.key(SUPER, false);
+    };
+    super_j(&s);
+    assert_eq!(s.focused(), Some(second), "Super+J is nothing yet");
+    // Written as an editor would: a new file renamed over the old.
+    let tmp = s.dir.join("config.toml.new");
+    std::fs::write(&tmp, "[keybinds]\n\"Mod+J\" = \"focus-column -1\"\n").unwrap();
+    std::fs::rename(&tmp, s.dir.join("config.toml")).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        super_j(&s);
+        if s.focused() == Some(first) {
+            break;
+        }
+        assert!(Instant::now() < until, "the new bind never came:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A broken file changes nothing: the last good config stays.
+    std::fs::write(s.dir.join("config.toml"), "[keybinds\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.act(Action::FocusWindow(second));
+    super_j(&s);
+    assert_eq!(s.focused(), Some(first), "the bind still there");
+}

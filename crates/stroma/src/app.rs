@@ -242,6 +242,7 @@ impl App {
             }),
         };
         app.bind_keys();
+        app.apply_numlock();
         app.resize(size.0, size.1);
         app
     }
@@ -263,6 +264,19 @@ impl App {
                 Some(Key { mods: m, sym, action: b.action.clone() })
             })
             .collect()
+    }
+
+    /// Num lock as the config says (on by default): set at the start and
+    /// after every keymap reload, which loses it (as niri does).
+    fn apply_numlock(&mut self) {
+        let on = self.config.config().input.keyboard.numlock;
+        if let Some(k) = self.server.seat.get_keyboard() {
+            let mut m = k.modifier_state();
+            if m.num_lock != on {
+                m.num_lock = on;
+                k.set_modifier_state(m);
+            }
+        }
     }
 
     fn bind_keys(&mut self) {
@@ -287,6 +301,7 @@ impl App {
             log::error!("keyboard {}: {e}", c.input.keyboard.layout);
         }
         self.bind_keys();
+        self.apply_numlock();
         self.arrange();
         log::info!("config reloaded");
     }

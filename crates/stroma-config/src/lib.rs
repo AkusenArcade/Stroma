@@ -289,6 +289,19 @@ impl Keeper {
         &self.loaded.files
     }
 
+    /// The main file, whether or not it exists yet.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Every file worth watching: the main one, even before it exists,
+    /// and what it includes.
+    pub fn watched(&self) -> Vec<PathBuf> {
+        let mut all = vec![self.path.clone()];
+        all.extend(self.loaded.files.iter().filter(|f| **f != self.path).cloned());
+        all
+    }
+
     /// Read again; on a mistake the last good configuration stays.
     pub fn reload(&mut self) -> Result<(), String> {
         self.loaded = load(&self.path)?;

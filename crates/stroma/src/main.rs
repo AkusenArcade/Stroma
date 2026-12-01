@@ -21,6 +21,7 @@ mod scene;
 mod screencopy;
 mod server;
 mod surfaces;
+mod watch;
 mod virtual_pointer;
 
 use std::{
@@ -134,6 +135,9 @@ fn run(o: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     app.rendered_tx = Some(rendered_tx);
     ipc::listen(&events.handle(), &socket_path)?;
+    if let Err(e) = watch::Watch::start(&events.handle(), &app.config.watched()) {
+        log::warn!("config not watched: {e}");
+    }
     feed::listen(&events.handle(), &feed_path)?;
     log::info!("scene feed: {}", feed_path.display());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
