@@ -25,11 +25,14 @@ use stroma_space::{Point, Rect, Size, Space, WindowId};
 
 use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
-/// A window in the scene: the capsule its pictures are cut to, the box
-/// holding them, and its ring, drawn over them.
+/// A window in the scene: the box it is placed and faded by, the capsule
+/// its pictures are cut to, the box holding them, and its ring, drawn over
+/// them outside the cut: a rounded cut is a mask, and a ring inside one has
+/// its edge's coverage taken twice at the corners, thinned and jagged there.
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
     pub(crate) node: NodeId,
+    pub(crate) cut: NodeId,
     pub(crate) content: NodeId,
     pub(crate) ring: NodeId,
 }
@@ -497,22 +500,26 @@ impl App {
     }
 
     /// A window's frame, not shown until its first picture: its pictures
-    /// go in `content`, and its ring is drawn over them, unlit.
+    /// go in `content`, cut to the frame's corners, and its ring is drawn
+    /// over them, unlit.
     fn new_frame(&mut self) -> Frame {
         let look = self.look;
         let s = &mut self.scene;
-        let frame = s.create(Kind::Capsule, Role::None);
+        let frame = s.create(Kind::Box, Role::None);
         overlay(s, frame);
-        col(s, frame, Prop::Fill, [0.07, 0.075, 0.10, 1.0]);
-        num(s, frame, Prop::Radius, look.radius, None);
         // Said, so that leaving fades from it: a value never set is not
         // animated from, it is jumped to.
         num(s, frame, Prop::Opacity, 1.0, None);
-        let _ = s.set(frame, Prop::Clip, Value::Bool(true), None);
         let _ = s.set(frame, Prop::Present, Value::Bool(false), None);
+        let cut = s.create(Kind::Capsule, Role::None);
+        overlay(s, cut);
+        col(s, cut, Prop::Fill, [0.07, 0.075, 0.10, 1.0]);
+        num(s, cut, Prop::Radius, look.radius, None);
+        let _ = s.set(cut, Prop::Clip, Value::Bool(true), None);
+        s.append(frame, cut);
         let content = s.create(Kind::Box, Role::None);
         overlay(s, content);
-        s.append(frame, content);
+        s.append(cut, content);
         let ring = s.create(Kind::Capsule, Role::None);
         overlay(s, ring);
         num(s, ring, Prop::Radius, look.radius, None);
@@ -521,12 +528,12 @@ impl App {
         col(s, ring, Prop::RimTop, look.ring);
         col(s, ring, Prop::RimBottom, look.ring);
         s.append(frame, ring);
-        Frame { node: frame, content, ring }
+        Frame { node: frame, cut, content, ring }
     }
 
     /// A frame's size, its content's and its ring's with it.
     fn size_frame(s: &mut Scene, f: Frame, w: f32, h: f32, g: Option<Timing>) {
-        for n in [f.node, f.content, f.ring] {
+        for n in [f.node, f.cut, f.content, f.ring] {
             num(s, n, Prop::Width, w, g);
             num(s, n, Prop::Height, h, g);
         }
@@ -542,7 +549,7 @@ impl App {
         let look = self.look;
         let s = &mut self.scene;
         let radius = if full { 0.0 } else { look.radius };
-        num(s, f.node, Prop::Radius, radius, None);
+        num(s, f.cut, Prop::Radius, radius, None);
         num(s, f.ring, Prop::Radius, radius, None);
         num(s, f.ring, Prop::Stroke, look.ring_width, None);
         let _ = s.set(f.ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
