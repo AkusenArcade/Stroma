@@ -351,6 +351,21 @@ Stroma instead of niri/Umbriel, and the first public test package.
   column's height. The pointer takes the resize shape near an edge; no
   modifier needed; Mod + right button anywhere in the window does it too,
   from the nearest corner.
+- **Moving windows by hand, with a lit placeholder** (Akusen, 2026-12-02,
+  as Umbriel does it): a tiled window dragged with the mouse (Mod and the
+  left button anywhere in it, or its own title bar: xdg_toplevel.move and
+  X11's move requests) leaves the strip and follows the pointer, smaller
+  and see-through; where it would land, between two columns, into a
+  column above or below a window, or in an empty room, a placeholder of
+  its size glows in the theme's light (the focus ring's rim) while the
+  others make room for it over the moving time; let go, it takes the
+  placeholder's place, and the move is one change in the undo log.
+  Dragged to another monitor it lands there; near a screen's edge the
+  strip scrolls; Escape puts it back. A floating window dragged over the
+  tiles shows the placeholder too only with Mod+Shift (to tile it there).
+  In dwindle the placeholder is the half it would split. The overview's
+  drag to a room and the scratchpad's design (a window dragged out of it
+  or into it) use the same placeholder.
 - Progress (2026-12-01): Xwayland built in. Stroma spawns it rootless (on
   the screens and nested; headless with `STROMA_XWAYLAND=1`), is its
   window manager (Smithay's X11Wm), and tells DISPLAY to everything it
