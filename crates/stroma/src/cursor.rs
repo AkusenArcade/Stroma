@@ -40,19 +40,28 @@ pub struct Cursor {
     /// Over a client whose pointer was let go (Mod+Escape): Stroma's own
     /// arrow shown, not the client's (a game hides it).
     pub own: bool,
+    /// A shape of Stroma's own over everything a client asks: a window's
+    /// edge, to resize it (crate::resize).
+    pub forced: Option<CursorIcon>,
 }
 
 impl Cursor {
     /// What the pointer looks like now: the client's wish, or Stroma's
     /// arrow over a client let go.
     pub fn shown(&self) -> CursorImageStatus {
-        if self.own { CursorImageStatus::default_named() } else { self.status.clone() }
+        if let Some(icon) = self.forced {
+            CursorImageStatus::Named(icon)
+        } else if self.own {
+            CursorImageStatus::default_named()
+        } else {
+            self.status.clone()
+        }
     }
 
     pub fn new(config: &stroma_config::Cursor) -> Cursor {
         let theme_name = if config.theme.is_empty() { std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()) } else { config.theme.clone() };
         let size = if config.size > 0 { config.size } else { std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24) };
-        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new(), own: false }
+        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new(), own: false, forced: None }
     }
 
     /// The theme or size changed in the config: shapes read again.

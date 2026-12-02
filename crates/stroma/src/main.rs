@@ -33,6 +33,7 @@ mod popups;
 mod portal;
 mod presentation;
 mod protocols;
+mod resize;
 mod scene;
 mod scratchpad;
 mod screencopy;

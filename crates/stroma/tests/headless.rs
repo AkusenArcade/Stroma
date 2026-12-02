@@ -2288,3 +2288,61 @@ fn rules_choose_the_monitor_the_width_and_fullscreen() {
     let whole = new(&mut s, "whole");
     assert!(whole.fullscreen, "fullscreen by its rule");
 }
+
+/// A window's edge dragged with the left button resizes it: a tiled
+/// column's width, a tiled window's share of its column, a floating
+/// window's size; Mod and the right button from the nearest corner.
+#[test]
+fn edges_dragged_by_hand_resize_windows() {
+    const LEFT_BUTTON: u32 = 272;
+    const RIGHT_BUTTON: u32 = 273;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    let rect = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().rect;
+    let drag = |s: &Stroma, from: (f64, f64), by: (f64, f64), button: u32| {
+        s.input(Input::Motion { x: from.0, y: from.1 });
+        s.input(Input::Button { button, pressed: true });
+        for i in 1..=10 {
+            s.input(Input::Motion { x: from.0 + by.0 * f64::from(i) / 10.0, y: from.1 + by.1 * f64::from(i) / 10.0 });
+        }
+        s.input(Input::Button { button, pressed: false });
+        s.settle();
+    };
+    // The gap between the two columns, nearer a's right edge.
+    s.act(Action::FocusWindow(a));
+    s.settle();
+    let (ra, rb) = (rect(&s, a), rect(&s, b));
+    let screen_x = |s: &Stroma, plane: f64| plane - rect(&s, a)[0] + s.windows().into_iter().find(|w| w.id == a).unwrap().place[0];
+    let edge = (screen_x(&s, ra[0] + ra[2] + 3.0), ra[1] + ra[3] / 2.0);
+    drag(&s, edge, (-150.0, 0.0), LEFT_BUTTON);
+    let now = rect(&s, a);
+    assert!((now[2] - (ra[2] - 150.0)).abs() < 20.0, "a's column narrower by the drag: {:?} → {:?}", ra, now);
+    let _ = rb;
+    // b joins a's column: the edge between them shares its height.
+    s.act(Action::FocusWindow(b));
+    s.act(Action::JoinColumn(-1));
+    s.settle();
+    let (ta, tb) = (s.windows().into_iter().find(|w| w.id == a).unwrap().place, s.windows().into_iter().find(|w| w.id == b).unwrap().place);
+    let (upper, lower) = if ta[1] < tb[1] { (ta, tb) } else { (tb, ta) };
+    let between = (upper[0] + upper[2] / 2.0, upper[1] + upper[3] + 3.0);
+    drag(&s, between, (0.0, 100.0), LEFT_BUTTON);
+    let upper_now = s.windows().into_iter().find(|w| (w.place[0] - upper[0]).abs() < 1.0 && (w.place[1] - upper[1]).abs() < 1.0).map(|w| w.place[3]).unwrap_or(0.0);
+    assert!((upper_now - (upper[3] + 100.0)).abs() < 20.0, "the upper one taller by the drag: {} → {upper_now}", upper[3]);
+    assert!(lower[3] > 100.0);
+    // A floating window from its bottom right corner, then by Mod and the
+    // right button from the nearest corner.
+    let c = s.window();
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    let f = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    drag(&s, (f[0] + f[2] + 3.0, f[1] + f[3] + 3.0), (80.0, 60.0), LEFT_BUTTON);
+    let g = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    assert!((g[2] - (f[2] + 80.0)).abs() < 10.0 && (g[3] - (f[3] + 60.0)).abs() < 10.0, "the floating window grown: {f:?} → {g:?}");
+    s.key(SUPER, true);
+    drag(&s, (g[0] + g[2] * 0.8, g[1] + g[3] * 0.8), (-50.0, -40.0), RIGHT_BUTTON);
+    s.key(SUPER, false);
+    let h = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    assert!((h[2] - (g[2] - 50.0)).abs() < 10.0 && (h[3] - (g[3] - 40.0)).abs() < 10.0, "shrunk from its nearest corner: {g:?} → {h:?}");
+}

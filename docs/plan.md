@@ -442,6 +442,14 @@ Stroma instead of niri/Umbriel, and the first public test package.
   room, a size and an opacity, it opens a window on a named `monitor`, as
   wide a column as `width` says, or `fullscreen`. Bioma's rules for Stroma
   write `width` and `opacity` too.
+- Progress (2026-12-02, night), **resizing by hand**: a window's edge or
+  corner, taken in the gap just outside it (never inside, where a
+  scrollbar is the client's), dragged with the left button: a floating
+  window's size (the edge held still stays), a tiled column's width, a
+  tiled window's share of its column against its neighbour (columns weigh
+  their windows now); the pointer takes the resize shape there. Mod and
+  the right button anywhere in a window resize it from the nearest corner.
+  Not in a dwindle zone yet.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

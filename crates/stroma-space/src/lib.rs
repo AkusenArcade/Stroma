@@ -792,6 +792,31 @@ impl Space {
         self.focus(w);
     }
 
+    /// A tiled window's zone: its axis, its length along it (on its
+    /// monitor), and its layout.
+    pub fn zone_of(&self, w: WindowId) -> Option<(Axis, f64, Layout)> {
+        let place = self.place(w)?;
+        let zone = &self.rooms.get(&place.room)?.zones[place.zone];
+        let usable = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable)?;
+        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, usable.w * zone.share, usable.h));
+        Some((zone.axis, length, zone.layout))
+    }
+
+    /// The windows of a tiled window's column, in order.
+    pub fn column_of(&self, w: WindowId) -> Vec<WindowId> {
+        let Some(place) = self.place(w) else { return Vec::new() };
+        self.rooms.get(&place.room).map(|r| r.zones[place.zone].strip.column_of(w)).unwrap_or_default()
+    }
+
+    /// The windows of a tiled window's column weighed across its zone's
+    /// axis (each takes its weight over their sum).
+    pub fn set_column_heights(&mut self, w: WindowId, weights: &[(WindowId, f64)]) {
+        let Some(place) = self.place(w) else { return };
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.zones[place.zone].strip.set_heights(weights);
+        }
+    }
+
     /// A window's column `width` wide (a share of its zone), as a rule
     /// opens it: not a change to undo.
     pub fn set_window_width(&mut self, w: WindowId, width: f64) {

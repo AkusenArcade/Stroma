@@ -32,6 +32,9 @@ pub struct Strip {
     focused: usize,
     /// How far along the axis the strip is scrolled, in logical units.
     scroll: f64,
+    /// A window's weight among its column's, across the axis: 1 unless a
+    /// hand resized it (its share is its weight over the column's sum).
+    heights: std::collections::HashMap<WindowId, f64>,
 }
 
 impl Strip {
@@ -105,6 +108,7 @@ impl Strip {
     /// `w` taken out; its column goes with it when it was alone there.
     pub fn take(&mut self, w: WindowId) -> Option<Spot> {
         let spot = self.find(w)?;
+        self.heights.remove(&w);
         let col = &mut self.columns[spot.column];
         col.windows.remove(spot.row);
         if col.windows.is_empty() {
@@ -217,6 +221,19 @@ impl Strip {
         self.find(w).map(|s| self.columns[s.column].width)
     }
 
+    /// The windows of the column holding `w`, in order.
+    pub fn column_of(&self, w: WindowId) -> Vec<WindowId> {
+        self.find(w).map(|s| self.columns[s.column].windows.clone()).unwrap_or_default()
+    }
+
+    /// Windows' weights across the axis, in their column (any unit: each
+    /// takes its weight over the column's sum).
+    pub fn set_heights(&mut self, weights: &[(WindowId, f64)]) {
+        for (w, h) in weights {
+            self.heights.insert(*w, h.max(1.0));
+        }
+    }
+
     /// The column holding `w` made `width` wide (a share of the zone,
     /// kept between a tenth and the whole). Whatever it was before a
     /// maximize is forgotten.
@@ -288,10 +305,23 @@ impl Strip {
             let len = col.width * (length - gap) - gap;
             let at = if alone { (length - len) / 2.0 } else { self.start_of(i, length, gap) - self.scroll };
             let n = col.windows.len() as f64;
-            let each = (across - gap * (n + 1.0)) / n;
-            for (row, w) in col.windows.iter().enumerate() {
-                let across_at = gap + row as f64 * (each + gap);
+            let room = across - gap * (n + 1.0);
+            let weight = |w: &WindowId| self.heights.get(w).copied().unwrap_or(0.0);
+            // Unweighted windows share alike; weighted ones as weighed
+            // (a column with any weight is weighed whole, the others at
+            // its average).
+            let weighed: Vec<f64> = {
+                let given: Vec<f64> = col.windows.iter().map(weight).collect();
+                let set: Vec<f64> = given.iter().copied().filter(|h| *h > 0.0).collect();
+                let mean = if set.is_empty() { 1.0 } else { set.iter().sum::<f64>() / set.len() as f64 };
+                given.into_iter().map(|h| if h > 0.0 { h } else { mean }).collect()
+            };
+            let sum: f64 = weighed.iter().sum::<f64>().max(f64::EPSILON);
+            let mut across_at = gap;
+            for (w, h) in col.windows.iter().zip(&weighed) {
+                let each = room * h / sum;
                 out.push((*w, axis.rect(area, at, len, across_at, each)));
+                across_at += each + gap;
             }
         }
         out

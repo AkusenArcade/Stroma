@@ -72,7 +72,7 @@ pub(crate) struct Win {
     pub(crate) images: Vec<NodeId>,
     pub(crate) mapped: bool,
     /// The size last asked of the client.
-    asked: Option<(i32, i32)>,
+    pub(crate) asked: Option<(i32, i32)>,
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -82,9 +82,9 @@ pub(crate) struct Win {
     /// The origin of the head it was last put on (crate::heads).
     pub(crate) origin: Option<(f32, f32)>,
     /// Its place in the layout as last told (an X11 window's).
-    asked_place: Option<(i32, i32)>,
+    pub(crate) asked_place: Option<(i32, i32)>,
     /// Over its whole monitor (xdg fullscreen, or `toggle-fullscreen`).
-    fullscreen: bool,
+    pub(crate) fullscreen: bool,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -240,6 +240,8 @@ pub struct App {
     pub cursor_on_planes: bool,
     /// The picture a drag of data carries (crate::dnd).
     pub(crate) drag_icon: crate::dnd::DragIcon,
+    /// A window resized by hand (crate::resize).
+    pub(crate) resizing: Option<crate::resize::Resizing>,
     /// Screen casts and the portal's sessions (crate::casting).
     pub(crate) casting: crate::casting::Casting,
     /// Stroma's portal backend, when it is served (crate::portal).
@@ -393,6 +395,7 @@ impl App {
             syncobj,
             cursor_on_planes: false,
             drag_icon: Default::default(),
+            resizing: None,
             casting: Default::default(),
             portal: None,
             xwm: None,
@@ -1065,7 +1068,7 @@ impl App {
         type View = (stroma_space::MonitorId, Point, (f32, f32), (i32, i32));
         let views: Vec<View> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin, self.heads[i].at)).collect();
         // Dragged by hand, a window follows the pointer at once.
-        let timing = if self.dragging.is_some() { None } else { Some(self.motion.moving) };
+        let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(self.motion.moving) };
         for p in self.space.arrange() {
             let monitor = self.space.monitor_of_room(p.room);
             let Some(&(_, view, origin, corner)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
@@ -1323,6 +1326,11 @@ impl App {
             self.layers_dirty = true;
             self.backend.redraw();
         }
+        // Resizing by hand: the window follows, no client hears the motion.
+        if self.resizing.is_some() {
+            self.resize_motion(x, y);
+            return;
+        }
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
         let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
@@ -1353,6 +1361,10 @@ impl App {
                 p.frame(self);
             }
             return;
+        }
+        // Over a window's edge, the resize shape.
+        if from != (x, y) {
+            self.edge_hover(x, y);
         }
         let (target, window) = self.pointer_target(x, y);
         // Only a pointer that moved takes the focus along: one told again
@@ -1451,6 +1463,11 @@ impl App {
             self.run(a);
             return;
         }
+        if !pressed && self.resizing.is_some() {
+            self.suppressed_buttons.remove(&button);
+            self.resize_end();
+            return;
+        }
         if !pressed && self.suppressed_buttons.remove(&button) {
             return;
         }
@@ -1466,6 +1483,24 @@ impl App {
         // Mod and the left button move a floating window; the client hears
         // neither the press nor the release.
         const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
+        // A window's edge pressed: resized by hand. Mod and the right
+        // button: from the corner nearest the pointer.
+        if pressed && !self.lock.is_locked() && !self.overview.open {
+            let edge = if button == BTN_LEFT && !self.mod_held() { self.edge_at(x, y) } else { None };
+            let started = match edge {
+                Some((w, e)) => {
+                    self.resize_begin(w, e, x, y);
+                    true
+                }
+                None if button == BTN_RIGHT && self.mod_held() => self.under(x, y).is_some_and(|(w, _)| self.resize_from_corner(w, x, y)),
+                None => false,
+            };
+            if started {
+                self.suppressed_buttons.insert(button);
+                return;
+            }
+        }
         if button == BTN_LEFT && !self.lock.is_locked() {
             if !pressed && self.dragging.take().is_some() {
                 self.arrange();
