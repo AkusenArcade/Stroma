@@ -847,6 +847,22 @@ impl App {
                 Input::TouchMotion { slot: touch_slot(event.slot()), x, y }
             }
             InputEvent::TouchUp { event } => Input::TouchUp { slot: touch_slot(event.slot()) },
+            // A pen, on the head the touch screen lies on, as the pointer:
+            // its tip the left button (tablet-v2 for the clients that draw
+            // with pressure is phase 6's).
+            InputEvent::TabletToolAxis { event } => {
+                let (x, y) = self.on_touch_head(event.x_transformed(1 << 16), event.y_transformed(1 << 16));
+                Input::Motion { x, y }
+            }
+            InputEvent::TabletToolProximity { event } => {
+                let (x, y) = self.on_touch_head(event.x_transformed(1 << 16), event.y_transformed(1 << 16));
+                Input::Motion { x, y }
+            }
+            InputEvent::TabletToolTip { event } => {
+                let (x, y) = self.on_touch_head(event.x_transformed(1 << 16), event.y_transformed(1 << 16));
+                self.input(Input::Motion { x, y });
+                Input::Button { button: 0x110, pressed: event.tip_state() == smithay::reexports::input::event::tablet_tool::TipState::Down }
+            }
             InputEvent::TouchFrame { .. } => Input::TouchFrame,
             InputEvent::TouchCancel { .. } => Input::TouchCancel,
             InputEvent::PointerAxis { event } => {
