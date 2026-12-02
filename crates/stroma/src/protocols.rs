@@ -5,8 +5,10 @@
 //! from Stroma's binds; pointer gestures, relative motion and constraints
 //! (games); text input, and input methods (an IME's candidate popup drawn
 //! over the field it writes into); virtual keyboards; the list of windows
-//! for docks; and activation, with which a program started from Bioma
-//! comes to the front.
+//! for docks; activation, with which a program started from Bioma comes to
+//! the front; content types; windows of other clients named as parents
+//! (xdg-foreign: a portal's dialog over its program); and buffers of one
+//! colour.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,6 +71,13 @@ pub struct Protocols {
     _presentation: smithay::wayland::presentation::PresentationState,
     _fifo: smithay::wayland::fifo::FifoManagerState,
     _commit_timing: smithay::wayland::commit_timing::CommitTimingManagerState,
+    /// What a surface shows (a game, a video), as its client says.
+    _content_type: smithay::wayland::content_type::ContentTypeState,
+    /// A window of one client named as the parent of another's: a portal's
+    /// dialog over the program that asked for it.
+    foreign: smithay::wayland::xdg_foreign::XdgForeignState,
+    /// Buffers of one colour, drawn stretched to their viewport.
+    _single_pixel: smithay::wayland::single_pixel_buffer::SinglePixelBufferState,
 }
 
 impl Protocols {
@@ -98,6 +107,9 @@ impl Protocols {
             _fifo: smithay::wayland::fifo::FifoManagerState::new::<App>(dh),
             // Commit timers: held by Stroma until their time (crate::sync).
             _commit_timing: smithay::wayland::commit_timing::CommitTimingManagerState::unmanaged::<App>(dh),
+            _content_type: smithay::wayland::content_type::ContentTypeState::new::<App>(dh),
+            foreign: smithay::wayland::xdg_foreign::XdgForeignState::new::<App>(dh),
+            _single_pixel: smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<App>(dh),
             listed: HashMap::new(),
             activation: XdgActivationState::new::<App>(dh),
         }
@@ -239,6 +251,15 @@ delegate_primary_selection!(App);
 smithay::delegate_presentation!(App);
 smithay::delegate_fifo!(App);
 smithay::delegate_commit_timing!(App);
+smithay::delegate_content_type!(App);
+smithay::delegate_xdg_foreign!(App);
+smithay::delegate_single_pixel_buffer!(App);
+
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for App {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.protocols.foreign
+    }
+}
 delegate_ext_data_control!(App);
 delegate_data_control!(App);
 delegate_idle_notify!(App);

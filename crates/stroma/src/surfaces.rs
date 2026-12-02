@@ -226,6 +226,19 @@ impl Surfaces {
                     return;
                 }
             }
+        } else if let Ok(px) = smithay::wayland::single_pixel_buffer::get_single_pixel_buffer(&buffer) {
+            // One colour, premultiplied, its size the viewport's.
+            let [r, g, b_, a] = px.rgba8888();
+            let pre = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+            let data = vec![pre(b_), pre(g), pre(r), a];
+            give(&buffer, release.as_ref());
+            let b = self.id();
+            if let Err(e) = renderer.bring(b, external::External::Pixels { width: 1, height: 1, data }) {
+                log::error!("single pixel: {e}");
+                return;
+            }
+            renderer.name(key, b, before.as_ref().map(|x| x.key));
+            Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None }
         } else {
             let got = with_buffer_contents(&buffer, |ptr, len, data| {
                 let (w, h) = (data.width as usize, data.height as usize);
