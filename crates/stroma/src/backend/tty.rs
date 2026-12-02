@@ -658,7 +658,8 @@ impl Tty {
             None => {
                 self.next_key += 1;
                 let k = (0x5754 << 48) | self.next_key;
-                renderer.keep_target(k, external(&buffer)?)?;
+                // Its buffers one owner, apart from the other screens'.
+                renderer.keep_target(k, external(&buffer)?, 0x01_0000 | (u32::from(o.crtc) & 0xffff))?;
                 o.kept.insert(id, k);
                 log::debug!("{name}: buffer {k:#x} kept ({} in all)", o.kept.len());
                 k

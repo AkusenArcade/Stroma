@@ -67,8 +67,10 @@ impl Into {
             vec![Modifier::Linear]
         };
         let mut buffers = Vec::new();
-        // Keys apart from every other head's buffers.
+        // Keys apart from every other head's buffers; its three one owner.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static OWNERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let owner = 0x03_0000 | (OWNERS.fetch_add(1, Ordering::Relaxed) & 0xffff);
         for n in 0..3u64 {
             let buffer = allocator.create_buffer(size.0, size.1, Fourcc::Xrgb8888, &modifiers).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -76,7 +78,7 @@ impl Into {
             }
             let key = (0x5755 << 48) | NEXT.fetch_add(1, Ordering::Relaxed);
             let _ = n;
-            renderer.keep_target(key, crate::backend::tty::external(&buffer.export().map_err(|e| e.to_string())?)?)?;
+            renderer.keep_target(key, crate::backend::tty::external(&buffer.export().map_err(|e| e.to_string())?)?, owner)?;
             buffers.push((buffer, key));
         }
         Ok(Into { size, buffers, next: 0, last: Arc::new(AtomicUsize::new(0)) })

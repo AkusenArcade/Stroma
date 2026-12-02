@@ -449,7 +449,7 @@ impl Cast {
             return false;
         };
         if !b.kept {
-            let kept = b.gbm.export().map_err(|e| e.to_string()).and_then(|d| crate::backend::tty::external(&d)).and_then(|d| renderer.keep_target(b.key, d));
+            let kept = b.gbm.export().map_err(|e| e.to_string()).and_then(|d| crate::backend::tty::external(&d)).and_then(|d| renderer.keep_target(b.key, d, 0x02_0000 | (self.id as u32 & 0xffff)));
             if let Err(e) = kept {
                 log::warn!("cast {}: a buffer not drawn into: {e}", self.id);
                 drop(inner);

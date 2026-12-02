@@ -195,7 +195,7 @@ fn a_kept_buffer_is_drawn_into_frame_after_frame() {
         offset: dmabuf.offsets().next().unwrap(),
     };
     let key = 0x5157_00aa;
-    t.renderer.keep_target(key, into).expect("kept");
+    t.renderer.keep_target(key, into, 1).expect("kept");
     let stride = dmabuf.strides().next().unwrap() as usize;
     let mut middle = |t: &mut Into, rgba: [u8; 4]| -> [u8; 4] {
         let mut list = t.red();
@@ -242,7 +242,7 @@ fn a_fenced_frame_is_there_once_its_fence_is_signalled() {
         offset: dmabuf.offsets().next().unwrap(),
     };
     let key = 0x5157_00ac;
-    t.renderer.keep_target(key, into).expect("kept");
+    t.renderer.keep_target(key, into, 1).expect("kept");
     let stride = dmabuf.strides().next().unwrap() as usize;
     let mut fenced = 0;
     for (n, rgba) in [[0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 255, 255]].into_iter().enumerate() {
