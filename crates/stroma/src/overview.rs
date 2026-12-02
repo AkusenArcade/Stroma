@@ -54,7 +54,7 @@ const FIELD: (f32, f32) = (460.0, 56.0);
 const FIELD_TEXT: f32 = 16.0;
 const FIELD_ICON: f32 = 17.0;
 /// What the field says while a source to share is chosen.
-const PICK: &str = "Share: a window, or a screen";
+const PICK: &str = "Share a window, a room, or the screen around them";
 /// The face Bioma's launcher speaks in.
 const EXPRESSIVE: &str = "IBM Plex Serif";
 
@@ -258,7 +258,7 @@ impl App {
     }
 
     /// The room drawn at a point of a head's screen.
-    fn room_at(&self, head: usize, x: f64, y: f64) -> Option<RoomId> {
+    pub(crate) fn room_at(&self, head: usize, x: f64, y: f64) -> Option<RoomId> {
         self.plates(head).into_iter().find(|(_, r)| inside(*r, x as f32, y as f32)).map(|(id, _)| id)
     }
 
@@ -531,7 +531,8 @@ impl App {
         let Some(press) = self.overview.press.take() else { return false };
         // Choosing what to share: the window pressed, or the monitor.
         if self.picking().is_some() {
-            if self.pick_at(head, press.window) {
+            let room = self.room_at(head, lx, ly);
+            if self.pick_at(head, press.window, room) {
                 self.leave_overview(None, false);
             }
             return true;

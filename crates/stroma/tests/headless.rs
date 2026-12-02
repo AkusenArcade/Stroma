@@ -2479,3 +2479,34 @@ fn a_programs_shortcuts_are_heard_whatever_has_the_focus() {
         assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), format!("Deactivated {id}"));
     }
 }
+
+/// A room cast while another is shown: its windows keep drawing for it at
+/// their pace, and the stream shows them where they are in it.
+#[test]
+fn a_room_not_shown_is_cast_at_its_pace() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime)], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.client(&["--colour", "c06040", "--animate", "30"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let room = s.windows()[0].room;
+    s.act(Action::GoToRoom(2));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_ne!(s.monitors()[0].active_room, room, "another room shown");
+    let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/r", 1, Some(&format!("room:{room}")));
+    let (n, ms, px) = consume(node, 60, true);
+    assert_eq!(n, 60);
+    assert!(ms < 1500, "60 frames of a room not shown in {ms} ms");
+    assert!(px[0] > px[2], "the window in the middle of the room: {px:?}");
+    assert!(s.log().contains("Room("), "a room's cast:\n{}", s.log());
+}

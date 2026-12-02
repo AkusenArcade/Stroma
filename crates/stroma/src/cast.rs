@@ -63,6 +63,8 @@ pub enum Source {
     /// A monitor, by its head's name.
     Monitor(String),
     Window(WindowId),
+    /// A room, shown or not: its monitor's wallpaper and its windows.
+    Room(stroma_space::RoomId),
 }
 
 /// What the PipeWire side tells Stroma's loop.

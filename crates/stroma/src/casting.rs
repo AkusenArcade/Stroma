@@ -108,6 +108,10 @@ impl App {
         let (kind, name) = words.split_once(':')?;
         match kind {
             "monitor" if types & portal::MONITOR != 0 => self.heads.iter().any(|h| h.name == name).then(|| Source::Monitor(name.to_owned())),
+            "room" if types & portal::MONITOR != 0 => {
+                let room = self.space.room_named(name).or_else(|| name.parse().ok().map(stroma_space::RoomId))?;
+                self.space.room(room).map(|_| Source::Room(room))
+            }
             "window" if types & portal::WINDOW != 0 => {
                 self.windows.iter().filter(|(_, w)| w.mapped).find(|(_, w)| w.toplevel.title_and_app().1 == name).map(|(id, _)| Source::Window(*id))
             }
@@ -121,12 +125,14 @@ impl App {
         Some(self.casting.sessions.get(&p.session).map_or(portal::MONITOR, |s| s.selection.types))
     }
 
-    /// A press in the overview while choosing: the window under it, or its
-    /// monitor, as the session takes them. True when it chose.
-    pub(crate) fn pick_at(&mut self, head: usize, window: Option<WindowId>) -> bool {
+    /// A press in the overview while choosing: the window under it, else
+    /// the room whose plate it is on, else its monitor, as the session
+    /// takes them (a room is shared as a monitor is). True when it chose.
+    pub(crate) fn pick_at(&mut self, head: usize, window: Option<WindowId>, room: Option<stroma_space::RoomId>) -> bool {
         let Some(types) = self.picking() else { return false };
-        let source = match window {
-            Some(id) if types & portal::WINDOW != 0 => Source::Window(id),
+        let source = match (window, room) {
+            (Some(id), _) if types & portal::WINDOW != 0 => Source::Window(id),
+            (_, Some(r)) if types & portal::MONITOR != 0 => Source::Room(r),
             _ if types & portal::MONITOR != 0 => Source::Monitor(self.heads[head].name.clone()),
             _ => return false,
         };
@@ -164,6 +170,14 @@ impl App {
                 };
                 (h.size, h.at, format!("monitor:{name}"), portal::MONITOR, (h.refresh.max(1000) as u32).div_ceil(1000))
             }
+            Source::Room(room) => {
+                let Some(head) = self.space.monitor_of_room(*room).and_then(|m| self.heads.iter().position(|h| h.monitor == m)) else {
+                    let _ = pending.reply.send(Err(portal::FAILED));
+                    return;
+                };
+                let name = self.space.room(*room).and_then(|r| r.name.clone()).unwrap_or_else(|| room.0.to_string());
+                (self.heads[head].size, (0, 0), format!("room:{name}"), portal::MONITOR, fastest)
+            }
             Source::Window(id) => {
                 let Some(size) = self.window_cast_size(*id) else {
                     let _ = pending.reply.send(Err(portal::FAILED));
@@ -183,7 +197,7 @@ impl App {
                 self.casting.casts.push(cast);
                 let started = Started { node: 0, source: kind, position, size: (size.0 as i32, size.1 as i32), restore };
                 self.casting.waiting.insert(id, (pending, started));
-                if matches!(source, Source::Window(_)) {
+                if matches!(source, Source::Window(_) | Source::Room(_)) {
                     self.cast_tick();
                 }
             }
@@ -271,11 +285,13 @@ impl App {
         }
     }
 
-    /// A window showed a new picture: its casts have a frame to send.
+    /// A window showed a new picture: its casts, and its room's, have a
+    /// frame to send.
     pub(crate) fn window_drew(&mut self, id: WindowId) {
         let mut any = false;
+        let room = self.space.room_of(id);
         for c in &mut self.casting.casts {
-            if c.source == Source::Window(id) {
+            if c.source == Source::Window(id) || room.is_some_and(|r| c.source == Source::Room(r)) {
                 c.dirty = true;
                 any = true;
             }
@@ -290,6 +306,15 @@ impl App {
     fn cast_windows(&mut self, now: Instant) {
         let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
         for i in 0..self.casting.casts.len() {
+            if let Source::Room(room) = self.casting.casts[i].source {
+                if !self.casting.casts[i].dirty || !self.casting.casts[i].wants_frame(now) {
+                    continue;
+                }
+                let Some(list) = self.room_list(room) else { continue };
+                let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+                self.casting.casts[i].draw(&self.renderer, list, &events, now);
+                continue;
+            }
             let Source::Window(id) = self.casting.casts[i].source else { continue };
             if let Some(size) = self.window_cast_size(id)
                 && size != self.casting.casts[i].size()
@@ -320,8 +345,18 @@ impl App {
         let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(WINDOW_HZ));
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(interval);
         let r = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
-            let windows: Vec<WindowId> = app.casting.casts.iter().filter_map(|c| if let Source::Window(id) = c.source { Some(id) } else { None }).collect();
-            if windows.is_empty() {
+            let windows: Vec<WindowId> = app
+                .casting
+                .casts
+                .iter()
+                .flat_map(|c| match c.source {
+                    Source::Window(id) => vec![id],
+                    Source::Room(r) => app.space.room(r).map(|room| room.windows().collect()).unwrap_or_default(),
+                    Source::Monitor(_) => Vec::new(),
+                })
+                .collect();
+            let rooms = app.casting.casts.iter().any(|c| matches!(c.source, Source::Room(_)));
+            if windows.is_empty() && !rooms {
                 app.casting.ticking = false;
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
             }
@@ -340,6 +375,24 @@ impl App {
             log::warn!("cast: the window pace not kept: {e}");
             self.casting.ticking = false;
         }
+    }
+
+    /// A room as a cast shows it: its monitor's wallpaper, and its windows
+    /// where they are in it, whole, the floating ones over the tiles.
+    fn room_list(&self, room: stroma_space::RoomId) -> Option<DrawList> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let head = self.space.monitor_of_room(room).and_then(|m| self.heads.iter().position(|h| h.monitor == m))?;
+        let at = self.space.room_rect(room)?;
+        let mut list = DrawList::default();
+        self.draw_layers(&mut list, head, &[Layer::Background]);
+        list.split();
+        for p in self.space.arrange().into_iter().filter(|p| p.room == room && !p.over) {
+            let Some(w) = self.windows.get(&p.window).filter(|w| w.mapped) else { continue };
+            for part in &w.pictures {
+                crate::popups::push_part(&mut list, part, ((p.rect.x - at.x) as f32, (p.rect.y - at.y) as f32));
+            }
+        }
+        Some(list)
     }
 
     /// A window gone: its casts end, their programs told.

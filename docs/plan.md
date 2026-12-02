@@ -426,8 +426,7 @@ Stroma instead of niri/Umbriel, and the first public test package.
   whole way (its own bus, the session's PipeWire): a hidden window and a
   chosen monitor, 60 frames each within a second and a half. Left of
   capture: the pointer as metadata, a window's popups in its cast,
-  RemoteDesktop and GlobalShortcuts, the picker drawn by Bioma, a room as
-  a source.
+  RemoteDesktop, the picker drawn by Bioma.
 - Progress (2026-12-02, night), **layouts**: dwindle beside scrolling
   (`stroma-space` `dwindle.rs`): each window halves what the one before
   left, across the longer side; the windows stay the strip's, so a room
@@ -465,6 +464,13 @@ Stroma instead of niri/Umbriel, and the first public test package.
   (Bioma's, later).
 - Progress (2026-12-02, night): a drag let go in the overview lands on the
   window under it (checked with two Nautilus windows in two rooms).
+- Progress (2026-12-02, night), **a room as a capture source** (round 7,
+  60): in the picker a press on a room's plate, away from its windows,
+  shares the room (as a monitor, to the program), shown or not: its
+  monitor's wallpaper and its windows where they are in it, which keep
+  drawing at 60 Hz for it. `room:NAME` (or its id) to share it again.
+  A pen moves the pointer on the touch screen's head, its tip the left
+  button (not tried on a pen).
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
