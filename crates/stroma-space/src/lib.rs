@@ -239,7 +239,7 @@ impl Space {
         Some((i, self.monitors[m].rooms.len()))
     }
 
-    fn monitor(&self, id: MonitorId) -> Option<&Monitor> {
+    pub fn monitor(&self, id: MonitorId) -> Option<&Monitor> {
         self.monitors.iter().find(|m| m.id == id)
     }
 
@@ -713,6 +713,16 @@ impl Space {
     /// with them.
     pub fn send_to(&mut self, room: RoomId) {
         let targets = self.targets();
+        self.send_these(targets, room);
+    }
+
+    /// One window sent to a room, whatever is selected: a window dragged
+    /// there in the overview. The focus goes with it.
+    pub fn send_window_to(&mut self, w: WindowId, room: RoomId) {
+        self.send_these(vec![w], room);
+    }
+
+    fn send_these(&mut self, targets: Vec<WindowId>, room: RoomId) {
         let Some(first) = targets.first().and_then(|w| self.room_of(*w)) else { return };
         if room == first || !self.rooms.contains_key(&room) {
             return;

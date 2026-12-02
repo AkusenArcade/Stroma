@@ -21,6 +21,7 @@ pub const PICKABLE: &[&str] = &[
     "toggle-floating",
     "toggle-maximized",
     "toggle-fullscreen",
+    "toggle-overview",
     "center-column",
     "cycle-width",
     "resize-column -10",
@@ -132,6 +133,8 @@ pub enum Action {
     /// The targets sent to the room shown on the monitor so many places
     /// away.
     SendToMonitor(i32),
+    /// Every room of every monitor seen at once, or back.
+    ToggleOverview,
 }
 
 impl Action {
@@ -163,6 +166,7 @@ impl Action {
             Action::JoinColumn(_) => "join-column",
             Action::LeaveColumn(_) => "leave-column",
             Action::ToggleMaximized => "toggle-maximized",
+            Action::ToggleOverview => "toggle-overview",
             Action::CycleWidth => "cycle-width",
             Action::ResizeColumn(_) => "resize-column",
             Action::GoToRoom(_) => "go-to-room",
@@ -250,6 +254,7 @@ impl FromStr for Action {
             "join-column" => Ok(Action::JoinColumn(side()?)),
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
+            "toggle-overview" => none(Action::ToggleOverview),
             "cycle-width" => none(Action::CycleWidth),
             "resize-column" => match by()? {
                 n @ -100..=100 if n != 0 => Ok(Action::ResizeColumn(n)),

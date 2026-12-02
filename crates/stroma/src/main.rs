@@ -25,6 +25,7 @@ mod heads;
 mod layers;
 mod lock;
 mod output_management;
+mod overview;
 mod popups;
 mod presentation;
 mod protocols;

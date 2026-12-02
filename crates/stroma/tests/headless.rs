@@ -1715,6 +1715,148 @@ fn the_focused_windows_ring_is_lit_and_follows_the_focus() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
 }
 
+/// Where a colour is on the first screen now: the middle of its pixels,
+/// and how many there are.
+fn colour_at(s: &Stroma, colour: [u8; 3]) -> Option<(f64, f64, usize)> {
+    let shot = s.dir.join("find.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgb8();
+    let (mut sx, mut sy, mut n) = (0u64, 0u64, 0usize);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 12) {
+            (sx, sy, n) = (sx + u64::from(x), sy + u64::from(y), n + 1);
+        }
+    }
+    (n > 0).then(|| (sx as f64 / n as f64, sy as f64 / n as f64, n))
+}
+
+/// Three windows in two rooms, coloured, for the overview: (first room's
+/// two, the second room's one).
+fn three_in_two_rooms(s: &mut Stroma) -> (u64, u64, u64) {
+    let new = |s: &mut Stroma, colour: &str| {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--colour", colour]);
+        s.settle();
+        s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap()
+    };
+    let a = new(s, "c06040");
+    let b = new(s, "40c060");
+    s.act(Action::GoToRoom(2));
+    let c = new(s, "4060c0");
+    s.act(Action::GoToRoom(1));
+    s.act(Action::FocusWindow(a));
+    s.settle();
+    (a, b, c)
+}
+
+const RED: [u8; 3] = [0xc0, 0x60, 0x40];
+const GREEN: [u8; 3] = [0x40, 0xc0, 0x60];
+const BLUE: [u8; 3] = [0x40, 0x60, 0xc0];
+
+/// The overview draws every room back, the second room's window seen
+/// beside the first's; at rest nothing moves; a click on a window focuses
+/// it, shows its room and leaves; then all rests again.
+#[test]
+fn the_overview_shows_every_room_and_a_click_chooses() {
+    let mut s = Stroma::start();
+    let (a, _, c) = three_in_two_rooms(&mut s);
+    let (_, _, whole) = colour_at(&s, RED).expect("the first window");
+    assert!(colour_at(&s, BLUE).is_none(), "the second room is not shown");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (_, _, small) = colour_at(&s, RED).expect("the first window, drawn back");
+    assert!(small * 3 < whole, "drawn back: {small} of {whole} pixels");
+    let (bx, by, _) = colour_at(&s, BLUE).expect("the second room's window, in the overview");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "the overview at rest: {r:?}");
+    assert_eq!(s.focused(), Some(a));
+    s.input(Input::Motion { x: bx, y: by });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(c), "the window clicked has the focus");
+    let (_, _, back) = colour_at(&s, BLUE).expect("its room shown");
+    assert!(back * 3 > whole, "drawn whole again: {back} of {whole}");
+    assert!(colour_at(&s, RED).is_none(), "the first room is not shown now");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "back at rest: {r:?}");
+}
+
+/// The pointer moved into a screen's top left corner opens the overview;
+/// told again where it is there, nothing more happens; Escape leaves.
+#[test]
+fn the_top_left_corner_opens_the_overview() {
+    let mut s = Stroma::start();
+    three_in_two_rooms(&mut s);
+    let (_, _, whole) = colour_at(&s, RED).unwrap();
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.input(Input::Motion { x: 0.0, y: 0.0 });
+    s.settle();
+    let (_, _, small) = colour_at(&s, RED).unwrap();
+    assert!(small * 3 < whole, "the overview: {small} of {whole}");
+    assert!(colour_at(&s, BLUE).is_some());
+    s.input(Input::Key { code: 1, pressed: true });
+    s.input(Input::Key { code: 1, pressed: false });
+    s.settle();
+    let (_, _, back) = colour_at(&s, RED).unwrap();
+    assert_eq!(back, whole, "left");
+}
+
+/// In the overview a window's number focuses it; letters typed find a
+/// window by its program, and Return chooses the first found.
+#[test]
+fn in_the_overview_a_number_or_a_word_chooses_a_window() {
+    const KEY_2: u32 = 3;
+    let mut s = Stroma::start();
+    let (a, b, _) = three_in_two_rooms(&mut s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    s.input(Input::Key { code: KEY_2, pressed: true });
+    s.input(Input::Key { code: KEY_2, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(b), "2 is the first room's second window");
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleOverview);
+    s.settle();
+    // "test" is in every test client's title: Return takes the first.
+    for code in [20u32, 18, 31, 20, 28] {
+        s.input(Input::Key { code, pressed: true });
+        s.input(Input::Key { code, pressed: false });
+    }
+    s.settle();
+    assert_eq!(s.focused(), Some(a));
+}
+
+/// A window dragged in the overview onto another room goes there; the
+/// overview stays; Escape leaves with the window under the pointer.
+#[test]
+fn a_window_dragged_in_the_overview_changes_room() {
+    let mut s = Stroma::start();
+    let (a, _, c) = three_in_two_rooms(&mut s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (rx, ry, _) = colour_at(&s, RED).unwrap();
+    let (bx, by, _) = colour_at(&s, BLUE).unwrap();
+    s.input(Input::Motion { x: rx, y: ry });
+    s.input(Input::Button { button: 272, pressed: true });
+    for k in 1..=10 {
+        let t = f64::from(k) / 10.0;
+        s.input(Input::Motion { x: rx + (bx - rx) * t, y: ry + (by - ry) * t });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let room = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().room;
+    assert_eq!(room(&s, a), room(&s, c), "the red window is in the blue one's room");
+    assert!(colour_at(&s, GREEN).is_some(), "still the overview: the first room shown too");
+    let (gx, gy, _) = colour_at(&s, GREEN).unwrap();
+    s.input(Input::Motion { x: gx, y: gy });
+    s.input(Input::Key { code: 1, pressed: true });
+    s.input(Input::Key { code: 1, pressed: false });
+    s.settle();
+    let green = s.windows().into_iter().find(|w| w.room != room(&s, c)).unwrap().id;
+    assert_eq!(s.focused(), Some(green), "Escape leaves with the window under the pointer");
+}
+
 /// A layer surface taking input under a pointer that does not move is told
 /// the pointer is over it, and where: so Bioma learns where the pointer is
 /// and brings its ring up there.

@@ -345,8 +345,9 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+S" = "toggle-selected"
 "Mod+Shift+S" = "clear-selection"
 
+"Mod+Tab" = "toggle-overview"
+
 # Waiting for their action:
-# "Mod+Tab" — the overview (the map, phase 8)
 # "Mod+MouseMiddle" — the scratchpad shown or hidden (phase 7)
 # "Mod+Ctrl+MouseMiddle" — the window sent to the scratchpad (phase 7)
 # "Mod+Ctrl+Space" — the room's next layout, scrolling or dwindle (phase 3)

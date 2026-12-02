@@ -9,8 +9,9 @@
 //!
 //! The windows are one scene: each head's windows are put in it around an
 //! origin of the head's own, far from every other head's, and a head's
-//! frame is that scene seen from its origin. A room a head keeps aside, at
-//! the side of the one it shows, then never falls on another head.
+//! frame is that scene seen from its origin, in the middle of the head's
+//! part. A room a head keeps aside, at the side of the one it shows, then
+//! never falls on another head, nor outside the scene.
 
 use genoma_render::SurfaceId;
 use genoma_scene::{Kind, NodeId, Prop, Role, Scene, Value};
@@ -157,7 +158,10 @@ impl App {
         }
         let (ground, back) = filled(&self.fonts, [0.11, 0.13, 0.20, 1.0], [0.05, 0.055, 0.08, 1.0]);
         let (black, black_node) = filled(&self.fonts, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-        let origin = (self.heads.len() as f32 * APART, 0.0);
+        // In the middle of its part: the rooms above, below and beside the
+        // one shown (all seen at once in the overview) stay inside the
+        // scene, which leaves out what falls outside it.
+        let origin = (self.heads.len() as f32 * APART + APART / 2.0, APART / 2.0);
         let mut head = Head {
             monitor,
             output,

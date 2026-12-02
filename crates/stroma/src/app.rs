@@ -28,10 +28,10 @@ use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, sur
 /// A window in the scene: the capsule its pictures are cut to, the box
 /// holding them, and its ring, drawn over them.
 #[derive(Clone, Copy)]
-struct Frame {
-    node: NodeId,
-    content: NodeId,
-    ring: NodeId,
+pub(crate) struct Frame {
+    pub(crate) node: NodeId,
+    pub(crate) content: NodeId,
+    pub(crate) ring: NodeId,
 }
 
 /// How the windows are drawn: Bioma's default palette until the shell says
@@ -63,18 +63,18 @@ pub fn srgb(c: u32) -> [f32; 4] {
     [channel(24), channel(16), channel(8), channel(0)]
 }
 
-struct Win {
-    toplevel: crate::window::Toplevel,
-    frame: Frame,
-    images: Vec<NodeId>,
-    mapped: bool,
+pub(crate) struct Win {
+    pub(crate) toplevel: crate::window::Toplevel,
+    pub(crate) frame: Frame,
+    pub(crate) images: Vec<NodeId>,
+    pub(crate) mapped: bool,
     /// The size last asked of the client.
     asked: Option<(i32, i32)>,
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
     /// The origin of the head it was last put on (crate::heads).
-    origin: Option<(f32, f32)>,
+    pub(crate) origin: Option<(f32, f32)>,
     /// Its place in the layout as last told (an X11 window's).
     asked_place: Option<(i32, i32)>,
     /// Over its whole monitor (xdg fullscreen, or `toggle-fullscreen`).
@@ -162,7 +162,7 @@ pub struct App {
     suppressed_buttons: HashSet<u32>,
     /// A bound wheel's scroll not yet a whole notch.
     wheel: f64,
-    windows: HashMap<WindowId, Win>,
+    pub(crate) windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
     pub pointer: (f64, f64),
@@ -176,7 +176,7 @@ pub struct App {
     /// and where the pointer was.
     dragging: Option<(WindowId, (f64, f64))>,
     /// The windows' frames in the order last given to the scene.
-    stacked: Vec<NodeId>,
+    pub(crate) stacked: Vec<NodeId>,
     pub exit: bool,
     pub(crate) start: Instant,
     /// How long Stroma's own motion takes: the shell's pace once told.
@@ -187,8 +187,10 @@ pub struct App {
     /// shows (kept until then) and when they go.
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
     /// How the windows are drawn, and the one whose ring is lit now.
-    look: Look,
+    pub(crate) look: Look,
     lit: Option<WindowId>,
+    /// Every room seen at once (crate::overview).
+    pub overview: crate::overview::Overview,
     /// Windows sent to another head, until they have arrived: each head
     /// they cross shows the part of them that is over it (`crossing_over`).
     crossing: HashMap<WindowId, Instant>,
@@ -236,7 +238,7 @@ pub struct App {
 }
 
 /// Every item of a list cut to `r` (x0, y0, x1, y1).
-fn cut_to(list: &mut genoma_render::DrawList, r: [f32; 4]) {
+pub(crate) fn cut_to(list: &mut genoma_render::DrawList, r: [f32; 4]) {
     let cut = |c: &mut [f32; 4]| {
         c[0] = c[0].max(r[0]);
         c[1] = c[1].max(r[1]);
@@ -346,6 +348,7 @@ impl App {
             closing: Vec::new(),
             look: Look::default(),
             lit: None,
+            overview: Default::default(),
             crossing: HashMap::new(),
             frames: 0,
             tally: (0, 0.0, Instant::now(), 0, 0),
@@ -543,7 +546,9 @@ impl App {
     /// The focused window's ring lit, the one lit before put out: only
     /// when the focus moved, so a frame at rest stays at rest.
     pub(crate) fn relight(&mut self) {
-        let now = self.space.focused().filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        // In the overview, the window under the pointer is the one lit.
+        let focused = if self.overview.open { self.overview.hovered.or(self.space.focused()) } else { self.space.focused() };
+        let now = focused.filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
         if now == self.lit {
             return;
         }
@@ -1151,6 +1156,8 @@ impl App {
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
             match app.bound(m, Trigger::Key(sym)) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
+                // In the overview, the keys are the overview's.
+                None if app.overview.open && !app.lock.is_locked() => FilterResult::Intercept(Took::Overview(h.modified_sym())),
                 None => FilterResult::Forward,
             }
         });
@@ -1158,6 +1165,7 @@ impl App {
             self.suppressed.insert(code);
             match t {
                 Took::Bind(a) => self.run(a),
+                Took::Overview(sym) => self.overview_key(sym),
                 Took::Terminal(n) => {
                     if let Backend::Tty(t) = &mut self.backend {
                         t.change_vt(n);
@@ -1216,8 +1224,31 @@ impl App {
             }
             return;
         }
+        // Only a pointer that moved there opens the overview from a corner:
+        // one told again where it is (at 0,0 at the start) does not.
+        if from != (x, y) {
+            let (lx, ly) = self.heads[head].local(x, y);
+            self.hot_corner(lx, ly);
+        }
+        // In the overview the pointer reaches the bars, never a window: the
+        // window under it is lit instead.
+        if self.overview.open {
+            let target = self.layer_over(x, y);
+            self.overview_moved(x, y);
+            self.pointer_focus = target.clone();
+            let target = target.map(|(s, at)| (s, at.into()));
+            if let Some(p) = self.server.seat.get_pointer() {
+                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+                p.frame(self);
+            }
+            return;
+        }
         let (target, window) = self.pointer_target(x, y);
+        // Only a pointer that moved takes the focus along: one told again
+        // where it is (a surface changed under it, the overview left by a
+        // key) leaves the focus where the keys put it.
         if self.config.config().input.focus_follows_mouse
+            && from != (x, y)
             && let Some(id) = window
             && self.space.focused() != Some(id)
         {
@@ -1257,6 +1288,17 @@ impl App {
             Some((id, at)) => (Some((self.windows[&id].toplevel.wl_surface().clone(), at)), Some(id)),
             None => (crate::layers::under(output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout), None),
         }
+    }
+
+    /// The layer surface over the windows at a point (a bar, a cell), and
+    /// its corner on the screens.
+    fn layer_over(&self, x: f64, y: f64) -> Option<PointerTarget> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let head = self.head_at(x, y);
+        let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
+        let (lx, ly) = self.heads[head].local(x, y);
+        let popup = self.popup_under(x, y);
+        popup.or_else(|| crate::layers::under(&self.heads[head].output, lx, ly, &[Layer::Overlay, Layer::Top]).map(|(s, at, _)| (s, (at.0 + corner.0, at.1 + corner.1))))
     }
 
     /// The pointer has not moved but what is under it may have: a layer
@@ -1300,6 +1342,15 @@ impl App {
         }
         if !pressed && self.suppressed_buttons.remove(&button) {
             return;
+        }
+        // The overview's, but over a bar. A drag of data let go there
+        // drops onto the window under the pointer, the overview left first.
+        if self.overview.open && !self.lock.is_locked() && self.layer_over(x, y).is_none() {
+            if !pressed && self.overview.dragging_data {
+                self.overview_drop();
+            } else if self.overview_button(x, y, pressed) {
+                return;
+            }
         }
         // Mod and the left button move a floating window; the client hears
         // neither the press nor the release.
@@ -1518,6 +1569,7 @@ impl App {
             Action::JoinColumn(side) => self.space.join_column(side as isize),
             Action::LeaveColumn(side) => self.space.leave_column(side as isize),
             Action::ToggleMaximized => self.space.toggle_maximized(),
+            Action::ToggleOverview => self.toggle_overview(),
             Action::CycleWidth => self.space.cycle_width(&COLUMN_WIDTHS),
             Action::ResizeColumn(by) => self.space.resize_column(f64::from(by) / 100.0),
             Action::GoToRoom(n) => {
@@ -1573,7 +1625,7 @@ impl App {
         }
     }
 
-    fn warp_to_focus(&mut self) {
+    pub(crate) fn warp_to_focus(&mut self) {
         let Some(id) = self.space.focused() else { return };
         let head = self.head_of_window(id);
         let view = self.view(head);
@@ -1801,7 +1853,6 @@ impl App {
     /// and of its layer surfaces, the pointer if it is on it.
     pub fn composed(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
-        let (w, h) = self.heads[head].size;
         if self.lock.is_locked() {
             let mut list = self.locked_frame(head);
             if cursor {
@@ -1811,12 +1862,35 @@ impl App {
             return list;
         }
         let mut list = self.heads[head].ground.draw_list(1.0);
+        // In the overview the windows are drawn back through a lens, a
+        // fullscreen one too (crate::overview).
+        let lens = self.lens(head);
         // A fullscreen window covers the bars (the top layer), not what
         // is over everything (the overlay).
-        let fullscreen = self.fullscreen_on(head);
+        let fullscreen = self.fullscreen_on(head) && lens.is_none();
         let under: &[Layer] = if fullscreen { &[Layer::Background, Layer::Bottom, Layer::Top] } else { &[Layer::Background, Layer::Bottom] };
         self.draw_layers(&mut list, head, under);
         list.split();
+        if !lens.is_none() {
+            let scene = self.scene.draw_list(lens.z);
+            self.draw_overview(&mut list, head, &scene, lens);
+        } else {
+            self.draw_windows(&mut list, head);
+        }
+        let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
+        self.draw_layers(&mut list, head, over);
+        self.draw_fed(&mut list, head);
+        if cursor {
+            self.draw_cursor(&mut list, head);
+        }
+        self.draw_gamma(&mut list, head);
+        list
+    }
+
+    /// A head's windows as they are: the scene of windows seen from its
+    /// origin, the windows crossing to another head, their popups, X11's
+    /// menus.
+    fn draw_windows(&mut self, list: &mut genoma_render::DrawList, head: usize) {
         // `shifted` takes away: the head's origin goes to its corner.
         let o = self.heads[head].origin;
         let scene = self.scene.draw_list(1.0);
@@ -1836,17 +1910,20 @@ impl App {
         let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
-                self.draw_popups(&mut list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
+                self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
             }
         }
         // X11's menus and tooltips, where X11 puts them, over the windows.
-        self.draw_x11_overlays(&mut list, head);
-        let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
-        self.draw_layers(&mut list, head, over);
+        self.draw_x11_overlays(list, head);
+    }
+
+    /// What a test fed (crate::feed), on the first head.
+    fn draw_fed(&mut self, list: &mut genoma_render::DrawList, head: usize) {
+        let (w, h) = self.heads[head].size;
         if let Some(fed) = self.feed.list.as_ref().filter(|_| head == 0) {
             let [x, y] = self.feed.at;
             for (n, b) in self.feed.blurs.iter().enumerate() {
-                crate::feed::backdrop(&mut list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, genoma_render::Image::NO_FILTER, 0xfeed_0000 | n as u64);
+                crate::feed::backdrop(list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, genoma_render::Image::NO_FILTER, 0xfeed_0000 | n as u64);
             }
             list.split();
             log::debug!("fed: {} rects, {} texts, {} images, {} fields, {} breaks", fed.rects.len(), fed.texts.len(), fed.images.len(), fed.fields.len(), fed.breaks.len());
@@ -1854,11 +1931,6 @@ impl App {
             list.append(fed.clone().shifted(-x, -y));
             log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
         }
-        if cursor {
-            self.draw_cursor(&mut list, head);
-        }
-        self.draw_gamma(&mut list, head);
-        list
     }
 
     /// The windows on their way from another head to theirs, over this
@@ -1996,10 +2068,13 @@ impl App {
     pub fn frame(&mut self) {
         let now = Instant::now();
         self.sweep_closing(now);
-        let motion = self.scene.advance(now, 1.0);
+        let mut motion = self.scene.advance(now, 1.0);
+        // The overview drawing back or coming in: every head with it.
+        let lens_moving = self.step_overview(now);
+        motion.moving |= lens_moving;
         // Changed for every head: Stroma's own scene, the feed, what is
         // not one surface's. Changed for some: the surfaces touched.
-        let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty);
+        let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;
         let scene = self.scene.take_dirty();
         let touched = std::mem::take(&mut self.touched);
         let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();
@@ -2188,6 +2263,8 @@ fn slow(mut t: Timing) -> Timing {
 /// What a key press was taken for, rather than given to a client.
 enum Took {
     Bind(Action),
+    /// A key in the overview that no bind took.
+    Overview(Keysym),
     /// Ctrl+Alt+Fn on a terminal: that virtual terminal.
     Terminal(i32),
     /// Ctrl+Alt+Backspace on a terminal.

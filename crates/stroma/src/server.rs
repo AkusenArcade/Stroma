@@ -351,7 +351,16 @@ impl DataDeviceHandler for App {
         &self.server.data
     }
 }
-impl ClientDndGrabHandler for App {}
+impl ClientDndGrabHandler for App {
+    // A drag of data under way: the overview lets it drop where it is
+    // released (crate::overview).
+    fn started(&mut self, _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, _: Option<WlSurface>, _: Seat<App>) {
+        self.overview.dragging_data = true;
+    }
+    fn dropped(&mut self, _: Option<WlSurface>, _: bool, _: Seat<App>) {
+        self.overview.dragging_data = false;
+    }
+}
 impl ServerDndGrabHandler for App {
     fn send(&mut self, _: String, _: OwnedFd, _: Seat<App>) {}
 }
