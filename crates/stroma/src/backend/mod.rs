@@ -23,6 +23,23 @@ impl Backend {
         }
     }
 
+    /// The monitors are on. Nested and headless they always are.
+    pub fn powered(&self) -> bool {
+        match self {
+            Backend::Tty(t) => t.powered(),
+            _ => true,
+        }
+    }
+
+    /// The monitors powered off or on; nested and headless there are none
+    /// of Stroma's own to power.
+    pub fn power(&mut self, on: bool) {
+        match self {
+            Backend::Tty(t) => t.power(on),
+            _ => log::info!("power-monitors {}: no monitors of Stroma's own here", if on { "on" } else { "off" }),
+        }
+    }
+
     /// A frame is wanted: drawn when the backend can take it.
     pub fn redraw(&mut self) {
         match self {

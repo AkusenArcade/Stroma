@@ -238,3 +238,122 @@ fn declared_rooms_head_the_line_and_stay_empty() {
     assert!(s.monitors()[0].rooms().contains(&web), "kept when emptied");
     assert_eq!(s.room_named("chat"), Some(chat));
 }
+
+fn rect_of(s: &Space, w: WindowId) -> Rect {
+    s.arrange().into_iter().find(|p| p.window == w).unwrap().rect
+}
+
+#[test]
+fn a_window_joins_the_column_beside_it_and_leaves_it_again() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    s.open(3);
+    s.focus(2);
+    s.join_column(-1);
+    let (a, b) = (rect_of(&s, 1), rect_of(&s, 2));
+    assert_eq!(a.x, b.x, "one column");
+    assert!(b.y > a.y, "stacked below");
+    assert_eq!(s.focused(), Some(2));
+    // Up and down move the focus inside the column, and the window too.
+    s.focus_row(-1);
+    assert_eq!(s.focused(), Some(1));
+    s.move_row(1);
+    assert!(rect_of(&s, 1).y > rect_of(&s, 2).y);
+    // Out to the right: a column of its own again, between 2's and 3's.
+    s.leave_column(1);
+    let (a, b, c) = (rect_of(&s, 2), rect_of(&s, 1), rect_of(&s, 3));
+    assert!(a.x < b.x && b.x < c.x, "{a:?} {b:?} {c:?}");
+    assert_eq!(s.focused(), Some(1));
+}
+
+#[test]
+fn joining_and_leaving_are_undone() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    let room = s.room_of(1).unwrap();
+    s.join_column(-1);
+    assert_eq!(rect_of(&s, 1).x, rect_of(&s, 2).x);
+    assert!(s.undo());
+    assert_eq!(order(&s, room), [1, 2]);
+    assert!(rect_of(&s, 2).x > rect_of(&s, 1).x);
+}
+
+#[test]
+fn a_window_alone_does_not_leave_its_column_nor_join_past_the_end() {
+    let (mut s, _) = space();
+    s.open(1);
+    let before = s.log().len();
+    s.leave_column(1);
+    s.join_column(-1);
+    s.join_column(1);
+    assert_eq!(s.log().len(), before);
+}
+
+#[test]
+fn a_maximized_column_fills_the_room_and_goes_back() {
+    let (mut s, m) = space();
+    s.open(1);
+    let half = rect_of(&s, 1).w;
+    s.toggle_maximized();
+    let usable = s.monitors().iter().find(|x| x.id == m).unwrap().usable;
+    let full = rect_of(&s, 1);
+    assert!(full.w > half * 1.9 && full.w < usable.w, "{full:?}");
+    s.toggle_maximized();
+    assert_eq!(rect_of(&s, 1).w, half);
+    // Undone, it is maximized again, then as it was.
+    s.toggle_maximized();
+    s.toggle_maximized();
+    assert!(s.undo());
+    assert_eq!(rect_of(&s, 1).w, full.w);
+}
+
+#[test]
+fn widths_cycle_and_step() {
+    let (mut s, _) = space();
+    s.open(1);
+    let widths = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0];
+    let share = |s: &Space| {
+        let p = s.place(1).unwrap();
+        s.rooms[&p.room].zones[p.zone].strip.width_of(1).unwrap()
+    };
+    s.cycle_width(&widths);
+    assert!((share(&s) - 2.0 / 3.0).abs() < 1e-9);
+    s.cycle_width(&widths);
+    assert!((share(&s) - 0.25).abs() < 1e-9, "after the widest, the narrowest");
+    s.resize_column(-0.5);
+    assert!((share(&s) - scrolling::MIN_WIDTH).abs() < 1e-9, "never narrower than a tenth");
+    s.resize_column(0.1);
+    assert!((share(&s) - 0.2).abs() < 1e-9);
+    assert!(s.undo());
+    assert!((share(&s) - scrolling::MIN_WIDTH).abs() < 1e-9);
+}
+
+#[test]
+fn rooms_are_reached_by_their_number() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.take_to_room(1);
+    let line = s.monitors()[0].rooms.clone();
+    assert_eq!((s.room_of(1), s.room_of(2)), (Some(line[0]), Some(line[1])));
+    assert_eq!(s.focused(), Some(2), "the focus goes with it");
+    s.go_to_room(m, 0);
+    assert_eq!((s.active_room(m), s.focused()), (Some(line[0]), Some(1)));
+    // Past the end: the empty room that ends the line.
+    s.go_to_room(m, 8);
+    assert_eq!(s.active_room(m), Some(line[2]));
+    assert_eq!(s.focused(), None);
+}
+
+#[test]
+fn a_window_is_sent_to_another_monitors_room() {
+    let (mut s, _) = space();
+    let other = s.add_monitor("HDMI-A-1", SMALL, Axis::Horizontal);
+    s.open(1);
+    let there = s.active_room(other).unwrap();
+    s.send_to(there);
+    assert_eq!(s.room_of(1), Some(there));
+    assert_eq!(s.focused(), Some(1));
+}

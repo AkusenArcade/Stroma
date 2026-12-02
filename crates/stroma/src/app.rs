@@ -44,9 +44,39 @@ struct Win {
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
+/// A touchpad's scroll distance that counts as one notch of a bound wheel.
+const WHEEL_FINGER: f64 = 50.0;
+
+/// The widths `cycle-width` steps through, shares of the screen.
+const COLUMN_WIDTHS: [f64; 4] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0];
+
+/// What a bind is pressed with: a key, a mouse button, or a step of the
+/// wheel (-1 up, 1 down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Key(Keysym),
+    Button(u32),
+    Wheel(i8),
+}
+
+/// A mouse button or the wheel by the name a bind gives it, as niri names
+/// them; anything else is a key.
+fn pointer_trigger(name: &str) -> Option<Trigger> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "mouseleft" => Trigger::Button(0x110),
+        "mouseright" => Trigger::Button(0x111),
+        "mousemiddle" => Trigger::Button(0x112),
+        "mouseback" => Trigger::Button(0x113),
+        "mouseforward" => Trigger::Button(0x114),
+        "wheelscrollup" => Trigger::Wheel(-1),
+        "wheelscrolldown" => Trigger::Wheel(1),
+        _ => return None,
+    })
+}
+
 struct Key {
     mods: u8,
-    sym: Keysym,
+    trigger: Trigger,
     action: Action,
     when_locked: bool,
 }
@@ -90,6 +120,10 @@ pub struct App {
     mode: Option<String>,
     /// Keys whose press was a bind: their release is not the client's.
     suppressed: HashSet<u32>,
+    /// Mouse buttons whose press ran a bind: their release is Stroma's too.
+    suppressed_buttons: HashSet<u32>,
+    /// A bound wheel's scroll not yet a whole notch.
+    wheel: f64,
     windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
@@ -230,6 +264,8 @@ impl App {
             modes: HashMap::new(),
             mode: None,
             suppressed: HashSet::new(),
+            suppressed_buttons: HashSet::new(),
+            wheel: 0.0,
             windows: HashMap::new(),
             next_window: 0,
             pointer: (0.0, 0.0),
@@ -295,14 +331,20 @@ impl App {
         binds
             .iter()
             .filter_map(|b| {
-                let sym = xkb::keysym_from_name(&b.chord.key, xkb::KEYSYM_CASE_INSENSITIVE);
-                if sym.raw() == 0 {
-                    log::warn!("no key named `{}`", b.chord.key);
-                    return None;
-                }
+                let trigger = match pointer_trigger(&b.chord.key) {
+                    Some(t) => t,
+                    None => {
+                        let sym = xkb::keysym_from_name(&b.chord.key, xkb::KEYSYM_CASE_INSENSITIVE);
+                        if sym.raw() == 0 {
+                            log::warn!("no key named `{}`", b.chord.key);
+                            return None;
+                        }
+                        Trigger::Key(sym)
+                    }
+                };
                 let m = b.chord.mods;
                 let m = if m & mods::MOD != 0 { (m & !mods::MOD) | mod_key } else { m };
-                Some(Key { mods: m, sym, action: b.action.clone(), when_locked: b.when_locked })
+                Some(Key { mods: m, trigger, action: b.action.clone(), when_locked: b.when_locked })
             })
             .collect()
     }
@@ -873,6 +915,13 @@ impl App {
     /// test, a replay): recorded if asked, then taken as a device's.
     pub fn input(&mut self, input: Input) {
         self.active();
+        // Powered off, the monitors wake at a press, a scroll or a move,
+        // never at a release (the bind's own keys let go after it).
+        if !self.backend.powered() && !matches!(input, Input::Key { pressed: false, .. } | Input::Button { pressed: false, .. }) {
+            self.backend.power(true);
+            self.layers_dirty = true;
+            self.place_cursor();
+        }
         if let Some((file, t0)) = &mut self.recorder {
             use std::io::Write;
             let line = serde_json::to_string(&Recorded { at_ms: t0.elapsed().as_millis() as u64, input }).unwrap_or_default();
@@ -943,7 +992,7 @@ impl App {
                 return FilterResult::Intercept(Took::Bind(Action::ReleasePointer));
             }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
-            match app.bound(m, sym) {
+            match app.bound(m, Trigger::Key(sym)) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 None => FilterResult::Forward,
             }
@@ -967,7 +1016,7 @@ impl App {
 
     /// The action a chord is bound to: in a mode, that mode's keys only, and
     /// Escape leaves it.
-    fn bound(&self, m: &ModifiersState, sym: Keysym) -> Option<Action> {
+    fn bound(&self, m: &ModifiersState, trigger: Trigger) -> Option<Action> {
         let held = (m.shift as u8 * mods::SHIFT) | (m.ctrl as u8 * mods::CTRL) | (m.alt as u8 * mods::ALT) | (m.logo as u8 * mods::SUPER);
         // Locked, only the binds said to run then (volume, brightness):
         // every other key is the lock surface's alone.
@@ -975,12 +1024,12 @@ impl App {
         if self.shortcuts_inhibited() && !locked {
             return None;
         }
-        let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.sym == sym && (k.when_locked || !locked)).map(|k| k.action.clone());
+        let find = |keys: &[Key]| keys.iter().find(|k| k.mods == held && k.trigger == trigger && (k.when_locked || !locked)).map(|k| k.action.clone());
         if locked {
             return find(&self.keys);
         }
         match &self.mode {
-            Some(name) => find(self.modes.get(name).map_or(&[][..], |v| v)).or_else(|| (sym == Keysym::Escape).then_some(Action::LeaveMode)),
+            Some(name) => find(self.modes.get(name).map_or(&[][..], |v| v)).or_else(|| (trigger == Trigger::Key(Keysym::Escape)).then_some(Action::LeaveMode)),
             None => find(&self.keys),
         }
     }
@@ -1049,8 +1098,25 @@ impl App {
         self.constrain_pointer();
     }
 
+    /// The action a mouse button or the wheel is bound to, with the
+    /// modifiers held now.
+    fn pointer_bound(&self, trigger: Trigger) -> Option<Action> {
+        let m = self.server.seat.get_keyboard()?.modifier_state();
+        self.bound(&m, trigger)
+    }
+
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
         use smithay::wayland::shell::wlr_layer::Layer;
+        // A bound button is Stroma's, its press and its release: the
+        // client under the pointer hears neither.
+        if pressed && let Some(a) = self.pointer_bound(Trigger::Button(button)) {
+            self.suppressed_buttons.insert(button);
+            self.run(a);
+            return;
+        }
+        if !pressed && self.suppressed_buttons.remove(&button) {
+            return;
+        }
         // Mod and the left button move a floating window; the client hears
         // neither the press nor the release.
         const BTN_LEFT: u32 = 0x110;
@@ -1106,6 +1172,28 @@ impl App {
     }
 
     pub fn pointer_axis(&mut self, dy: f64, steps: i32, time: u32) {
+        // A bound wheel takes the scroll whole while its modifiers are held:
+        // one action a notch (a touchpad's scroll, without notches, one
+        // every WHEEL_FINGER of travel).
+        let up = self.pointer_bound(Trigger::Wheel(-1));
+        let down = self.pointer_bound(Trigger::Wheel(1));
+        if up.is_some() || down.is_some() {
+            self.wheel += if steps != 0 { f64::from(steps) / 120.0 } else { dy / WHEEL_FINGER };
+            while self.wheel >= 1.0 {
+                self.wheel -= 1.0;
+                if let Some(a) = down.clone() {
+                    self.run(a);
+                }
+            }
+            while self.wheel <= -1.0 {
+                self.wheel += 1.0;
+                if let Some(a) = up.clone() {
+                    self.run(a);
+                }
+            }
+            return;
+        }
+        self.wheel = 0.0;
         if let Some(p) = self.server.seat.get_pointer() {
             let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
             if steps != 0 {
@@ -1149,7 +1237,22 @@ impl App {
         // What moves the focus from the keyboard brings the pointer along.
         let warps = matches!(
             action,
-            Action::FocusColumn(_) | Action::MoveColumn(_) | Action::SwitchRoom(_) | Action::SendToRoom(_) | Action::FocusWindow(_) | Action::ShowRoom(_) | Action::Undo | Action::CenterColumn
+            Action::FocusColumn(_)
+                | Action::MoveColumn(_)
+                | Action::SwitchRoom(_)
+                | Action::SendToRoom(_)
+                | Action::FocusWindow(_)
+                | Action::ShowRoom(_)
+                | Action::Undo
+                | Action::CenterColumn
+                | Action::FocusRow(_)
+                | Action::MoveRow(_)
+                | Action::JoinColumn(_)
+                | Action::LeaveColumn(_)
+                | Action::GoToRoom(_)
+                | Action::TakeToRoom(_)
+                | Action::FocusMonitor(_)
+                | Action::SendToMonitor(_)
         );
         match action {
             Action::Spawn(cmd) => self.spawn(&cmd),
@@ -1189,9 +1292,7 @@ impl App {
                     }
                 }
             }
-            // Nested and headless there are no monitors of Stroma's own to
-            // power: the screens come in phase 2.
-            Action::PowerMonitors(on) => log::info!("power-monitors {}: no monitors of Stroma's own yet", if on { "on" } else { "off" }),
+            Action::PowerMonitors(on) => self.backend.power(on),
             Action::SwitchLayout(to) => {
                 if let Some(k) = self.server.seat.get_keyboard() {
                     k.with_xkb_state(self, |mut c| match to.as_str() {
@@ -1228,6 +1329,32 @@ impl App {
             Action::LeaveMode => self.mode = None,
             Action::ReloadConfig => self.reload_config(),
             Action::ReleasePointer => self.release_pointer(),
+            Action::FocusRow(by) => self.space.focus_row(by as isize),
+            Action::MoveRow(by) => self.space.move_row(by as isize),
+            Action::JoinColumn(side) => self.space.join_column(side as isize),
+            Action::LeaveColumn(side) => self.space.leave_column(side as isize),
+            Action::ToggleMaximized => self.space.toggle_maximized(),
+            Action::CycleWidth => self.space.cycle_width(&COLUMN_WIDTHS),
+            Action::ResizeColumn(by) => self.space.resize_column(f64::from(by) / 100.0),
+            Action::GoToRoom(n) => {
+                let monitor = self.heads[self.pointer_head()].monitor;
+                self.space.go_to_room(monitor, n.saturating_sub(1) as usize);
+            }
+            Action::TakeToRoom(n) => self.space.take_to_room(n.saturating_sub(1) as usize),
+            Action::FocusMonitor(by) => self.focus_monitor(by),
+            Action::SendToMonitor(by) => {
+                let from = self.space.focused().map_or_else(|| self.pointer_head(), |w| self.head_of_window(w));
+                let to = self.head_beside(from, by);
+                if to != from
+                    && let Some(room) = self.space.active_room(self.heads[to].monitor)
+                {
+                    self.space.send_to(room);
+                    // The pointer goes with it, the focus the same window:
+                    // the active monitor is the pointer's.
+                    self.arrange();
+                    self.warp_to_focus();
+                }
+            }
         }
         // A window chosen from the keyboard takes the keys from a layer
         // surface that had them.
@@ -1243,6 +1370,25 @@ impl App {
 
     /// The pointer to the middle of the focused window, where the layout
     /// puts it, unless it is on it already.
+    /// The monitor so many places from the pointer's: its shown room's
+    /// window focused, the pointer in its middle (the active monitor is the
+    /// pointer's).
+    fn focus_monitor(&mut self, by: i32) {
+        let from = self.pointer_head();
+        let to = self.head_beside(from, by);
+        if to == from {
+            return;
+        }
+        let h = &self.heads[to];
+        let (monitor, centre) = (h.monitor, (f64::from(h.at.0) + f64::from(h.size.0) / 2.0, f64::from(h.at.1) + f64::from(h.size.1) / 2.0));
+        let time = self.start.elapsed().as_millis() as u32;
+        self.pointer_moved(centre.0, centre.1, time);
+        self.space.set_active_monitor(monitor);
+        if let Some(room) = self.space.active_room(monitor) {
+            self.space.show_room(room);
+        }
+    }
+
     fn warp_to_focus(&mut self) {
         let Some(id) = self.space.focused() else { return };
         let head = self.head_of_window(id);

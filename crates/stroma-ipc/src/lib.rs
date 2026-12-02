@@ -19,16 +19,33 @@ pub const CONFIG_ENV: &str = "STROMA_CONFIG";
 pub const PICKABLE: &[&str] = &[
     "close-window",
     "toggle-floating",
+    "toggle-maximized",
     "toggle-fullscreen",
     "center-column",
+    "cycle-width",
+    "resize-column -10",
+    "resize-column 10",
     "focus-column -1",
     "focus-column 1",
+    "focus-row -1",
+    "focus-row 1",
     "move-column -1",
     "move-column 1",
+    "move-row -1",
+    "move-row 1",
+    "join-column -1",
+    "join-column 1",
+    "leave-column -1",
+    "leave-column 1",
     "switch-room -1",
     "switch-room 1",
     "send-to-room -1",
     "send-to-room 1",
+    "focus-monitor -1",
+    "focus-monitor 1",
+    "send-to-monitor -1",
+    "send-to-monitor 1",
+    "release-pointer",
     "undo",
     "toggle-selected",
     "clear-selection",
@@ -87,6 +104,34 @@ pub enum Action {
     /// The pointer and the keys let go by the window holding them (a
     /// game's locked pointer, its shortcuts inhibited) until it is pressed.
     ReleasePointer,
+    /// The window so many rows away in the focused column; negative is up.
+    FocusRow(i32),
+    /// The focused window moved so many rows inside its column.
+    MoveRow(i32),
+    /// The focused window into the column beside it: -1 the one before
+    /// (left, or above), 1 the one after.
+    JoinColumn(i32),
+    /// The focused window out of its column, into one of its own beside it.
+    LeaveColumn(i32),
+    /// The focused column as wide as the screen, or back to its width.
+    ToggleMaximized,
+    /// The focused column to the next width: 1/4, 1/3, 1/2, 2/3 of the
+    /// screen, then 1/4 again.
+    CycleWidth,
+    /// The focused column wider by so many percent of the screen (negative
+    /// narrower).
+    ResizeColumn(i32),
+    /// The room with this number on the monitor (1 the first); past the
+    /// last, the empty room that ends the line.
+    GoToRoom(u32),
+    /// The targets taken to the room with this number on their monitor.
+    TakeToRoom(u32),
+    /// The monitor so many places away (by where it stands), its shown
+    /// room's window focused; negative is left.
+    FocusMonitor(i32),
+    /// The targets sent to the room shown on the monitor so many places
+    /// away.
+    SendToMonitor(i32),
 }
 
 impl Action {
@@ -113,6 +158,17 @@ impl Action {
             Action::LeaveMode => "leave-mode",
             Action::ReloadConfig => "reload-config",
             Action::ReleasePointer => "release-pointer",
+            Action::FocusRow(_) => "focus-row",
+            Action::MoveRow(_) => "move-row",
+            Action::JoinColumn(_) => "join-column",
+            Action::LeaveColumn(_) => "leave-column",
+            Action::ToggleMaximized => "toggle-maximized",
+            Action::CycleWidth => "cycle-width",
+            Action::ResizeColumn(_) => "resize-column",
+            Action::GoToRoom(_) => "go-to-room",
+            Action::TakeToRoom(_) => "take-to-room",
+            Action::FocusMonitor(_) => "focus-monitor",
+            Action::SendToMonitor(_) => "send-to-monitor",
         }
     }
 }
@@ -124,7 +180,18 @@ impl fmt::Display for Action {
             Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
-            Action::FocusColumn(n) | Action::MoveColumn(n) | Action::SwitchRoom(n) | Action::SendToRoom(n) => write!(f, " {n}"),
+            Action::FocusColumn(n)
+            | Action::MoveColumn(n)
+            | Action::SwitchRoom(n)
+            | Action::SendToRoom(n)
+            | Action::FocusRow(n)
+            | Action::MoveRow(n)
+            | Action::JoinColumn(n)
+            | Action::LeaveColumn(n)
+            | Action::ResizeColumn(n)
+            | Action::FocusMonitor(n)
+            | Action::SendToMonitor(n) => write!(f, " {n}"),
+            Action::GoToRoom(n) | Action::TakeToRoom(n) => write!(f, " {n}"),
             _ => Ok(()),
         }
     }
@@ -139,6 +206,14 @@ impl FromStr for Action {
         let text = |what: &str| if rest.is_empty() { Err(format!("`{word}` needs {what}")) } else { Ok(rest.to_owned()) };
         let by = || rest.parse::<i32>().map_err(|_| format!("`{word}` needs a number of places, as `{word} -1`"));
         let id = || rest.parse::<u64>().map_err(|_| format!("`{word}` needs an id, as `{word} 3`"));
+        let number = || match rest.parse::<u32>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("`{word}` needs a room's number from 1, as `{word} 3`")),
+        };
+        let side = || match by()? {
+            n @ (-1 | 1) => Ok(n),
+            _ => Err(format!("`{word}` needs -1 (before) or 1 (after)")),
+        };
         let none = |a: Action| if rest.is_empty() { Ok(a) } else { Err(format!("`{word}` takes nothing after it")) };
         match word {
             "spawn" => Ok(Action::Spawn(text("a command")?)),
@@ -170,6 +245,20 @@ impl FromStr for Action {
             "leave-mode" => none(Action::LeaveMode),
             "reload-config" => none(Action::ReloadConfig),
             "release-pointer" => none(Action::ReleasePointer),
+            "focus-row" => Ok(Action::FocusRow(by()?)),
+            "move-row" => Ok(Action::MoveRow(by()?)),
+            "join-column" => Ok(Action::JoinColumn(side()?)),
+            "leave-column" => Ok(Action::LeaveColumn(side()?)),
+            "toggle-maximized" => none(Action::ToggleMaximized),
+            "cycle-width" => none(Action::CycleWidth),
+            "resize-column" => match by()? {
+                n @ -100..=100 if n != 0 => Ok(Action::ResizeColumn(n)),
+                _ => Err("`resize-column` needs a percent of the screen, as `resize-column -10`".into()),
+            },
+            "go-to-room" => Ok(Action::GoToRoom(number()?)),
+            "take-to-room" => Ok(Action::TakeToRoom(number()?)),
+            "focus-monitor" => Ok(Action::FocusMonitor(by()?)),
+            "send-to-monitor" => Ok(Action::SendToMonitor(by()?)),
             _ => Err(format!("no action `{word}`")),
         }
     }
@@ -393,6 +482,17 @@ mod tests {
             Action::SwitchLayout("next".into()),
             Action::CenterColumn,
             Action::PowerMonitors(false),
+            Action::FocusRow(-1),
+            Action::MoveRow(1),
+            Action::JoinColumn(-1),
+            Action::LeaveColumn(1),
+            Action::ToggleMaximized,
+            Action::CycleWidth,
+            Action::ResizeColumn(-10),
+            Action::GoToRoom(3),
+            Action::TakeToRoom(9),
+            Action::FocusMonitor(1),
+            Action::SendToMonitor(-1),
         ] {
             assert_eq!(a.to_string().parse::<Action>(), Ok(a));
         }

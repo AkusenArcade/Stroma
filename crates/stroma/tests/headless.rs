@@ -1596,3 +1596,109 @@ fn the_active_x11_window_is_the_one_with_the_keys() {
     s.settle();
     assert_eq!(active(), first, "the X11 window has the keys again");
 }
+
+fn press(s: &Stroma, held: &[u32], key: u32) {
+    for k in held {
+        s.key(*k, true);
+    }
+    s.key(key, true);
+    s.key(key, false);
+    for k in held.iter().rev() {
+        s.key(*k, false);
+    }
+}
+
+fn active_room(s: &Stroma) -> u64 {
+    match s.ask(Request::Monitors) {
+        Reply::Monitors(m) => m[0].active_room,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// The default keys as Akusen listed them: windows stacked in a column and
+/// out again, focus up and down inside it, a column maximized, rooms by the
+/// wheel and by number.
+#[test]
+fn the_default_keys_stack_maximize_and_go_between_rooms() {
+    const UP: u32 = 103;
+    const BRACKET_LEFT: u32 = 26;
+    const BRACKET_RIGHT: u32 = 27;
+    const F: u32 = 33;
+    const ONE: u32 = 2;
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    let of = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap();
+    // Super+[: the second into the first's column, under it.
+    press(&s, &[SUPER], BRACKET_LEFT);
+    s.settle();
+    let (a, b) = (of(&s, first), of(&s, second));
+    assert_eq!((a.column, b.column), (1, 1));
+    assert_eq!((a.row, b.row), (1, 2));
+    // Super+Up: the focus to the window above.
+    press(&s, &[SUPER], UP);
+    assert_eq!(s.focused(), Some(first));
+    // Super+]: out of the column, to the right.
+    press(&s, &[SUPER], BRACKET_RIGHT);
+    s.settle();
+    assert_eq!((of(&s, second).column, of(&s, first).column), (1, 2));
+    // Super+F: its column as wide as the screen, then back.
+    let half = of(&s, first).rect[2];
+    press(&s, &[SUPER], F);
+    s.settle();
+    assert!(of(&s, first).rect[2] > half * 1.9, "maximized: {:?}", of(&s, first).rect);
+    press(&s, &[SUPER], F);
+    s.settle();
+    assert_eq!(of(&s, first).rect[2], half);
+    // Super and the wheel a notch down: the next room, empty.
+    let home = active_room(&s);
+    s.key(SUPER, true);
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    s.key(SUPER, false);
+    assert_ne!(active_room(&s), home);
+    assert_eq!(s.focused(), None);
+    // Super+1: the first room again, its window focused.
+    press(&s, &[SUPER], ONE);
+    assert_eq!(active_room(&s), home);
+    assert_eq!(s.focused(), Some(first));
+}
+
+/// A mouse button bound is Stroma's: its action runs.
+#[test]
+fn a_bound_mouse_button_runs_its_action() {
+    const BTN_MIDDLE: u32 = 0x112;
+    let mut s = Stroma::start_config("[keybinds]\n\"Mod+MouseMiddle\" = \"toggle-maximized\"\n");
+    let w = s.window();
+    let before = s.windows()[0].rect[2];
+    let r = s.windows()[0].rect;
+    s.input(Input::Motion { x: r[0] + r[2] / 2.0, y: r[1] + r[3] / 2.0 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: BTN_MIDDLE, pressed: true });
+    s.input(Input::Button { button: BTN_MIDDLE, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let after = s.windows().into_iter().find(|x| x.id == w).unwrap().rect[2];
+    assert!(after > before * 1.9, "{before} → {after}");
+}
+
+/// Two monitors side by side: the focus and a window go from one to the
+/// other by where they stand.
+#[test]
+fn the_focus_and_a_window_cross_to_the_monitor_beside() {
+    let mut s = Stroma::start_heads("1280x720+1280x720");
+    let w = s.window();
+    let monitors = || match s.ask(Request::Monitors) {
+        Reply::Monitors(m) => m,
+        r => panic!("{r:?}"),
+    };
+    let m = monitors();
+    assert_eq!(s.windows()[0].room, m[0].active_room);
+    s.act(Action::SendToMonitor(1));
+    let m = monitors();
+    assert_eq!(s.windows().into_iter().find(|x| x.id == w).unwrap().room, m[1].active_room);
+    assert_eq!(s.focused(), Some(w));
+    s.act(Action::FocusMonitor(-1));
+    assert_eq!(s.focused(), None, "the first monitor's room is empty now");
+    s.act(Action::FocusMonitor(1));
+    assert_eq!(s.focused(), Some(w));
+}

@@ -364,6 +364,20 @@ Stroma instead of niri/Umbriel, and the first public test package.
   from DRM), wp-fifo and wp-commit-timing (vkcube keeps its pace through
   both). Left: drag between X11 and Wayland, starting Xwayland at the
   first X11 client, Xft.dpi, content type, gamescope and overlays checked.
+- Progress (2026-12-02), the default keys: Stroma's own keys follow
+  Akusen's list (his vault, "Stroma compositor"). New actions for them:
+  focus and move inside a column (`focus-row`, `move-row`), a window into
+  the column beside it and out again (`join-column`, `leave-column`),
+  `toggle-maximized`, `cycle-width` (1/4, 1/3, 1/2, 2/3), `resize-column`
+  by percent, rooms by number (`go-to-room`, `take-to-room`), monitors by
+  where they stand (`focus-monitor`, `send-to-monitor`); widths are undone
+  like moves. Binds take mouse buttons and the wheel (`MouseMiddle`,
+  `WheelScrollDown`… as niri names them), a bound one Stroma's alone.
+  `power-monitors off` disables the CRTCs on the screens; a press, a
+  scroll or a move lights them again. Mod and Super are one key when a
+  file takes one (Bioma's Super+T over Stroma's Mod+T). Kept as comments
+  until their action exists: the overview (Mod+Tab), the scratchpad
+  (Mod+Middle), the next layout (Mod+Ctrl+Space), zoom.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

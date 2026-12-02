@@ -19,7 +19,12 @@ struct Column {
     /// Its length along the axis, as a share of the zone's.
     width: f64,
     focused: usize,
+    /// Maximized: the width it had before, which it goes back to.
+    restore: Option<f64>,
 }
+
+/// The narrowest a column is made: a tenth of its zone.
+pub const MIN_WIDTH: f64 = 0.1;
 
 #[derive(Clone, Debug, Default)]
 pub struct Strip {
@@ -74,7 +79,7 @@ impl Strip {
     pub fn put(&mut self, w: WindowId, spot: Spot, width: f64) {
         if spot.alone || self.columns.is_empty() {
             let at = spot.column.min(self.columns.len());
-            self.columns.insert(at, Column { windows: vec![w], width, focused: 0 });
+            self.columns.insert(at, Column { windows: vec![w], width, focused: 0, restore: None });
             self.focused = at;
         } else {
             let at = spot.column.min(self.columns.len() - 1);
@@ -123,6 +128,108 @@ impl Strip {
         self.columns.insert(to, c);
         self.focused = to;
         Some((from, to))
+    }
+
+    /// The window `by` rows away in the focused column, focused.
+    pub fn focus_row(&mut self, by: isize) -> Option<WindowId> {
+        let c = self.columns.get_mut(self.focused)?;
+        c.focused = (c.focused as isize + by).clamp(0, c.windows.len() as isize - 1) as usize;
+        self.focused()
+    }
+
+    /// The focused window moved `by` rows inside its column.
+    pub fn move_row(&mut self, by: isize) -> bool {
+        let Some(c) = self.columns.get_mut(self.focused) else { return false };
+        let from = c.focused;
+        let to = (from as isize + by).clamp(0, c.windows.len() as isize - 1) as usize;
+        if to == from {
+            return false;
+        }
+        let w = c.windows.remove(from);
+        c.windows.insert(to, w);
+        c.focused = to;
+        true
+    }
+
+    /// The focused window into the column beside it on the `side` (−1
+    /// before, 1 after), at that column's end; its own column goes when it
+    /// was alone there.
+    pub fn join_column(&mut self, side: isize) -> bool {
+        let Some(w) = self.focused() else { return false };
+        let to = self.focused as isize + side.signum();
+        if side == 0 || to < 0 || to >= self.columns.len() as isize {
+            return false;
+        }
+        let mut to = to as usize;
+        let from = self.focused;
+        let col = &mut self.columns[from];
+        col.windows.remove(col.focused);
+        if col.windows.is_empty() {
+            self.columns.remove(from);
+            if to > from {
+                to -= 1;
+            }
+        } else {
+            col.focused = col.focused.min(col.windows.len() - 1);
+        }
+        let into = &mut self.columns[to];
+        into.windows.push(w);
+        into.focused = into.windows.len() - 1;
+        self.focused = to;
+        true
+    }
+
+    /// The focused window out of its column, into a new column of its own
+    /// on the `side` (−1 before, 1 after). Alone in its column, it stays.
+    pub fn leave_column(&mut self, side: isize, width: f64) -> bool {
+        let Some(w) = self.focused() else { return false };
+        let from = self.focused;
+        let col = &mut self.columns[from];
+        if side == 0 || col.windows.len() < 2 {
+            return false;
+        }
+        col.windows.remove(col.focused);
+        col.focused = col.focused.min(col.windows.len() - 1);
+        let at = if side > 0 { from + 1 } else { from };
+        self.columns.insert(at, Column { windows: vec![w], width, focused: 0, restore: None });
+        self.focused = at;
+        true
+    }
+
+    /// The focused column's width, as a share of the zone.
+    pub fn width(&self) -> Option<f64> {
+        self.columns.get(self.focused).map(|c| c.width)
+    }
+
+    /// The width of the column holding `w`.
+    pub fn width_of(&self, w: WindowId) -> Option<f64> {
+        self.find(w).map(|s| self.columns[s.column].width)
+    }
+
+    /// The column holding `w` made `width` wide (a share of the zone,
+    /// kept between a tenth and the whole). Whatever it was before a
+    /// maximize is forgotten.
+    pub fn set_width(&mut self, w: WindowId, width: f64) {
+        if let Some(s) = self.find(w) {
+            let c = &mut self.columns[s.column];
+            c.width = width.clamp(MIN_WIDTH, 1.0);
+            c.restore = None;
+        }
+    }
+
+    /// The focused column as wide as the zone, or back to the width it had.
+    /// Its width before and after.
+    pub fn toggle_maximized(&mut self) -> Option<(f64, f64)> {
+        let c = self.columns.get_mut(self.focused)?;
+        let before = c.width;
+        match c.restore.take() {
+            Some(w) => c.width = w,
+            None => {
+                c.restore = Some(c.width);
+                c.width = 1.0;
+            }
+        }
+        Some((before, c.width))
     }
 
     /// Scrolled the least that shows the focused column whole.

@@ -277,26 +277,80 @@ fn modes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<
         .collect()
 }
 
-/// What Stroma binds when no file binds anything: enough to start a
-/// terminal, move about and leave.
+/// What Stroma binds when no file binds anything: Akusen's list (his vault,
+/// "Stroma compositor", 2026-12-02). The keys whose action Stroma does not
+/// have yet are kept here as comments, waiting for it.
 pub const DEFAULT_KEYBINDS: &str = r#"
-"Mod+Return" = "spawn xdg-terminal-exec"
+"Mod+T" = "spawn xdg-terminal-exec"
 "Mod+Q" = "close-window"
 "Mod+Shift+E" = "quit"
+"Mod+Shift+C" = "reload-config"
+"Mod+Shift+P" = "power-monitors off"
+"Mod+Escape" = "release-pointer"
+
 "Mod+Left" = "focus-column -1"
 "Mod+Right" = "focus-column 1"
-"Mod+Shift+Left" = "move-column -1"
-"Mod+Shift+Right" = "move-column 1"
-"Mod+Up" = "switch-room -1"
-"Mod+Down" = "switch-room 1"
-"Mod+Shift+Up" = "send-to-room -1"
-"Mod+Shift+Down" = "send-to-room 1"
+"Mod+Up" = "focus-row -1"
+"Mod+Down" = "focus-row 1"
+"Mod+Ctrl+Left" = "move-column -1"
+"Mod+Ctrl+Right" = "move-column 1"
+"Mod+Shift+Up" = "move-row -1"
+"Mod+Shift+Down" = "move-row 1"
+"Mod+BracketLeft" = "join-column -1"
+"Mod+BracketRight" = "leave-column 1"
+"Mod+C" = "center-column"
+
+"Mod+F" = "toggle-maximized"
+"Mod+Shift+F" = "toggle-fullscreen"
+"Mod+V" = "toggle-floating"
+"Mod+R" = "cycle-width"
+"Mod+Minus" = "resize-column -10"
+"Mod+Equal" = "resize-column 10"
+"Mod+Shift+WheelScrollDown" = "resize-column -10"
+"Mod+Shift+WheelScrollUp" = "resize-column 10"
+
+"Mod+Page_Up" = "switch-room -1"
+"Mod+Page_Down" = "switch-room 1"
+"Mod+WheelScrollUp" = "switch-room -1"
+"Mod+WheelScrollDown" = "switch-room 1"
+"Mod+Ctrl+Page_Up" = "send-to-room -1"
+"Mod+Ctrl+Page_Down" = "send-to-room 1"
+"Mod+Ctrl+WheelScrollUp" = "send-to-room -1"
+"Mod+Ctrl+WheelScrollDown" = "send-to-room 1"
+"Mod+1" = "go-to-room 1"
+"Mod+2" = "go-to-room 2"
+"Mod+3" = "go-to-room 3"
+"Mod+4" = "go-to-room 4"
+"Mod+5" = "go-to-room 5"
+"Mod+6" = "go-to-room 6"
+"Mod+7" = "go-to-room 7"
+"Mod+8" = "go-to-room 8"
+"Mod+9" = "go-to-room 9"
+"Mod+Ctrl+1" = "take-to-room 1"
+"Mod+Ctrl+2" = "take-to-room 2"
+"Mod+Ctrl+3" = "take-to-room 3"
+"Mod+Ctrl+4" = "take-to-room 4"
+"Mod+Ctrl+5" = "take-to-room 5"
+"Mod+Ctrl+6" = "take-to-room 6"
+"Mod+Ctrl+7" = "take-to-room 7"
+"Mod+Ctrl+8" = "take-to-room 8"
+"Mod+Ctrl+9" = "take-to-room 9"
+
+"Mod+Ctrl+Alt+Left" = "focus-monitor -1"
+"Mod+Ctrl+Alt+Right" = "focus-monitor 1"
+"Mod+Ctrl+Shift+Left" = "send-to-monitor -1"
+"Mod+Ctrl+Shift+Right" = "send-to-monitor 1"
+
 "Mod+Z" = "undo"
 "Mod+S" = "toggle-selected"
 "Mod+Shift+S" = "clear-selection"
-"Mod+Shift+C" = "reload-config"
-"Mod+V" = "toggle-floating"
-"Mod+F" = "toggle-fullscreen"
+
+# Waiting for their action:
+# "Mod+Tab" — the overview (the map, phase 8)
+# "Mod+MouseMiddle" — the scratchpad shown or hidden (phase 7)
+# "Mod+Ctrl+MouseMiddle" — the window sent to the scratchpad (phase 7)
+# "Mod+Ctrl+Space" — the room's next layout, scrolling or dwindle (phase 3)
+# "Mod+Ctrl+Shift+WheelScrollUp" / "…Down" — zoom in and out (phase 6)
 "#;
 
 /// The file Stroma reads, unless told another.

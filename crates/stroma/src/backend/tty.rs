@@ -134,6 +134,9 @@ struct Out {
     vrr_capable: bool,
     vrr_on: bool,
     vrr_wanted: bool,
+    /// Powered off (`power-monitors off`): its CRTC disabled, nothing drawn
+    /// until the monitors are powered on.
+    dark: bool,
 }
 
 impl Out {
@@ -162,6 +165,8 @@ pub struct Tty {
     /// The cursor planes' size (the driver's), or None when the pointer is
     /// drawn with the frames (STROMA_SOFTWARE_CURSOR, or a plane refused).
     cursor_size: Option<(u32, u32)>,
+    /// The monitors are on (not powered off by `power-monitors off`).
+    powered: bool,
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -224,6 +229,10 @@ impl Tty {
                         // A head that waited for this one wakes the loop.
                         t.wanted = true;
                         shown = Some((o.screen.name.clone(), o.screen.refresh, o.vrr_on));
+                        // Powered off while this frame was on its way.
+                        if !t.powered {
+                            t.blank_free();
+                        }
                     }
                     // What its frame drew told on screen, at the display's
                     // own time and count.
@@ -301,6 +310,12 @@ impl Tty {
                         }
                         t.active = true;
                         t.wanted = true;
+                        // Back on this terminal, the person is here: the
+                        // monitors were lit again by the switch anyway.
+                        t.powered = true;
+                        for o in &mut t.outs {
+                            o.dark = false;
+                        }
                         app.layers_dirty = true;
                         // Monitors may have come or gone meanwhile.
                         app.monitors_changed();
@@ -357,6 +372,7 @@ impl Tty {
             next_key: 0,
             drawn,
             cursor_size: None,
+            powered: true,
         };
         if std::env::var_os("STROMA_SOFTWARE_CURSOR").is_none() {
             use smithay::reexports::drm::{Device as _, DriverCapability};
@@ -449,6 +465,7 @@ impl Tty {
             vrr_capable,
             vrr_on,
             vrr_wanted: false,
+            dark: false,
         })
     }
 
@@ -482,6 +499,9 @@ impl Tty {
     pub fn show_cursor(&mut self, name: &str, plane: &crate::cursor::Plane, at: (i32, i32)) -> bool {
         use smithay::reexports::drm::control::Device as _;
         let Some((cw, ch)) = self.cursor_size else { return false };
+        if !self.powered {
+            return false;
+        }
         if plane.size.0 > cw || plane.size.1 > ch {
             return false;
         }
@@ -551,11 +571,57 @@ impl Tty {
 
     /// A frame is wanted and some monitor can take one.
     pub fn ready(&self) -> bool {
-        self.active && self.wanted && self.outs.iter().any(Out::free)
+        self.active && self.powered && self.wanted && self.outs.iter().any(Out::free)
     }
 
     pub fn head_free(&self, name: &str) -> bool {
-        self.active && self.outs.iter().any(|o| o.screen.name == name && o.free())
+        self.active && self.powered && self.outs.iter().any(|o| o.screen.name == name && o.free())
+    }
+
+    pub fn powered(&self) -> bool {
+        self.powered
+    }
+
+    /// The monitors powered off (their CRTCs disabled, as niri's
+    /// `power-off-monitors` does: no signal, the monitor sleeps) or on again
+    /// (the next frame sets their mode).
+    pub fn power(&mut self, on: bool) {
+        if on == self.powered {
+            return;
+        }
+        self.powered = on;
+        if on {
+            for o in &mut self.outs {
+                if o.dark {
+                    o.dark = false;
+                    o.surface.reset_buffers();
+                    o.cursor_shape = None;
+                    o.cursor_at = None;
+                }
+            }
+            self.wanted = true;
+            log::info!("monitors powered on");
+        } else {
+            self.blank_free();
+            log::info!("monitors powered off");
+        }
+    }
+
+    /// Every monitor not waiting for a frame turned off; the others are
+    /// when their frame is shown.
+    fn blank_free(&mut self) {
+        if !self.active {
+            return;
+        }
+        for o in &mut self.outs {
+            if o.dark || !o.free() {
+                continue;
+            }
+            match o.surface.surface().clear() {
+                Ok(()) => o.dark = true,
+                Err(e) => log::warn!("{}: not powered off: {e}", o.screen.name),
+            }
+        }
     }
 
     pub fn presented(&mut self, _: &[String]) {

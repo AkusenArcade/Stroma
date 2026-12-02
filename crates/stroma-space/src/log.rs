@@ -14,6 +14,9 @@ pub struct Place {
 pub enum Change {
     /// From nowhere is opened, to nowhere is closed.
     Moved { window: WindowId, from: Option<Place>, to: Option<Place> },
+    /// The column holding the window made wider or narrower (shares of
+    /// its zone).
+    Resized { window: WindowId, from: f64, to: f64 },
 }
 
 /// The transactions, oldest first. One action is one transaction, however

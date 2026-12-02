@@ -598,12 +598,47 @@ impl Space {
 
     /// The focused column moved `by` places.
     pub fn move_column(&mut self, by: isize) {
+        self.reshape(|strip, _| strip.move_column(by).is_some());
+    }
+
+    /// The window `by` rows away in the focused window's column, focused.
+    pub fn focus_row(&mut self, by: isize) {
+        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
+        let next = self.rooms.get_mut(&place.room).and_then(|r| r.zones[place.zone].strip.focus_row(by));
+        if let Some(w) = next {
+            self.focus(w);
+        }
+    }
+
+    /// The focused window moved `by` rows inside its column.
+    pub fn move_row(&mut self, by: isize) {
+        self.reshape(|strip, _| strip.move_row(by));
+    }
+
+    /// The focused window into the column on its `side` (−1 before, 1
+    /// after).
+    pub fn join_column(&mut self, side: isize) {
+        self.reshape(|strip, _| strip.join_column(side));
+    }
+
+    /// The focused window out of its column, into one of its own on its
+    /// `side`.
+    pub fn leave_column(&mut self, side: isize) {
+        self.reshape(|strip, width| strip.leave_column(side, width));
+    }
+
+    /// A change to the focused window's strip, recorded as the windows it
+    /// moved; the focused window keeps the focus (and is kept in view).
+    fn reshape(&mut self, change: impl FnOnce(&mut Strip, f64) -> bool) {
         let Some(w) = self.focused else { return };
         let Some(place) = self.place(w) else { return };
+        let width = self.settings.column;
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
         let strip = &mut r.zones[place.zone].strip;
-        let before: Vec<_> = strip.windows().map(|x| (x, strip.find(x).unwrap())).collect();
-        strip.move_column(by);
+        let before: Vec<_> = strip.windows().filter_map(|x| Some((x, strip.find(x)?))).collect();
+        if !change(strip, width) {
+            return;
+        }
         let changes = before
             .into_iter()
             .filter_map(|(x, spot)| {
@@ -619,16 +654,67 @@ impl Space {
         self.focus(w);
     }
 
+    /// The focused column as wide as its zone, or back to its width.
+    pub fn toggle_maximized(&mut self) {
+        let Some(w) = self.focused else { return };
+        let Some(place) = self.place(w) else { return };
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        if let Some((from, to)) = r.zones[place.zone].strip.toggle_maximized() {
+            self.log.record(vec![Change::Resized { window: w, from, to }]);
+        }
+        self.focus(w);
+    }
+
+    /// The focused column to the next of these widths (shares of its zone,
+    /// narrowest first), from the narrowest again after the widest.
+    pub fn cycle_width(&mut self, widths: &[f64]) {
+        self.resize(|now| widths.iter().copied().find(|w| *w > now + 0.01).or(widths.first().copied()).unwrap_or(now));
+    }
+
+    /// The focused column `by` (a share of its zone) wider, or narrower.
+    pub fn resize_column(&mut self, by: f64) {
+        self.resize(|now| now + by);
+    }
+
+    fn resize(&mut self, to: impl FnOnce(f64) -> f64) {
+        let Some(w) = self.focused else { return };
+        let Some(place) = self.place(w) else { return };
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        let strip = &mut r.zones[place.zone].strip;
+        let Some(from) = strip.width_of(w) else { return };
+        strip.set_width(w, to(from));
+        let now = strip.width_of(w).unwrap_or(from);
+        if (now - from).abs() > f64::EPSILON {
+            self.log.record(vec![Change::Resized { window: w, from, to: now }]);
+        }
+        self.focus(w);
+    }
+
     /// The targets sent to the room `by` places along their monitor's line,
     /// and the focus with them.
     pub fn send_to_room(&mut self, by: isize) {
-        let targets = self.targets();
-        let Some(first) = targets.first().and_then(|w| self.room_of(*w)) else { return };
+        let Some(first) = self.targets().first().and_then(|w| self.room_of(*w)) else { return };
         let Some((m, i)) = self.room_home(first) else { return };
         let line = &self.monitors[m].rooms;
         let to = (i as isize + by).clamp(0, line.len() as isize - 1) as usize;
-        let room = line[to];
-        if room == first {
+        self.send_to(line[to]);
+    }
+
+    /// The targets taken to the room at this place of their monitor's line
+    /// (0 the first; past the end, the empty room that ends it).
+    pub fn take_to_room(&mut self, index: usize) {
+        let Some(first) = self.targets().first().and_then(|w| self.room_of(*w)) else { return };
+        let Some((m, _)) = self.room_home(first) else { return };
+        let line = &self.monitors[m].rooms;
+        self.send_to(line[index.min(line.len() - 1)]);
+    }
+
+    /// The targets sent to a room (another monitor's too), and the focus
+    /// with them.
+    pub fn send_to(&mut self, room: RoomId) {
+        let targets = self.targets();
+        let Some(first) = targets.first().and_then(|w| self.room_of(*w)) else { return };
+        if room == first || !self.rooms.contains_key(&room) {
             return;
         }
         let width = self.settings.column;
@@ -687,6 +773,16 @@ impl Space {
         self.tidy();
     }
 
+    /// The monitor's camera moved to the room at this place of its line (0
+    /// the first; past the end, the empty room that ends it).
+    pub fn go_to_room(&mut self, monitor: MonitorId, index: usize) {
+        let Some(m) = self.monitor_mut(monitor) else { return };
+        m.active = index.min(m.rooms.len() - 1);
+        let room = m.rooms[m.active];
+        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+        self.tidy();
+    }
+
     /// The last change that can be undone, undone. Windows opened or closed
     /// are never undone (that would close or need an application); they are
     /// passed over.
@@ -694,10 +790,20 @@ impl Space {
         while let Some(changes) = self.log.pop() {
             let mut any = false;
             for c in changes.into_iter().rev() {
-                let Change::Moved { window, from: Some(from), to: Some(_) } = c else { continue };
-                if self.take(window).is_some() {
-                    self.put(window, from);
-                    any = true;
+                match c {
+                    Change::Moved { window, from: Some(from), to: Some(_) } => {
+                        if self.take(window).is_some() {
+                            self.put(window, from);
+                            any = true;
+                        }
+                    }
+                    Change::Resized { window, from, .. } => {
+                        let Some(place) = self.place(window) else { continue };
+                        let Some(r) = self.rooms.get_mut(&place.room) else { continue };
+                        r.zones[place.zone].strip.set_width(window, from);
+                        any = true;
+                    }
+                    Change::Moved { .. } => {}
                 }
             }
             if any {

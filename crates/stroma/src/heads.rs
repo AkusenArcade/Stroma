@@ -302,6 +302,15 @@ impl App {
     }
 
     /// The head the pointer is on.
+    /// The head `by` places from `from`, the heads ordered as they stand
+    /// left to right (then top to bottom); the last one at either end.
+    pub fn head_beside(&self, from: usize, by: i32) -> usize {
+        let mut order: Vec<usize> = (0..self.heads.len()).collect();
+        order.sort_by_key(|i| (self.heads[*i].at.0, self.heads[*i].at.1));
+        let Some(at) = order.iter().position(|i| *i == from) else { return from };
+        order[(at as i64 + i64::from(by)).clamp(0, order.len() as i64 - 1) as usize]
+    }
+
     pub fn pointer_head(&self) -> usize {
         self.head_at(self.pointer.0, self.pointer.1)
     }
