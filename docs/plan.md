@@ -338,6 +338,19 @@ Stroma instead of niri/Umbriel, and the first public test package.
 - Permissions (capture, input injection, clipboard) asked by dialogs Bioma
   draws, like its polkit agent; Stroma's own when Bioma is absent.
 - Optional session restore (applications and places).
+- **Arriving from the greeter** (Akusen, 2026-12-02): today Stroma and
+  Bioma appear at once. The wallpaper fades in, slowly and softly, from
+  black; Bioma's surfaces arrive right after it, softly too, each as it
+  grows from its origin (Bioma's rules), not all in one cut. Stroma fades
+  a head in at its first frame and holds the shell's surfaces back until
+  the wallpaper is there; Bioma's own arrival is Bioma's.
+- **Resizing by the edges, with the mouse** (Akusen, 2026-12-02), which
+  the other compositors do not offer for tiled windows: dragging a
+  window's edge or corner resizes it — a floating window's size, a tiled
+  column's width (the strip makes room) or a window's share of its
+  column's height. The pointer takes the resize shape near an edge; no
+  modifier needed; Mod + right button anywhere in the window does it too,
+  from the nearest corner.
 - Progress (2026-12-01): Xwayland built in. Stroma spawns it rootless (on
   the screens and nested; headless with `STROMA_XWAYLAND=1`), is its
   window manager (Smithay's X11Wm), and tells DISPLAY to everything it
