@@ -38,6 +38,7 @@ mod scene;
 mod scratchpad;
 mod screencopy;
 mod server;
+mod shortcuts;
 mod surfaces;
 mod touch;
 mod sync;

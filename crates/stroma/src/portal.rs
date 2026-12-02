@@ -1,4 +1,6 @@
-//! Stroma's own xdg-desktop-portal backend: ScreenCast
+//! Stroma's own xdg-desktop-portal backend: GlobalShortcuts (a program's
+//! shortcuts heard whatever has the focus: OBS's, a call's push-to-talk;
+//! crate::shortcuts) and ScreenCast
 //! (`org.freedesktop.impl.portal.ScreenCast`, version 5), so what shares a
 //! screen or a window (OBS, a browser's call) is served by Stroma itself,
 //! its source chosen in Stroma's overview and its frames drawn by Stroma
@@ -70,6 +72,21 @@ pub enum Call {
     Start { session: String, reply: oneshot::Sender<Result<Started, u32>> },
     /// The session closed by the program (or the portal).
     Close { session: String },
+    /// A program's shortcuts: each given the keys it gets (or none),
+    /// answered with how each is triggered.
+    BindShortcuts { session: String, app_id: String, shortcuts: Vec<Shortcut>, reply: oneshot::Sender<Vec<Shortcut>> },
+    ListShortcuts { session: String, reply: oneshot::Sender<Vec<Shortcut>> },
+}
+
+/// A program's shortcut: its id, what it does, the keys it would like
+/// (XDG's words, `CTRL+SHIFT+a`), and, answered, the keys it got (Stroma's
+/// words, empty for none).
+#[derive(Clone, Debug, Default)]
+pub struct Shortcut {
+    pub id: String,
+    pub description: String,
+    pub preferred: String,
+    pub trigger: String,
 }
 
 /// What Stroma's loop asks of the bus.
@@ -77,6 +94,8 @@ pub enum Command {
     /// A session ended on Stroma's side (the window gone, the stream
     /// stopped): the portal told, the session's object gone.
     Closed(String),
+    /// A shortcut's keys pressed (true) or let go.
+    Shortcut { session: String, id: String, pressed: bool, ms: u64 },
 }
 
 /// The backend's handle, kept by Stroma's loop.
@@ -96,7 +115,12 @@ impl Portal {
             .spawn(move || {
                 zbus::block_on(async move {
                     let built = async {
-                        zbus::connection::Builder::session().name(NAME).serve_at(PATH, ScreenCast { calls: calls.clone() }).build().await
+                        zbus::connection::Builder::session()
+                            .name(NAME)
+                            .serve_at(PATH, ScreenCast { calls: calls.clone() })
+                            .serve_at(PATH, GlobalShortcuts { calls: calls.clone() })
+                            .build()
+                            .await
                     }
                     .await;
                     let conn = match built {
@@ -112,6 +136,14 @@ impl Portal {
                     };
                     while let Ok(command) = received.recv().await {
                         match command {
+                            Command::Shortcut { session, id, pressed, ms } => {
+                                let Ok(path) = ObjectPath::try_from(session.as_str()) else { continue };
+                                if let Ok(iface) = conn.object_server().interface::<_, GlobalShortcuts>(PATH).await {
+                                    let none: HashMap<String, OwnedVariant> = HashMap::new();
+                                    let e = iface.signal_emitter();
+                                    let _ = if pressed { GlobalShortcuts::activated(e, &path, &id, ms, &none).await } else { GlobalShortcuts::deactivated(e, &path, &id, ms, &none).await };
+                                }
+                            }
                             Command::Closed(session) => {
                                 let Ok(path) = ObjectPath::try_from(session.as_str()) else { continue };
                                 if let Ok(iface) = conn.object_server().interface::<_, Session>(&path).await {
@@ -134,6 +166,10 @@ impl Portal {
 
     pub fn closed(&self, session: &str) {
         let _ = self.commands.try_send(Command::Closed(session.to_owned()));
+    }
+
+    pub fn shortcut(&self, session: &str, id: &str, pressed: bool, ms: u64) {
+        let _ = self.commands.try_send(Command::Shortcut { session: session.to_owned(), id: id.to_owned(), pressed, ms });
     }
 }
 
@@ -250,6 +286,83 @@ impl ScreenCast {
     #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         5
+    }
+}
+
+struct GlobalShortcuts {
+    calls: smithay::reexports::calloop::channel::Sender<Call>,
+}
+
+/// Shortcuts as the portal says them: (id, { description, trigger_description }).
+fn said(shortcuts: Vec<Shortcut>) -> Vec<(String, Results)> {
+    shortcuts
+        .into_iter()
+        .map(|s| {
+            let mut d = Results::new();
+            d.insert("description".into(), owned(Variant::from(s.description)));
+            d.insert("trigger_description".into(), owned(Variant::from(s.trigger)));
+            (s.id, d)
+        })
+        .collect()
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.GlobalShortcuts")]
+impl GlobalShortcuts {
+    async fn create_session(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _options: HashMap<String, OwnedVariant>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> (u32, Results) {
+        let session = session_handle.to_string();
+        if let Err(e) = server.at(&session_handle, Session { calls: self.calls.clone(), path: session.clone() }).await {
+            log::warn!("portal session {session}: {e}");
+            return (FAILED, Results::new());
+        }
+        let _ = self.calls.send(Call::CreateSession { session: session.clone(), app_id });
+        let mut results = Results::new();
+        results.insert("session_id".into(), owned(Variant::from(session)));
+        (SUCCESS, results)
+    }
+
+    async fn bind_shortcuts(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        shortcuts: Vec<(String, HashMap<String, OwnedVariant>)>,
+        _parent_window: String,
+        _options: HashMap<String, OwnedVariant>,
+    ) -> (u32, Results) {
+        let text = |d: &HashMap<String, OwnedVariant>, k: &str| d.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
+        let asked = shortcuts.iter().map(|(id, d)| Shortcut { id: id.clone(), description: text(d, "description"), preferred: text(d, "preferred_trigger"), trigger: String::new() }).collect();
+        let (reply, answer) = oneshot::channel();
+        let _ = self.calls.send(Call::BindShortcuts { session: session_handle.to_string(), app_id: String::new(), shortcuts: asked, reply });
+        let Ok(bound) = answer.await else { return (FAILED, Results::new()) };
+        let mut results = Results::new();
+        results.insert("shortcuts".into(), owned(Variant::from(said(bound))));
+        (SUCCESS, results)
+    }
+
+    async fn list_shortcuts(&self, _handle: OwnedObjectPath, session_handle: OwnedObjectPath) -> (u32, Results) {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.calls.send(Call::ListShortcuts { session: session_handle.to_string(), reply });
+        let Ok(bound) = answer.await else { return (FAILED, Results::new()) };
+        let mut results = Results::new();
+        results.insert("shortcuts".into(), owned(Variant::from(said(bound))));
+        (SUCCESS, results)
+    }
+
+    #[zbus(signal)]
+    async fn activated(emitter: &SignalEmitter<'_>, session_handle: &ObjectPath<'_>, shortcut_id: &str, timestamp: u64, options: &HashMap<String, OwnedVariant>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn deactivated(emitter: &SignalEmitter<'_>, session_handle: &ObjectPath<'_>, shortcut_id: &str, timestamp: u64, options: &HashMap<String, OwnedVariant>) -> zbus::Result<()>;
+
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        1
     }
 }
 

@@ -63,8 +63,16 @@ impl App {
                 }
             }
             Call::Start { session, reply } => self.portal_start(session, reply),
+            Call::BindShortcuts { session, shortcuts, reply, .. } => {
+                let bound = self.bind_shortcuts(session, shortcuts);
+                let _ = reply.send(bound);
+            }
+            Call::ListShortcuts { session, reply } => {
+                let _ = reply.send(self.list_shortcuts(&session));
+            }
             Call::Close { session } => {
                 log::info!("portal: session {session} closed");
+                self.close_shortcuts(&session);
                 self.casting.sessions.remove(&session);
                 if self.casting.picking.as_ref().is_some_and(|p| p.session == session) {
                     self.cancel_pick();

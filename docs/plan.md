@@ -456,6 +456,15 @@ Stroma instead of niri/Umbriel, and the first public test package.
   and followed by it until it lifts; a window touched takes the focus.
   Touch input over IPC too (`touch-down`, `touch-motion`, `touch-up`,
   `touch-frame`, `touch-cancel`). Gestures are phase 6's.
+- Progress (2026-12-02, night), **global shortcuts**: the portal backend
+  serves GlobalShortcuts too: a program's shortcuts get the keys the
+  config gives them (`[[shortcut]] app-id, id, keys`), else the ones it
+  would like (XDG's `CTRL+SHIFT+a`), unless Stroma's binds have them;
+  pressed with anything in focus they are kept from the clients and the
+  program is told (Activated, Deactivated). No dialog to choose keys yet
+  (Bioma's, later).
+- Progress (2026-12-02, night): a drag let go in the overview lands on the
+  window under it (checked with two Nautilus windows in two rooms).
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

@@ -43,6 +43,21 @@ pub struct Config {
     /// after those it includes).
     #[serde(rename = "rule")]
     pub rules: Vec<Rule>,
+    /// Keys for a program's shortcuts (the GlobalShortcuts portal), over
+    /// the ones it would like.
+    #[serde(rename = "shortcut")]
+    pub shortcuts: Vec<ShortcutDecl>,
+}
+
+/// `[[shortcut]] app-id = "com.obsproject.Studio", id = "record", keys = "Super+F9"`:
+/// without `app-id`, any program's shortcut of that id.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ShortcutDecl {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    pub id: String,
+    pub keys: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -512,7 +527,7 @@ fn last_by_name<T>(list: Vec<T>, name: impl Fn(&T) -> String) -> Vec<T> {
 }
 
 /// The top-level keys whose lists every file adds to.
-pub(crate) const LISTS: &[&str] = &["rule", "room", "monitor", "startup"];
+pub(crate) const LISTS: &[&str] = &["rule", "room", "monitor", "startup", "shortcut"];
 
 fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>, reader: Reader) -> Result<Table, String> {
     if depth > DEEPEST {

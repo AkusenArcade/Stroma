@@ -32,3 +32,7 @@ async-channel = "2"
 pipewire = "0.10"
 # The test client's X11 window (`--x11`); Smithay's Xwayland uses the same.
 x11rb = "0.13"
+
+[dev-dependencies]
+# Reading the portal's signals in the headless tests.
+futures-util = "0.3"

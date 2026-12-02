@@ -100,7 +100,7 @@ const COLUMN_WIDTHS: [f64; 4] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0];
 /// What a bind is pressed with: a key, a mouse button, or a step of the
 /// wheel (-1 up, 1 down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Trigger {
+pub(crate) enum Trigger {
     Key(Keysym),
     Button(u32),
     Wheel(i8),
@@ -121,9 +121,9 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
     })
 }
 
-struct Key {
-    mods: u8,
-    trigger: Trigger,
+pub(crate) struct Key {
+    pub(crate) mods: u8,
+    pub(crate) trigger: Trigger,
     action: Action,
     when_locked: bool,
 }
@@ -162,7 +162,7 @@ pub struct App {
     pub socket_path: std::path::PathBuf,
     /// A draw list another program sends (the scene protocol's trial).
     pub feed: Feed,
-    keys: Vec<Key>,
+    pub(crate) keys: Vec<Key>,
     modes: HashMap<String, Vec<Key>>,
     mode: Option<String>,
     /// Keys whose press was a bind: their release is not the client's.
@@ -243,6 +243,8 @@ pub struct App {
     pub cursor_on_planes: bool,
     /// The picture a drag of data carries (crate::dnd).
     pub(crate) drag_icon: crate::dnd::DragIcon,
+    /// Programs' shortcuts (crate::shortcuts).
+    pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     /// The fingers on a touch screen (crate::touch).
     pub(crate) fingers: crate::touch::Fingers,
     /// A window resized by hand (crate::resize).
@@ -401,6 +403,7 @@ impl App {
             cursor_on_planes: false,
             drag_icon: Default::default(),
             fingers: Default::default(),
+            shortcuts: Default::default(),
             resizing: None,
             casting: Default::default(),
             portal: None,
@@ -1249,7 +1252,9 @@ impl App {
         let Some(k) = self.server.seat.get_keyboard() else { return };
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         if !pressed && self.suppressed.remove(&code) {
-            // Its press was a bind; the release only updates the keymap.
+            // Its press was a bind; the release only updates the keymap
+            // (and a program's shortcut is told it is let go).
+            self.shortcut_released(code, time);
             k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Intercept(()));
             return;
         }
@@ -1279,6 +1284,8 @@ impl App {
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
             match app.bound(m, Trigger::Key(sym)) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
+                // A program's shortcut (the GlobalShortcuts portal).
+                None if !app.lock.is_locked() && !app.shortcuts_inhibited() && let Some((session, id)) = app.shortcut_for(m, sym) => FilterResult::Intercept(Took::Shortcut(session, id)),
                 // In the overview, the keys are the overview's.
                 None if app.overview.open && !app.lock.is_locked() => FilterResult::Intercept(Took::Overview(h.modified_sym())),
                 None => FilterResult::Forward,
@@ -1288,6 +1295,7 @@ impl App {
             self.suppressed.insert(code);
             match t {
                 Took::Bind(a) => self.run(a),
+                Took::Shortcut(session, id) => self.shortcut_pressed(code, session, id, time),
                 Took::Overview(sym) => self.overview_key(sym),
                 Took::Terminal(n) => {
                     if let Backend::Tty(t) = &mut self.backend {
@@ -2551,6 +2559,8 @@ fn slow(mut t: Timing) -> Timing {
 /// What a key press was taken for, rather than given to a client.
 enum Took {
     Bind(Action),
+    /// A program's shortcut: its session and id.
+    Shortcut(String, String),
     /// A key in the overview that no bind took.
     Overview(Keysym),
     /// Ctrl+Alt+Fn on a terminal: that virtual terminal.

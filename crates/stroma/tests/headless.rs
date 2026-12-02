@@ -2313,7 +2313,7 @@ fn edges_dragged_by_hand_resize_windows() {
     s.act(Action::FocusWindow(a));
     s.settle();
     let (ra, rb) = (rect(&s, a), rect(&s, b));
-    let screen_x = |s: &Stroma, plane: f64| plane - rect(&s, a)[0] + s.windows().into_iter().find(|w| w.id == a).unwrap().place[0];
+    let screen_x = |s: &Stroma, plane: f64| plane - rect(s, a)[0] + s.windows().into_iter().find(|w| w.id == a).unwrap().place[0];
     let edge = (screen_x(&s, ra[0] + ra[2] + 3.0), ra[1] + ra[3] / 2.0);
     drag(&s, edge, (-150.0, 0.0), LEFT_BUTTON);
     let now = rect(&s, a);
@@ -2407,4 +2407,75 @@ fn a_drag_let_go_in_the_overview_lands_on_the_window_under_it() {
     target.wait_for("dropped stroma", Duration::from_secs(5));
     source.wait_for("drag finished", Duration::from_secs(5));
     assert_eq!(s.focused(), Some(t), "the overview left onto the window let go over");
+}
+
+/// A program's shortcuts, bound through the GlobalShortcuts portal: the
+/// keys it would like, or the config's; pressed with any window in focus,
+/// the program is told (Activated, then Deactivated as they are let go).
+#[test]
+fn a_programs_shortcuts_are_heard_whatever_has_the_focus() {
+    use futures_util::StreamExt;
+    use std::collections::HashMap;
+    use zbus::{OwnedVariant, Variant};
+    const CTRL: u32 = 29;
+    const SHIFT: u32 = 42;
+    const K: u32 = 37;
+    const F9: u32 = 67;
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[shortcut]]\nid = \"record\"\nkeys = \"Mod+F9\"\n".into()));
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref())], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.window();
+    let addr = bus.address.clone();
+    let (heard_in, heard) = mpsc::channel::<String>();
+    let (bound_in, bound) = mpsc::channel::<Vec<(String, String)>>();
+    std::thread::spawn(move || {
+        zbus::block_on(async move {
+            let conn = zbus::connection::Builder::address(addr.as_str()).build().await.unwrap();
+            let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface("org.freedesktop.impl.portal.GlobalShortcuts").build().unwrap();
+            let mut signals = zbus::MessageStream::for_match_rule(rule, &conn, None).await.unwrap();
+            let (dest, at, iface) = ("org.freedesktop.impl.portal.desktop.stroma", "/org/freedesktop/portal/desktop", "org.freedesktop.impl.portal.GlobalShortcuts");
+            let handle = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/t").unwrap();
+            let session = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/session/1_1/g").unwrap();
+            let none: HashMap<&str, Variant> = HashMap::new();
+            conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &session, "test", &none)).await.unwrap();
+            let shortcut = |id: &str, description: &str, preferred: &str| {
+                let mut d: HashMap<&str, Variant> = HashMap::new();
+                d.insert("description", Variant::from(description.to_owned()));
+                if !preferred.is_empty() {
+                    d.insert("preferred_trigger", Variant::from(preferred.to_owned()));
+                }
+                (id.to_owned(), d)
+            };
+            let asked = vec![shortcut("mute", "Mute", "CTRL+SHIFT+k"), shortcut("record", "Record", "")];
+            let reply = conn.call_method(Some(dest), at, Some(iface), "BindShortcuts", &(&handle, &session, asked, "", &none)).await.unwrap();
+            let (_, results): (u32, HashMap<String, OwnedVariant>) = reply.body().deserialize().unwrap();
+            let list: Vec<(String, HashMap<String, OwnedVariant>)> = results["shortcuts"].try_clone().unwrap().try_into().unwrap();
+            let said = list.into_iter().map(|(id, d)| (id, String::try_from(d["trigger_description"].try_clone().unwrap()).unwrap())).collect();
+            bound_in.send(said).unwrap();
+            while let Some(Ok(m)) = signals.next().await {
+                let member = m.header().member().map(|m| m.to_string()).unwrap_or_default();
+                let (_, id, _, _): (zbus::OwnedObjectPath, String, u64, HashMap<String, OwnedVariant>) = m.body().deserialize().unwrap();
+                let _ = heard_in.send(format!("{member} {id}"));
+            }
+        });
+    });
+    let mut said = bound.recv_timeout(Duration::from_secs(5)).expect("bound");
+    said.sort();
+    assert_eq!(said, vec![("mute".into(), "Ctrl+Shift+k".into()), ("record".into(), "Mod+F9".into())]);
+    for (keys, id) in [(vec![CTRL, SHIFT, K], "mute"), (vec![SUPER, F9], "record")] {
+        for k in &keys {
+            s.key(*k, true);
+        }
+        for k in keys.iter().rev() {
+            s.key(*k, false);
+        }
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), format!("Activated {id}"));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), format!("Deactivated {id}"));
+    }
 }
