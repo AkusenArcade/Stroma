@@ -350,11 +350,22 @@ impl Space {
             }
         }
         // The scratchpads over the room their monitor shows: the one shown
-        // in its place, the others hidden past its edge.
+        // in its place, the others stacked beside it as rooms are, across
+        // the way it comes in (switching them slides them along inside its
+        // plate); hidden, all past its edge.
         if let Some(m) = self.pad_monitor() {
-            for id in &self.pads.rooms {
-                let shown = self.pads.on.is_some() && Some(*id) == self.pad();
-                let (Some(room), Some(area)) = (self.rooms.get(id), self.pad_area(m, shown)) else { continue };
+            let tall = self.monitor(m).is_some_and(|m| m.size.h > m.size.w);
+            for (i, id) in self.pads.rooms.iter().enumerate() {
+                let on = self.pads.on.is_some();
+                let (Some(room), Some(mut area)) = (self.rooms.get(id), self.pad_area(m, on)) else { continue };
+                if on {
+                    let k = i as f64 - self.pads.shown as f64;
+                    if tall {
+                        area.x += k * (area.w + 2.0 * gap);
+                    } else {
+                        area.y += k * (area.h + 2.0 * gap);
+                    }
+                }
                 for zone in &room.zones {
                     out.extend(zone.strip.arrange_centring(area, Axis::Horizontal, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true }));
                 }

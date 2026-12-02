@@ -12,7 +12,7 @@ use smithay::{
         wayland_server::{Resource, backend::ObjectId, protocol::wl_buffer::WlBuffer, protocol::wl_surface::WlSurface},
     },
     wayland::{
-        compositor::{BufferAssignment, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward},
+        compositor::{BufferAssignment, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states, with_surface_tree_upward},
         dmabuf::get_dmabuf,
         drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState},
         shm::with_buffer_contents,
@@ -282,7 +282,7 @@ impl Surfaces {
     /// shows, back to front, placed from the window's own corner.
     pub fn committed(&mut self, renderer: &Renderer, root: &WlSurface, offset: (f32, f32)) -> Vec<Part> {
         let mut tree: Vec<(WlSurface, (f32, f32))> = Vec::new();
-        with_surface_tree_downward(
+        with_surface_tree_upward(
             root,
             (0, 0),
             |_, states, at: &(i32, i32)| {
@@ -305,8 +305,22 @@ impl Surfaces {
                 let b = self.shown.get(&s.id())?;
                 let to = with_states(s, |st| st.cached_state.get::<ViewportCachedState>().current().dst);
                 let size = to.map_or(b.size, |d| (d.w as f32, d.h as f32));
-                Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque: b.opaque })
+                // Said opaque by its client (its opaque region covers it):
+                // drawn so, whatever its alpha holds. OBS's preview has
+                // an alpha it never meant, and says it is opaque.
+                let opaque = b.opaque || with_states(s, |st| covers(st.cached_state.get::<SurfaceAttributes>().current().opaque_region.as_ref(), size));
+                Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque })
             })
             .collect()
     }
+}
+
+/// Whether an opaque region covers a surface of `size` whole: one of its
+/// rectangles takes it all, none is taken away.
+fn covers(region: Option<&smithay::wayland::compositor::RegionAttributes>, size: (f32, f32)) -> bool {
+    use smithay::wayland::compositor::RectangleKind;
+    let Some(r) = region else { return false };
+    let (w, h) = (size.0.ceil() as i32, size.1.ceil() as i32);
+    r.rects.iter().all(|(k, _)| matches!(k, RectangleKind::Add))
+        && r.rects.iter().any(|(_, x)| x.loc.x <= 0 && x.loc.y <= 0 && x.loc.x + x.size.w >= w && x.loc.y + x.size.h >= h)
 }

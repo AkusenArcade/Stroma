@@ -170,7 +170,7 @@ pub struct App {
     /// Mouse buttons whose press ran a bind: their release is Stroma's too.
     suppressed_buttons: HashSet<u32>,
     /// A bound wheel's scroll not yet a whole notch.
-    wheel: f64,
+    pub(crate) wheel: f64,
     pub(crate) windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
@@ -1003,6 +1003,10 @@ impl App {
             self.window_unmapped(id, root);
             return;
         }
+        // Resized by hand: its frame takes the size it has drawn now.
+        if !parts.is_empty() && self.resizing.is_some() && self.windows[&id].mapped && !self.space.is_floating(id) {
+            self.arrange();
+        }
         let win = self.windows.get_mut(&id).expect("found above");
         if !parts.is_empty() {
             win.parts = parts.iter().map(|p| p.surface.clone()).collect();
@@ -1078,6 +1082,7 @@ impl App {
         let views: Vec<View> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin, self.heads[i].at)).collect();
         // Dragged by hand, a window follows the pointer at once.
         let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(self.motion.moving) };
+        let resizing = self.resizing.is_some();
         for p in self.space.arrange() {
             let monitor = self.space.monitor_of_room(p.room);
             let Some(&(_, view, origin, corner)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
@@ -1139,9 +1144,20 @@ impl App {
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
-                num(s, f.node, Prop::OffsetX, origin.0 + (r.x - view.x).round() as f32, g);
-                num(s, f.node, Prop::OffsetY, origin.1 + (r.y - view.y).round() as f32, g);
-                App::size_frame(s, f, r.w.round() as f32, r.h.round() as f32, g);
+                // Resized by hand, a tile is drawn at the size its client
+                // has drawn, not the one just asked: else for a frame the
+                // frame and its picture differ, and what is behind shows
+                // through (a flicker). Its far edge where the layout has it.
+                let (fw, fh) = match (resizing, win.toplevel.geometry_size().filter(|(w, h)| *w > 0 && *h > 0)) {
+                    (true, Some((w, h))) if !p.floating && !win.fullscreen => (w as f32, h as f32),
+                    _ => (r.w.round() as f32, r.h.round() as f32),
+                };
+                let (left, top) = self.resizing.as_ref().map_or((false, false), |z| z.from_far(p.window));
+                let fx = if left { (r.x + r.w).round() as f32 - fw } else { r.x.round() as f32 };
+                let fy = if top { (r.y + r.h).round() as f32 - fh } else { r.y.round() as f32 };
+                num(s, f.node, Prop::OffsetX, origin.0 + fx - view.x.round() as f32, g);
+                num(s, f.node, Prop::OffsetY, origin.1 + fy - view.y.round() as f32, g);
+                App::size_frame(s, f, fw, fh, g);
             }
         }
         let jumps = std::mem::take(&mut self.pad_jumps);
@@ -1630,6 +1646,9 @@ impl App {
                     self.run(a);
                 }
             }
+            return;
+        }
+        if self.overview_wheel(dy, steps, WHEEL_FINGER) {
             return;
         }
         self.wheel = 0.0;
@@ -2144,7 +2163,12 @@ impl App {
         // The scratchpads' windows drawn apart, cut to their plate: one
         // scrolled past it does not show outside it.
         let pad_windows: std::collections::HashSet<NodeId> = self.all_pad_nodes().into_iter().filter(|n| *n != self.pad_plate).collect();
-        let scene = self.scene.draw_list_without(1.0, &pad_windows);
+        // The plate on its own head only (crate::scratchpad::pad_plate_on).
+        let mut left_out = pad_windows.clone();
+        if self.space.pad_home() != Some(self.heads[head].monitor) {
+            left_out.insert(self.pad_plate);
+        }
+        let scene = self.scene.draw_list_without(1.0, &left_out);
         // The scratchpad's glass over a room with nothing under it: the
         // scene frosts only what it draws itself, so Stroma frosts the
         // wallpaper there.
@@ -2278,7 +2302,9 @@ impl App {
         self.lay_out_windows();
         // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
         // drawn (a screenshot leaves it out, as grim does).
+        self.scene.begin_parts();
         let list = self.composed(head, std::env::var_os("STROMA_SHOT_CURSOR").is_some());
+        self.scene.end_parts();
         // STROMA_SHOT_INTO, and always on a terminal: drawn as a terminal
         // draws its frames (Genoma's `draw_into` on a GBM buffer), so a
         // picture of what the monitor was sent can be set beside what it
@@ -2393,6 +2419,10 @@ impl App {
             return;
         }
         self.lay_out_windows();
+        // The scene of windows is drawn in parts (each head, the
+        // scratchpad apart, the overview's lens): one frame, so what any
+        // part shows is seen and its transitions go on.
+        self.scene.begin_parts();
         for &head in &drawn {
             self.heads[head].pace.moving = motion.moving;
             self.forget_popup_places_of(head);
@@ -2401,6 +2431,7 @@ impl App {
             self.heads[head].pending = false;
             self.heads[head].frames += 1;
         }
+        self.scene.end_parts();
         // Stroma's own motion asked for this frame at the last: it is late
         // if it comes more than half a refresh after its time.
         if let (Some(interval), Some((prev, true))) = (self.backend.interval(), self.last_frame)

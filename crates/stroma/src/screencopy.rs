@@ -103,7 +103,9 @@ impl App {
         let head = head.min(self.heads.len() - 1);
         let (w, h) = self.heads[head].size;
         self.lay_out_windows();
+        self.scene.begin_parts();
         let list = self.composed(head, cursor);
+        self.scene.end_parts();
         let _ = h;
         let rgba = self.renderer.snapshot(w, h, list)?;
         with_buffer_contents_mut(buffer, |ptr, len, b| {

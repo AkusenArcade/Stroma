@@ -165,13 +165,29 @@ impl App {
         let (x0, y0, x1, y1) = line_of(&rooms);
         let fit = fit_zoom(w, h, (x0, y0, x1, y1));
         let z = (ZOOM / self.overview.far_now.max(1.0) as f32).max(fit);
-        // The room shown is at the head's own corner, its whole screen.
+        // The room shown is at the head's own corner, its whole screen: in
+        // the middle at niri's distance, as niri has it (the wheel brings
+        // each room there). Drawn further back, the line comes to the
+        // middle instead, kept from leaving more of the screen empty than
+        // a fitted line would, as far as the wheel has drawn it back.
+        let back = if fit < ZOOM { ((ZOOM - z) / (ZOOM - fit)).clamp(0.0, 1.0) } else { 0.0 };
         let along = |length: f32, lo: f32, hi: f32| {
             let half = length * FIT / 2.0 / z;
-            if hi - lo <= 2.0 * half { (lo + hi) / 2.0 } else { (length / 2.0).clamp(lo + half, hi - half) }
+            let line = if hi - lo <= 2.0 * half { (lo + hi) / 2.0 } else { (length / 2.0).clamp(lo + half, hi - half) };
+            length / 2.0 + (line - length / 2.0) * back
         };
         let (cx, cy) = (along(w, x0, x1), along(h, y0, y1));
         Some(Lens { z, t: (w / 2.0 - cx * z, h / 2.0 - cy * z) })
+    }
+
+    /// The furthest back a head's overview is ever drawn: where its line
+    /// of rooms fits (never nearer than niri's).
+    pub(crate) fn farthest_zoom(&self, head: usize) -> Option<f32> {
+        let rooms = self.rooms_on(head);
+        (!rooms.is_empty()).then(|| {
+            let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+            fit_zoom(w, h, line_of(&rooms))
+        })
     }
 
     /// How many notches of the wheel's factor draw a head's line back
@@ -186,6 +202,35 @@ impl App {
                 })
             })
             .fold(1.0, f64::max)
+    }
+
+    /// The wheel, unmodified, in the overview off the bars: the room
+    /// before or after on the line of the monitor under the pointer
+    /// shown, and so brought to the middle, a notch at a time (a
+    /// touchpad's scroll every `finger` of travel). Whether it took it.
+    pub(crate) fn overview_wheel(&mut self, dy: f64, steps: i32, finger: f64) -> bool {
+        if !self.overview.open || self.pointer_focus.is_some() {
+            return false;
+        }
+        self.wheel += if steps != 0 { f64::from(steps) / 120.0 } else { dy / finger };
+        let mut by = 0;
+        while self.wheel >= 1.0 {
+            self.wheel -= 1.0;
+            by += 1;
+        }
+        while self.wheel <= -1.0 {
+            self.wheel += 1.0;
+            by -= 1;
+        }
+        if by != 0 {
+            let monitor = self.heads[self.pointer_head()].monitor;
+            self.space.switch_room(monitor, by);
+            self.focus_keyboard();
+            self.arrange();
+            let (x, y) = self.pointer;
+            self.overview_moved(x, y);
+        }
+        true
     }
 
     /// The wheel's notch: the overview drawn further back (`by` > 0) or
@@ -611,6 +656,10 @@ impl App {
         let look = self.look;
         // The plates come and go with the overview.
         let s = (self.overview.amount as f32).clamp(0.0, 1.0);
+        // Choosing what to share: what a press there would share is lit as
+        // the focused window is: the window under the pointer (lit
+        // already), else the room whose plate it is on, else its screen.
+        let picked = self.picked_here(head);
         // The plates, under the windows.
         let mut under = Scene::new(self.fonts.clone());
         let root = under.root();
@@ -625,6 +674,9 @@ impl App {
             let _ = under.set(n, Prop::Fill, Value::Color(fill), None);
             let _ = under.set(n, Prop::Opacity, Value::Number(s), None);
             nodes.push(n);
+            if picked == Some(Picked::Room(*room)) {
+                nodes.push(lit_ring(&mut under, *r, look.radius, look));
+            }
         }
         under.set_children(root, &nodes);
         under.layout(Some(w), Some(h));
@@ -675,6 +727,10 @@ impl App {
                 nodes.push(badge(&mut over, &(i + 1).to_string(), [corner[0] + 10.0, corner[1] + 10.0], look));
             }
         }
+        if picked == Some(Picked::Screen) {
+            let i = look.ring_width.max(2.0);
+            nodes.push(lit_ring(&mut over, [i, i, w - 2.0 * i, h - 2.0 * i], look.radius, look));
+        }
         // On the screen in focus, in its middle, growing from there.
         let f = if self.picking().is_some() { 1.0 } else { (self.overview.field as f32).clamp(0.0, 1.0) };
         let focused = self.space.active_monitor().is_none_or(|m| m == self.heads[head].monitor);
@@ -695,6 +751,46 @@ impl App {
         list.split();
         list.append(over.draw_list(1.0));
     }
+}
+
+/// What a press would share, on the head it would be on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Picked {
+    Room(RoomId),
+    Screen,
+}
+
+impl App {
+    /// While a source to share is chosen, what a press under the pointer
+    /// would share if it is on `head` and is no window: the room whose
+    /// plate it is on, else the screen.
+    fn picked_here(&self, head: usize) -> Option<Picked> {
+        let types = self.picking()?;
+        let (x, y) = self.pointer;
+        if self.head_at(x, y) != head {
+            return None;
+        }
+        let (lx, ly) = self.heads[head].local(x, y);
+        if types & crate::portal::WINDOW != 0 && self.window_at(head, lx, ly).is_some() {
+            return None;
+        }
+        if types & crate::portal::MONITOR == 0 {
+            return None;
+        }
+        Some(self.room_at(head, lx, ly).map_or(Picked::Screen, Picked::Room))
+    }
+}
+
+/// A ring lit as the focused window's, round `r`.
+fn lit_ring(s: &mut Scene, r: [f32; 4], radius: f32, look: crate::app::Look) -> genoma_scene::NodeId {
+    let n = s.create(Kind::Capsule, Role::None);
+    set_box(s, n, r);
+    let _ = s.set(n, Prop::Radius, Value::Number(radius), None);
+    let _ = s.set(n, Prop::Stroke, Value::Number(look.ring_width.max(2.0)), None);
+    let _ = s.set(n, Prop::RimAngle, Value::Number(look.ring_angle), None);
+    let _ = s.set(n, Prop::RimTop, Value::Color(look.ring_from), None);
+    let _ = s.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
+    n
 }
 
 /// The extent of a line of rooms: x0, y0, x1, y1.

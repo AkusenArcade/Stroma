@@ -104,8 +104,10 @@ impl App {
             ((area.x - view.x) as f32, w, area.w as f32)
         };
         let at_rest = edge + corners;
-        match self.drawn_back(head) {
-            Some(full) => at_rest.max(crate::overview::pad_far_edge(length, across, full.z) / full.z - across + corners),
+        // As far back as the wheel may draw the overview: the further
+        // back, the further the plate must go on to reach the edge.
+        match self.farthest_zoom(head) {
+            Some(z) => at_rest.max(crate::overview::pad_far_edge(length, across, z) / z - across + corners),
             None => at_rest,
         }
     }
@@ -151,6 +153,11 @@ impl App {
     /// The scratchpad's plate drawn on a head, where it is on its screen,
     /// if it is there.
     pub(crate) fn pad_plate_on(&self, head: usize) -> Option<[f32; 4]> {
+        // Only its own head's: coming in from that head's edge it crosses
+        // where the next head's scene is, and must not show there.
+        if self.space.pad_home() != Some(self.heads[head].monitor) {
+            return None;
+        }
         let e = self.scene.extent(self.pad_plate)?;
         let o = self.heads[head].origin;
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);

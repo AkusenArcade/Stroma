@@ -43,6 +43,14 @@ impl Edges {
     }
 }
 
+impl Resizing {
+    /// Whether `w` is the window resized by its left edge, by its top:
+    /// its far edge stays where it is.
+    pub fn from_far(&self, w: WindowId) -> (bool, bool) {
+        (w == self.window && self.edges.left, w == self.window && self.edges.top)
+    }
+}
+
 /// A resize under way.
 pub struct Resizing {
     window: WindowId,
