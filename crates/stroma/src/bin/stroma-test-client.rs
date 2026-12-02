@@ -785,6 +785,11 @@ impl PointerHandler for Client {
             {
                 println!("motion {} {}", e.position.0, e.position.1);
             }
+            if let (PointerEventKind::Leave { .. }, Some(_)) = (&e.kind, &self.hold)
+                && &e.surface == self.shell.wl_surface()
+            {
+                println!("pointer left");
+            }
             if let (PointerEventKind::Press { .. }, Shell::Lock(lock, Some(s))) = (&e.kind, &self.shell)
                 && &e.surface == s.wl_surface()
             {

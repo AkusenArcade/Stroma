@@ -35,7 +35,9 @@ impl App {
         let from = self.pointer;
         let to = self.onto_heads(from.0 + delta.0, from.1 + delta.1);
         let Some(pointer) = self.server.seat.get_pointer() else { return Some(to) };
-        let focus = self.pointer_focus.clone();
+        // A client let go hears nothing of the mouse: a game's camera
+        // stops turning while the pointer is somewhere else.
+        let focus = self.pointer_focus.clone().filter(|(s, _)| !self.is_released(s));
         let event = RelativeMotionEvent { delta: delta.into(), delta_unaccel: unaccel.into(), utime };
         pointer.relative_motion(self, focus.clone().map(|(s, at)| (s, Point::<f64, Logical>::from(at))), &event);
         let Some((surface, at)) = focus else { return Some(to) };
@@ -97,7 +99,7 @@ impl App {
     }
 
     /// Whether a surface's client was let go (Mod+Escape).
-    fn is_released(&self, surface: &WlSurface) -> bool {
+    pub(crate) fn is_released(&self, surface: &WlSurface) -> bool {
         self.released.is_some() && surface.client().map(|c| c.id()) == self.released
     }
 
@@ -118,8 +120,13 @@ impl App {
     /// pointer or holding the keys has taken is let go: its pointer locks
     /// and confinements, its shortcuts inhibited, on any of its surfaces
     /// (a game's windows, Xwayland's for X11 games). A game that holds the
-    /// pointer can always be left, the pointer shown over it. Pressing one
-    /// of its surfaces gives them back.
+    /// pointer can always be left, the pointer shown over it: the client
+    /// is told the pointer left and hears no motion, relative motion,
+    /// button or wheel until one of its surfaces is pressed, which gives
+    /// them back. Letting go of the constraint alone was not enough: an
+    /// X11 game through Xwayland kept turning its camera by every movement
+    /// (Akusen, Crimson Desert, 2026-12-02: "mod+esc non libera il mouse
+    /// dal gioco").
     pub fn release_pointer(&mut self) {
         use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
         let keys = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface());
@@ -144,7 +151,9 @@ impl App {
             i.inactivate();
         }
         self.released = Some(client.id());
-        self.own_cursor();
+        // The pointer leaves the client where it is.
+        let (x, y) = self.pointer;
+        self.pointer_moved(x, y, self.start.elapsed().as_millis() as u32);
         log::info!("pointer and keys released from {:?}", pointed.or(keys).map(|s| s.id()));
     }
 
@@ -164,6 +173,8 @@ impl App {
         {
             i.activate();
         }
-        self.constrain_pointer();
+        // The pointer enters it again, and takes its constraint.
+        let (x, y) = self.pointer;
+        self.pointer_moved(x, y, self.start.elapsed().as_millis() as u32);
     }
 }

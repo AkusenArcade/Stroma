@@ -106,7 +106,7 @@ pub struct App {
     /// The windows' frames in the order last given to the scene.
     stacked: Vec<NodeId>,
     pub exit: bool,
-    start: Instant,
+    pub(crate) start: Instant,
     /// How long Stroma's own motion takes: the shell's pace once told.
     pub motion: Motion,
     /// Windows mapped and not arranged yet: they grow over `motion.open`.
@@ -995,7 +995,7 @@ impl App {
         }
         // The pointer is Stroma's to draw: it moved, its cursor plane goes
         // with it, or else a frame shows it.
-        if !self.place_cursor() && !matches!(self.cursor.status, smithay::input::pointer::CursorImageStatus::Hidden) {
+        if !self.place_cursor() && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden) {
             self.layers_dirty = true;
             self.backend.redraw();
         }
@@ -1038,6 +1038,8 @@ impl App {
             }
         };
         self.pointer_focus = target.clone();
+        // A client let go (Mod+Escape) is not told the pointer is over it.
+        let target = target.filter(|(s, _)| !self.is_released(s));
         let target: Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> = target.map(|(s, at)| (s, at.into()));
         log::debug!("pointer at {x:.0},{y:.0} over {:?}", target.as_ref().map(|t: &(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)| smithay::reexports::wayland_server::Resource::id(&t.0)));
         if let Some(p) = self.server.seat.get_pointer() {

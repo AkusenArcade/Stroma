@@ -386,12 +386,20 @@ fn mod_escape_frees_a_locked_pointer_until_the_window_is_pressed() {
     s.key(ESCAPE, false);
     s.key(SUPER, false);
     game.wait_for("pointer unlocked", Duration::from_secs(5));
-    // Free: the pointer moves, and moving over the window does not lock it.
+    game.wait_for("pointer left", Duration::from_secs(5));
+    // Free: the pointer moves over the window, which neither locks it nor
+    // hears of it (a game's camera stops turning).
     s.input(Input::Relative { dx: 10.0, dy: 0.0, ux: 10.0, uy: 0.0 });
-    game.wait_for("motion", Duration::from_secs(5));
+    s.input(Input::Relative { dx: 10.0, dy: 0.0, ux: 10.0, uy: 0.0 });
+    std::thread::sleep(Duration::from_millis(300));
+    let heard: Vec<String> = game.lines.try_iter().collect();
+    assert!(!heard.iter().any(|l| l.starts_with("motion") || l.starts_with("relative") || l.starts_with("pointer locked")), "a window let go heard the mouse: {heard:?}");
+    // A press takes it back: the pointer enters, locks, and the press is
+    // the window's.
     s.input(Input::Button { button: BTN_LEFT, pressed: true });
     s.input(Input::Button { button: BTN_LEFT, pressed: false });
     game.wait_for("pointer locked", Duration::from_secs(5));
+    game.wait_for("pressed", Duration::from_secs(5));
 }
 
 /// Each picture drawn is told presented (wp-presentation): with the
