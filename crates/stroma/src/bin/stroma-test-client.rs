@@ -178,6 +178,9 @@ struct Client {
     animate_for: Option<Duration>,
     animate: Option<Instant>,
     animated: u64,
+    /// `--input-later`: no input region while animating, the whole surface
+    /// after (Bioma's input surfaces grow so to find the pointer).
+    input_later: bool,
     configured: bool,
     exit: bool,
     compositor: CompositorState,
@@ -460,6 +463,10 @@ fn main() {
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let xdg = XdgShell::bind(&globals, &qh).expect("xdg_wm_base");
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
+    // The seat before the surface, as a toolkit binds it: its pointer is
+    // asked for before the surface is first drawn, so a compositor that
+    // brings the pointer to it then is heard.
+    let seats = SeatState::new(&globals, &qh);
     let bar = value("--bar").and_then(|h| h.parse::<u32>().ok());
     let lock = args.iter().any(|a| a == "--lock").then(|| SessionLockState::new(&globals, &qh));
     let shell = match bar {
@@ -504,6 +511,7 @@ fn main() {
         animate_for: animate,
         animate: None,
         animated: 0,
+        input_later: args.iter().any(|a| a == "--input-later"),
         configured: false,
         exit: false,
         compositor,
@@ -511,7 +519,7 @@ fn main() {
         popup_wanted,
         popup: None,
         grab: args.iter().any(|a| a == "--grab"),
-        seats: SeatState::new(&globals, &qh),
+        seats,
         pointer: None,
         clear: args.iter().any(|a| a == "--clear"),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
@@ -623,6 +631,10 @@ impl Client {
             region.add(0, 0, w as i32, h as i32);
             effect.set_blur_region(Some(region.wl_region()));
         }
+        if self.input_later && self.animate.is_some() {
+            let none = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
+            surface.set_input_region(Some(none.wl_region()));
+        }
         surface.damage_buffer(0, 0, w as i32, h as i32);
         // Animating, the next callback is asked for even past the end: its
         // coming is what says the animation is over.
@@ -645,6 +657,11 @@ impl CompositorHandler for Client {
         if Instant::now() >= until {
             self.animate = None;
             println!("animated {}", self.animated);
+            if self.input_later {
+                let surface = self.shell.wl_surface();
+                surface.set_input_region(None);
+                surface.commit();
+            }
             return;
         }
         self.animated += 1;
@@ -772,6 +789,12 @@ impl SeatHandler for Client {
 impl PointerHandler for Client {
     fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            if let PointerEventKind::Enter { .. } = e.kind
+                && !matches!(self.shell, Shell::Lock(..))
+                && &e.surface == self.shell.wl_surface()
+            {
+                println!("entered {} {}", e.position.0, e.position.1);
+            }
             if let (PointerEventKind::Enter { .. }, Some((constraints, relative, asked))) = (&e.kind, &mut self.hold)
                 && !*asked
                 && &e.surface == self.shell.wl_surface()

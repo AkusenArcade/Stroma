@@ -121,10 +121,17 @@ impl App {
     /// A layer surface drawing its own buffer committed.
     pub fn layer_committed(&mut self, root: &WlSurface) {
         let parts = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
-        self.layer_parts.insert(root.id(), parts);
+        let shown = self.layer_parts.insert(root.id(), parts).is_some();
         self.layer_keys_committed(root);
         self.touch(root);
         self.work_area();
+        // One already shown that takes input where the pointer stands is
+        // told at once. A new one waits for the pointer to move, as before:
+        // its client may not have its pointer yet, and an enter sent before
+        // that is lost for good.
+        if shown {
+            self.repoint();
+        }
         self.backend.redraw();
     }
 
@@ -166,6 +173,7 @@ impl App {
         self.surfaces.forget_surface(&self.renderer, surface);
         self.layers_dirty = true;
         self.work_area();
+        self.repoint();
         self.backend.redraw();
     }
 

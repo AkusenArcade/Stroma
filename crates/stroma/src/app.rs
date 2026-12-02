@@ -148,6 +148,9 @@ pub struct App {
     /// Windows leaving the screen: their frame, the pictures it still
     /// shows (kept until then) and when they go.
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
+    /// Windows sent to another head, until they have arrived: each head
+    /// they cross shows the part of them that is over it (`crossing_over`).
+    crossing: HashMap<WindowId, Instant>,
     /// Frames drawn since the start; at rest this stops counting.
     pub frames: u64,
     /// For `stats`: frames, render time summed, since when, and the late
@@ -189,6 +192,32 @@ pub struct App {
     /// `STROMA_RECORD=<file>`: every input written there as it comes, a
     /// JSON line each, for `stroma msg replay`.
     recorder: Option<(std::fs::File, Instant)>,
+}
+
+/// Every item of a list cut to `r` (x0, y0, x1, y1).
+fn cut_to(list: &mut genoma_render::DrawList, r: [f32; 4]) {
+    let cut = |c: &mut [f32; 4]| {
+        c[0] = c[0].max(r[0]);
+        c[1] = c[1].max(r[1]);
+        c[2] = c[2].min(r[2]);
+        c[3] = c[3].min(r[3]);
+    };
+    list.rects.iter_mut().for_each(|i| cut(&mut i.clip));
+    list.paths.iter_mut().for_each(|i| cut(&mut i.clip));
+    list.images.iter_mut().for_each(|i| cut(&mut i.clip));
+    list.shaders.iter_mut().for_each(|i| cut(&mut i.clip));
+    list.texts.iter_mut().for_each(|i| cut(&mut i.clip));
+    list.emitters.iter_mut().for_each(|i| cut(&mut i.params.clip));
+}
+
+/// A surface the pointer is over, and its corner on the screens.
+type PointerTarget = (WlSurface, (f64, f64));
+
+/// How long a transition takes. A spring has no duration: it is given the
+/// time a critically damped one takes to come within a pixel in a thousand.
+fn lasting(t: &Timing) -> Duration {
+    let lasts = t.spring.map_or(t.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
+    Duration::from_secs_f64(lasts + t.delay)
 }
 
 fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
@@ -278,6 +307,7 @@ impl App {
             motion: Motion::default().slowed(),
             opening: HashSet::new(),
             closing: Vec::new(),
+            crossing: HashMap::new(),
             frames: 0,
             tally: (0, 0.0, Instant::now(), 0, 0),
             late: 0,
@@ -700,10 +730,7 @@ impl App {
         num(s, frame, Prop::Width, 40.0, Some(close));
         num(s, frame, Prop::Height, 28.0, Some(close));
         num(s, frame, Prop::Opacity, 0.0, Some(close));
-        // A spring has no duration: it is given the time a critically damped
-        // one takes to come within a pixel in a thousand.
-        let lasts = close.spring.map_or(close.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
-        self.closing.push((frame, kept, Instant::now() + Duration::from_secs_f64(lasts + close.delay)));
+        self.closing.push((frame, kept, Instant::now() + lasting(&close)));
     }
 
     /// The closed windows whose content has left, let go.
@@ -854,8 +881,38 @@ impl App {
             }
             if win.mapped {
                 // A new window grows over the opening time, the others make
-                // room over the moving time; one changing heads jumps.
-                let g = if self.opening.remove(&p.window) { Some(self.motion.open) } else if win.origin != Some(origin) { None } else { timing };
+                // room over the moving time. One changing heads goes from
+                // where it stood on the screens to where it goes, over the
+                // moving time: put around its new head's origin where it
+                // stands now, it travels from there, and the head it leaves
+                // shows the part of it still over that head. Its old head
+                // gone, it jumps.
+                let opening = self.opening.remove(&p.window);
+                let from = win.origin.filter(|o| *o != origin).and_then(|o| views.iter().find(|v| v.2 == o)).map(|v| (v.2, v.3));
+                let g = if opening {
+                    Some(self.motion.open)
+                } else if win.origin != Some(origin) {
+                    match (from, timing) {
+                        (Some((old, old_corner)), Some(t)) => {
+                            let f = win.frame;
+                            let s = &mut self.scene;
+                            let now = |prop| match s.value(f, prop) {
+                                Some(Value::Number(n)) => n,
+                                _ => 0.0,
+                            };
+                            let (x, y) = (now(Prop::OffsetX), now(Prop::OffsetY));
+                            let x = x - old.0 + (old_corner.0 - corner.0) as f32 + origin.0;
+                            let y = y - old.1 + (old_corner.1 - corner.1) as f32 + origin.1;
+                            num(s, f, Prop::OffsetX, x, None);
+                            num(s, f, Prop::OffsetY, y, None);
+                            self.crossing.insert(p.window, Instant::now() + lasting(&t));
+                            Some(t)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    timing
+                };
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
@@ -1035,7 +1092,6 @@ impl App {
     }
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
-        use smithay::wayland::shell::wlr_layer::Layer;
         let from = std::mem::replace(&mut self.pointer, (x, y));
         if let Some((id, _)) = self.dragging {
             self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
@@ -1051,9 +1107,6 @@ impl App {
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
         let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
-        let (lx, ly) = self.heads[head].local(x, y);
-        // Over the windows: overlay and top layers; then the windows; then
-        // what is under them.
         if self.lock.is_locked() {
             self.pointer_focus = self.lock.surface_on(&self.heads[head].output).cloned().map(|s| (s, corner));
             let target = self.pointer_focus.clone().map(|(s, at)| (s, at.into()));
@@ -1063,29 +1116,15 @@ impl App {
             }
             return;
         }
-        let output = self.heads[head].output.clone();
-        let on_layout = |(s, at, _): (WlSurface, (f64, f64), bool)| (s, (at.0 + corner.0, at.1 + corner.1));
-        let popup = self.popup_under(x, y).or_else(|| self.x11_overlay_under(x, y));
-        // Under a fullscreen window the bars are hidden: only the overlay
-        // is over it.
-        let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
-        let target = match popup.or_else(|| crate::layers::under(&output, lx, ly, over).map(on_layout)) {
-            Some((surface, at)) => Some((surface, at)),
-            None => {
-                let under = self.under(x, y);
-                if self.config.config().input.focus_follows_mouse
-                    && let Some((id, _)) = &under
-                    && self.space.focused() != Some(*id)
-                {
-                    self.space.focus(*id);
-                    self.focus_keyboard();
-                    self.arrange();
-                }
-                under
-                    .map(|(id, at)| (self.windows[&id].toplevel.wl_surface().clone(), at))
-                    .or_else(|| crate::layers::under(&output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout))
-            }
-        };
+        let (target, window) = self.pointer_target(x, y);
+        if self.config.config().input.focus_follows_mouse
+            && let Some(id) = window
+            && self.space.focused() != Some(id)
+        {
+            self.space.focus(id);
+            self.focus_keyboard();
+            self.arrange();
+        }
         self.pointer_focus = target.clone();
         // A client let go (Mod+Escape) is not told the pointer is over it.
         let target = target.filter(|(s, _)| !self.is_released(s));
@@ -1096,6 +1135,51 @@ impl App {
             p.frame(self);
         }
         self.constrain_pointer();
+    }
+
+    /// What the pointer at a point is over, and the window when that is a
+    /// window: over the windows, popups and overlay and top layers; then the
+    /// windows; then what is under them. Under a fullscreen window the bars
+    /// are hidden: only the overlay is over it.
+    fn pointer_target(&self, x: f64, y: f64) -> (Option<PointerTarget>, Option<WindowId>) {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let head = self.head_at(x, y);
+        let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
+        let (lx, ly) = self.heads[head].local(x, y);
+        let output = &self.heads[head].output;
+        let on_layout = |(s, at, _): (WlSurface, (f64, f64), bool)| (s, (at.0 + corner.0, at.1 + corner.1));
+        let popup = self.popup_under(x, y).or_else(|| self.x11_overlay_under(x, y));
+        let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+        if let Some(t) = popup.or_else(|| crate::layers::under(output, lx, ly, over).map(on_layout)) {
+            return (Some(t), None);
+        }
+        match self.under(x, y) {
+            Some((id, at)) => (Some((self.windows[&id].toplevel.wl_surface().clone(), at)), Some(id)),
+            None => (crate::layers::under(output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout), None),
+        }
+    }
+
+    /// The pointer has not moved but what is under it may have: a layer
+    /// surface took input where it is (Bioma's input surfaces grow over the
+    /// whole screen to learn where the pointer is, and the ring comes up
+    /// there), or gave it back. The surface now under it is told it entered,
+    /// as niri tells it; nothing is sent while it stays the same, so a
+    /// client sees no motion that did not happen.
+    pub fn repoint(&mut self) {
+        if self.dragging.is_some() || self.lock.is_locked() {
+            return;
+        }
+        let (x, y) = self.pointer;
+        let (target, _) = self.pointer_target(x, y);
+        let same = match (&target, &self.pointer_focus) {
+            (Some((a, at)), Some((b, bt))) => a == b && at == bt,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let time = self.start.elapsed().as_millis() as u32;
+            self.pointer_moved(x, y, time);
+        }
     }
 
     /// The action a mouse button or the wheel is bound to, with the
@@ -1635,7 +1719,19 @@ impl App {
         list.split();
         // `shifted` takes away: the head's origin goes to its corner.
         let o = self.heads[head].origin;
-        list.append(self.scene.draw_list(1.0).shifted(o.0, o.1));
+        let scene = self.scene.draw_list(1.0);
+        let crossing = self.crossing_over(head);
+        if crossing.is_empty() {
+            list.append(scene.shifted(o.0, o.1));
+        } else {
+            list.append(scene.clone().shifted(o.0, o.1));
+            for (shift, cut) in crossing {
+                let mut part = scene.clone().shifted(shift.0, shift.1);
+                cut_to(&mut part, cut);
+                list.split();
+                list.append(part);
+            }
+        }
         // Its windows' popups over every window, under the top layers.
         let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame)).collect();
         for (root, frame) in &roots {
@@ -1663,6 +1759,35 @@ impl App {
         }
         self.draw_gamma(&mut list, head);
         list
+    }
+
+    /// The windows on their way from another head to theirs, over this
+    /// head: for each, how far the scene of windows is moved to show it
+    /// here (a point p of it is at p − shift) and the part of this head it
+    /// covers. The scene seen from their head's origin, moved by the
+    /// distance between the two heads' corners, cut to the window. A window
+    /// that has arrived is let go.
+    fn crossing_over(&mut self, head: usize) -> Vec<((f32, f32), [f32; 4])> {
+        let now = Instant::now();
+        self.crossing.retain(|_, until| now < *until + Duration::from_millis(4));
+        let (w, h) = self.heads[head].size;
+        let here = self.heads[head].at;
+        let mut out = Vec::new();
+        for id in self.crossing.keys() {
+            let to = self.head_of_window(*id);
+            if to == head {
+                continue;
+            }
+            let Some(e) = self.windows.get(id).filter(|w| w.mapped).and_then(|w| self.scene.extent(w.frame)) else { continue };
+            let (o, at) = (self.heads[to].origin, self.heads[to].at);
+            let shift = (o.0 - (at.0 - here.0) as f32, o.1 - (at.1 - here.1) as f32);
+            let cut = [e[0] - shift.0, e[1] - shift.1, e[0] - shift.0 + e[2], e[1] - shift.1 + e[3]];
+            let cut = [cut[0].max(0.0), cut[1].max(0.0), cut[2].min(w as f32), cut[3].min(h as f32)];
+            if cut[0] < cut[2] && cut[1] < cut[3] {
+                out.push((shift, cut));
+            }
+        }
+        out
     }
 
     /// The scene of windows laid out: once a frame, before any head's

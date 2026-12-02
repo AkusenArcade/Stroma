@@ -1681,6 +1681,47 @@ fn a_bound_mouse_button_runs_its_action() {
     assert!(after > before * 1.9, "{before} → {after}");
 }
 
+/// A layer surface taking input under a pointer that does not move is told
+/// the pointer is over it, and where: so Bioma learns where the pointer is
+/// and brings its ring up there.
+#[test]
+fn a_bar_coming_under_a_still_pointer_is_entered() {
+    let mut s = Stroma::start();
+    s.input(Input::Motion { x: 500.0, y: 20.0 });
+    // It takes no input at first, then all of it.
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--animate", "0.3", "--input-later"]);
+    bar.wait_for("animated", Duration::from_secs(5));
+    bar.wait_for("entered 500 20", Duration::from_secs(5));
+}
+
+/// A window sent to the monitor beside travels there: while it goes, the
+/// monitor it leaves still shows the part of it not yet across; arrived,
+/// only the other shows it, and all rests.
+#[test]
+fn a_window_sent_to_the_monitor_beside_travels_there() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_full(&[("STROMA_SLOW", std::ffi::OsStr::new("4"))], "--headless=1280x720+1280x720");
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let shot = |s: &Stroma, monitor: &str| {
+        let path = s.dir.join(format!("crossing-{monitor}.png"));
+        s.ask(Request::ScreenshotOf { path: path.to_string_lossy().into_owned(), monitor: monitor.to_owned() });
+        image::open(&path).unwrap().to_rgba8()
+    };
+    let orange = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[..3].iter().zip(ORANGE).all(|(a, b)| a.abs_diff(b) < 24)).count();
+    assert!(orange(&shot(&s, "STROMA-1")) > 0);
+    s.act(Action::SendToMonitor(1));
+    std::thread::sleep(Duration::from_millis(250));
+    let (left, right) = (orange(&shot(&s, "STROMA-1")), orange(&shot(&s, "STROMA-2")));
+    assert!(left > 0 && right > 0, "both monitors show a part of it on its way ({left}, {right})");
+    s.settle();
+    assert_eq!(orange(&shot(&s, "STROMA-1")), 0, "arrived, it is no longer on the first");
+    assert!(orange(&shot(&s, "STROMA-2")) > 0, "arrived, it is on the second");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "nothing left moving: {r:?}");
+}
+
 /// Two monitors side by side: the focus and a window go from one to the
 /// other by where they stand.
 #[test]
