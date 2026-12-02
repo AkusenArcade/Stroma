@@ -30,6 +30,7 @@ mod popups;
 mod presentation;
 mod protocols;
 mod scene;
+mod scratchpad;
 mod screencopy;
 mod server;
 mod surfaces;

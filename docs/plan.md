@@ -391,6 +391,20 @@ Stroma instead of niri/Umbriel, and the first public test package.
   file takes one (Bioma's Super+T over Stroma's Mod+T). Kept as comments
   until their action exists: the overview (Mod+Tab), the scratchpad
   (Mod+Middle), the next layout (Mod+Ctrl+Space), zoom.
+- Progress (2026-12-02), the first group of what is left: every window
+  has a ring over its edge, the focused one's lit as niri lights it, its
+  colours, width and radius told by Bioma (`window_look`, stroma-scene-v1
+  version 3); the overview (Mod+Tab, the top left corner): every room of a
+  monitor drawn back through a lens on the moving spring, rooms as plates
+  with Bioma's corners, the window under the pointer lit, click, drag to
+  another room, numbers, typing to find, a data drag dropped where it is
+  let go; the scratchpad (Mod+middle button, Mod+Ctrl+middle to send a
+  window): scratchpads as rooms of their own over the shown room, from the
+  left (the bottom on a tall screen), on a plate, as many as hold windows,
+  a game's pointer taken while shown and given back; a lone column in the
+  middle of the screen (`center-single-column`, on by default). Left of
+  the scratchpad's design: dragging windows between it and the room, and
+  it shrinking while a window is dragged (window drag by hand is phase 7's).
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

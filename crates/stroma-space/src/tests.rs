@@ -357,3 +357,64 @@ fn a_window_is_sent_to_another_monitors_room() {
     assert_eq!(s.room_of(1), Some(there));
     assert_eq!(s.focused(), Some(1));
 }
+
+fn placed(s: &Space, w: WindowId) -> Placed {
+    s.arrange().into_iter().find(|p| p.window == w).unwrap()
+}
+
+#[test]
+fn a_window_sent_to_the_scratchpad_waits_past_the_left_edge() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    assert!(s.in_pad(2));
+    assert_eq!(s.focused(), Some(1), "the room's window has the focus again");
+    let p = placed(&s, 2);
+    assert!(p.over && p.rect.x + p.rect.w < 0.0, "hidden past the left edge: {:?}", p.rect);
+    // Shown: over the left half of the room, focused; the room unmoved.
+    let before = placed(&s, 1).rect;
+    s.toggle_pad(m);
+    let p = placed(&s, 2);
+    assert!(p.rect.x > 0.0 && p.rect.x + p.rect.w <= WIDE.w / 2.0, "{:?}", p.rect);
+    assert_eq!(s.focused(), Some(2));
+    assert_eq!(placed(&s, 1).rect, before, "never pushing the room");
+    assert_eq!(s.window_at(Point { x: p.rect.x + 10.0, y: p.rect.y + 10.0 }), Some(2), "over the room's windows");
+    // Hidden again: the focus back where it was.
+    s.toggle_pad(m);
+    assert_eq!(s.focused(), Some(1));
+    // Sent back from the scratchpad, to the room shown.
+    s.toggle_pad(m);
+    s.send_to_pad();
+    assert!(!s.in_pad(2));
+    assert_eq!(s.room_of(2), s.active_room(m));
+}
+
+#[test]
+fn scratchpads_are_as_many_as_hold_windows() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.toggle_pad(m);
+    s.send_to_pad();
+    assert!(s.in_pad(1));
+    let first = s.pad();
+    assert!(s.switch_pad(1), "a scratchpad shown: the wheel switches scratchpads");
+    assert_ne!(s.pad(), first, "the empty one after it");
+    s.open_in(2, s.pad().unwrap());
+    assert!(s.switch_pad(-1));
+    assert_eq!(s.pad(), first);
+    assert_eq!(s.focused(), Some(1));
+    s.toggle_pad(m);
+    assert!(!s.switch_pad(1), "hidden: rooms switch, not scratchpads");
+}
+
+#[test]
+fn on_a_tall_screen_the_scratchpad_comes_from_the_bottom() {
+    let mut s = Space::new(Settings::default());
+    let m = s.add_monitor("HDMI-A-1", Size { w: 1080.0, h: 1920.0 }, Axis::Vertical);
+    s.open(1);
+    s.send_to_pad();
+    s.toggle_pad(m);
+    let r = placed(&s, 1).rect;
+    assert!(r.y >= 1920.0 / 2.0 - 1.0 && r.y + r.h <= 1920.0, "{r:?}");
+}

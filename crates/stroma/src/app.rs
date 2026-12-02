@@ -177,6 +177,10 @@ pub struct App {
     dragging: Option<(WindowId, (f64, f64))>,
     /// The windows' frames in the order last given to the scene.
     pub(crate) stacked: Vec<NodeId>,
+    /// The plate under the scratchpad's windows (crate::scratchpad), and
+    /// whether showing it took the pointer from a game.
+    pub(crate) pad_plate: NodeId,
+    pub(crate) pad_took_pointer: bool,
     pub exit: bool,
     pub(crate) start: Instant,
     /// How long Stroma's own motion takes: the shell's pace once told.
@@ -296,7 +300,8 @@ impl App {
     ) -> App {
         let c = config.config();
         let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column });
-        let scene = Scene::new(fonts.clone());
+        let mut scene = Scene::new(fonts.clone());
+        let pad_plate = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let lock = crate::lock::Lock::new(&server.handle);
@@ -341,6 +346,8 @@ impl App {
             released: None,
             dragging: None,
             stacked: Vec::new(),
+            pad_plate,
+            pad_took_pointer: false,
             exit: false,
             start: Instant::now(),
             motion: Motion::default().slowed(),
@@ -615,7 +622,14 @@ impl App {
                 win.toplevel.ask(asked, (0, 0));
             }
         } else {
-            match room {
+            // Over a scratchpad shown, a window opens in it.
+            let pad = self.space.pad_shown().filter(|m| *m == self.heads[head].monitor).and_then(|m| {
+                let area = self.space.pad_area(m, true)?;
+                let view = self.view(head);
+                let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
+                area.contains(Point { x: lx + view.x, y: ly + view.y }).then(|| self.space.pad()).flatten()
+            });
+            match room.or(pad) {
                 Some(r) => self.space.open_in(id, r),
                 None => self.space.open(id),
             };
@@ -866,7 +880,12 @@ impl App {
         // of them.
         ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
         ids.sort_by_key(|id| self.windows[id].fullscreen);
-        let mut all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame.node).collect();
+        // The scratchpads over everything, a fullscreen game too, on their
+        // plate.
+        ids.sort_by_key(|id| self.space.in_pad(*id));
+        let mut all: Vec<NodeId> = ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node).collect();
+        all.push(self.pad_plate);
+        all.extend(ids.iter().filter(|id| self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
         if all != self.stacked {
             self.scene.set_children(root, &all);
@@ -1026,6 +1045,7 @@ impl App {
                 App::size_frame(s, f, r.w.round() as f32, r.h.round() as f32, g);
             }
         }
+        self.place_pad_plate(timing);
         self.order();
         self.relight();
         // A fullscreen window shown or gone: variable refresh with it.
@@ -1446,8 +1466,10 @@ impl App {
         let head = self.head_at(x, y);
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);
-        // A fullscreen window takes the whole screen.
-        if let Some(id) = self.fullscreen_window(head) {
+        // A fullscreen window takes the whole screen, but for the
+        // scratchpad over it.
+        let pad = self.space.pad_shown() == Some(self.heads[head].monitor) && self.space.window_at(Point { x: lx + view.x, y: ly + view.y }).is_some_and(|w| self.space.in_pad(w));
+        if !pad && let Some(id) = self.fullscreen_window(head) {
             let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
             return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));
@@ -1541,8 +1563,11 @@ impl App {
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
             Action::MoveColumn(by) => self.space.move_column(by as isize),
             Action::SwitchRoom(by) => {
-                let monitor = self.heads[self.pointer_head()].monitor;
-                self.space.switch_room(monitor, by as isize);
+                // A scratchpad shown: the next one instead.
+                if !self.space.switch_pad(by as isize) {
+                    let monitor = self.heads[self.pointer_head()].monitor;
+                    self.space.switch_room(monitor, by as isize);
+                }
             }
             Action::SendToRoom(by) => self.space.send_to_room(by as isize),
             Action::Undo => {
@@ -1571,6 +1596,11 @@ impl App {
             Action::LeaveColumn(side) => self.space.leave_column(side as isize),
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
+            Action::ToggleScratchpad => self.toggle_scratchpad(),
+            Action::SendToScratchpad => {
+                self.space.send_to_pad();
+                self.layer_keys = None;
+            }
             Action::CycleWidth => self.space.cycle_width(&COLUMN_WIDTHS),
             Action::ResizeColumn(by) => self.space.resize_column(f64::from(by) / 100.0),
             Action::GoToRoom(n) => {

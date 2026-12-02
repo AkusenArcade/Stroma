@@ -22,6 +22,8 @@ pub const PICKABLE: &[&str] = &[
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
+    "toggle-scratchpad",
+    "send-to-scratchpad",
     "center-column",
     "cycle-width",
     "resize-column -10",
@@ -135,6 +137,10 @@ pub enum Action {
     SendToMonitor(i32),
     /// Every room of every monitor seen at once, or back.
     ToggleOverview,
+    /// The scratchpad shown over the monitor the pointer is on, or hidden.
+    ToggleScratchpad,
+    /// The targets into the scratchpad, or out of it to the room shown.
+    SendToScratchpad,
 }
 
 impl Action {
@@ -167,6 +173,8 @@ impl Action {
             Action::LeaveColumn(_) => "leave-column",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
+            Action::ToggleScratchpad => "toggle-scratchpad",
+            Action::SendToScratchpad => "send-to-scratchpad",
             Action::CycleWidth => "cycle-width",
             Action::ResizeColumn(_) => "resize-column",
             Action::GoToRoom(_) => "go-to-room",
@@ -255,6 +263,8 @@ impl FromStr for Action {
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
+            "toggle-scratchpad" => none(Action::ToggleScratchpad),
+            "send-to-scratchpad" => none(Action::SendToScratchpad),
             "cycle-width" => none(Action::CycleWidth),
             "resize-column" => match by()? {
                 n @ -100..=100 if n != 0 => Ok(Action::ResizeColumn(n)),

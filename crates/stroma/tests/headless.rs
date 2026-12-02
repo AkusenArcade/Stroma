@@ -1800,6 +1800,54 @@ fn a_lone_window_stands_in_the_middle() {
     assert_eq!(s.windows().into_iter().find(|w| w.id == a).unwrap().place[0], 12.0, "asked not to");
 }
 
+/// A window sent to the scratchpad leaves the screen; Mod and the middle
+/// button bring the scratchpad in from the left, over the room, which does
+/// not move; a window opened with the pointer over it goes in it; hidden
+/// again, the room's window has the focus back, and all rests.
+#[test]
+fn the_scratchpad_comes_in_from_the_left_over_the_room() {
+    const KEY_LEFTMETA: u32 = 125;
+    const BTN_MIDDLE: u32 = 274;
+    let mut s = Stroma::start();
+    let new = |s: &mut Stroma, colour: &str| {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--colour", colour]);
+        s.settle();
+        s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap()
+    };
+    let a = new(&mut s, "c06040");
+    let b = new(&mut s, "4060c0");
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "sent away");
+    assert_eq!(s.focused(), Some(a));
+    let (rx, ry, red) = colour_at(&s, RED).unwrap();
+    // Mod + middle button, the pointer on the room's window.
+    s.input(Input::Motion { x: rx, y: ry });
+    s.input(Input::Key { code: KEY_LEFTMETA, pressed: true });
+    s.input(Input::Button { button: BTN_MIDDLE, pressed: true });
+    s.input(Input::Button { button: BTN_MIDDLE, pressed: false });
+    s.input(Input::Key { code: KEY_LEFTMETA, pressed: false });
+    s.settle();
+    let (bx, _, _) = colour_at(&s, BLUE).expect("the scratchpad shown");
+    assert!(bx < 960.0, "on the left: {bx}");
+    assert_eq!(s.focused(), Some(b));
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    assert!(place(&s, a)[0] > 400.0, "the room's lone window stays in the middle: {:?}", place(&s, a));
+    let (_, _, red_now) = colour_at(&s, RED).unwrap();
+    assert!(red_now < red, "covered in part, not moved");
+    // Opened with the pointer over the scratchpad: in it.
+    s.input(Input::Motion { x: 200.0, y: 540.0 });
+    let c = new(&mut s, "40c060");
+    assert_ne!(s.windows().into_iter().find(|w| w.id == c).unwrap().room, s.windows().into_iter().find(|w| w.id == a).unwrap().room, "in the scratchpad");
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none() && colour_at(&s, GREEN).is_none(), "hidden");
+    assert_eq!(s.focused(), Some(a), "the focus back");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
 /// The pointer moved into a screen's top left corner opens the overview;
 /// told again where it is there, nothing more happens; Escape leaves.
 #[test]

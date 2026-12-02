@@ -12,6 +12,7 @@
 
 mod geometry;
 mod log;
+mod pads;
 pub mod scrolling;
 
 use std::collections::HashMap;
@@ -159,6 +160,8 @@ pub struct Placed {
     pub rect: Rect,
     pub room: RoomId,
     pub floating: bool,
+    /// Over the rooms: a scratchpad's window.
+    pub over: bool,
 }
 
 #[derive(Debug, Default)]
@@ -172,6 +175,7 @@ pub struct Space {
     selection: Vec<WindowId>,
     log: Log,
     next: u64,
+    pads: pads::Pads,
 }
 
 impl Space {
@@ -272,6 +276,9 @@ impl Space {
 
     /// The monitor whose line of rooms a room is in.
     pub fn monitor_of_room(&self, room: RoomId) -> Option<MonitorId> {
+        if self.is_pad(room) {
+            return self.pad_monitor();
+        }
         self.room_home(room).map(|(m, _)| self.monitors[m].id)
     }
 
@@ -319,9 +326,20 @@ impl Space {
                 let u = m.usable;
                 let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
-                    out.extend(zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false }));
+                    out.extend(zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: false }));
                 }
-                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true }));
+                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false }));
+            }
+        }
+        // The scratchpads over the room their monitor shows: the one shown
+        // in its place, the others hidden past its edge.
+        if let Some(m) = self.pad_monitor() {
+            for id in &self.pads.rooms {
+                let shown = self.pads.on.is_some() && Some(*id) == self.pad();
+                let (Some(room), Some(area)) = (self.rooms.get(id), self.pad_area(m, shown)) else { continue };
+                for zone in &room.zones {
+                    out.extend(zone.strip.arrange_centring(area, Axis::Horizontal, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true }));
+                }
             }
         }
         out
@@ -331,7 +349,12 @@ impl Space {
     /// the topmost first.
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
         let placed = self.arrange();
-        placed.iter().rev().find(|w| w.floating && w.rect.contains(p)).or_else(|| placed.iter().find(|w| !w.floating && w.rect.contains(p))).map(|w| w.window)
+        let shown = self.pads.on.is_some().then(|| self.pad()).flatten();
+        placed
+            .iter()
+            .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p))
+            .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p)))
+            .map(|w| w.window)
     }
 
     // Windows.
@@ -480,7 +503,8 @@ impl Space {
 
     /// A new tiled window in a given room, focused.
     pub fn open_in(&mut self, w: WindowId, room: RoomId) -> Option<Place> {
-        let width = self.settings.column;
+        // A scratchpad's windows take its whole width, and scroll.
+        let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
         let r = self.rooms.get_mut(&room)?;
         let zone = r.focused_zone;
         let spot = r.zones[zone].strip.open(w, width);
@@ -563,8 +587,20 @@ impl Space {
         if let Some(r) = self.rooms.get_mut(&place.room) {
             r.floating_focus = None;
         }
+        // A scratchpad's window brings its scratchpad.
+        if let Some(i) = self.pads.rooms.iter().position(|r| *r == place.room) {
+            if self.pads.on.is_none() {
+                self.pads.on = self.pad_monitor();
+            }
+            self.pads.home = self.pads.on;
+            self.pads.shown = i;
+        }
         let gap = self.settings.gap;
-        let size = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable);
+        let pad = self.pad_monitor().filter(|_| self.is_pad(place.room)).and_then(|m| self.pad_area(m, true));
+        let size = match pad {
+            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
+            None => self.room_home(place.room).map(|(m, _)| self.monitors[m].usable),
+        };
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
         r.focused_zone = place.zone;
         let zone = &mut r.zones[place.zone];
@@ -730,7 +766,7 @@ impl Space {
         if room == first || !self.rooms.contains_key(&room) {
             return;
         }
-        let width = self.settings.column;
+        let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
         let mut changes = Vec::new();
         for w in &targets {
             // A floating window keeps its rectangle in the new room.
@@ -860,7 +896,9 @@ impl Space {
             let mon = &mut self.monitors[m];
             mon.active = active.and_then(|a| mon.rooms.iter().position(|r| *r == a)).unwrap_or(0);
         }
-        let used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
+        self.tidy_pads();
+        let mut used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
+        used.extend(self.pads.rooms.iter().copied());
         self.rooms.retain(|id, _| used.contains(id));
     }
 }

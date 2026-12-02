@@ -349,10 +349,10 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+S" = "clear-selection"
 
 "Mod+Tab" = "toggle-overview"
+"Mod+MouseMiddle" = "toggle-scratchpad"
+"Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
 
 # Waiting for their action:
-# "Mod+MouseMiddle" — the scratchpad shown or hidden (phase 7)
-# "Mod+Ctrl+MouseMiddle" — the window sent to the scratchpad (phase 7)
 # "Mod+Ctrl+Space" — the room's next layout, scrolling or dwindle (phase 3)
 # "Mod+Ctrl+Shift+WheelScrollUp" / "…Down" — zoom in and out (phase 6)
 "#;
