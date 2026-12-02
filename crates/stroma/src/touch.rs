@@ -13,9 +13,12 @@ use smithay::{
 
 use crate::App;
 
-/// The fingers down, by slot: the surface each landed on and its corner.
+/// Where a finger landed: the surface and its corner, if any.
+type Landed = Option<(WlSurface, (f64, f64))>;
+
+/// The fingers down, by slot.
 #[derive(Default)]
-pub struct Fingers(HashMap<u32, Option<(WlSurface, (f64, f64))>>);
+pub struct Fingers(HashMap<u32, Landed>);
 
 impl App {
     /// The head a touch screen lies on: the config's, else the first.
