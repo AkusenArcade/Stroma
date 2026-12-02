@@ -65,6 +65,10 @@ pub struct Overview {
     /// 0 without a query, 1 with its field whole, on the moving spring.
     field: f64,
     field_velocity: f64,
+    /// How far what stands on the wallpaper (Bioma's organisms) has left:
+    /// gone quickly as the overview comes, back only once it has left.
+    pub bare: f64,
+    bare_velocity: f64,
 }
 
 struct Press {
@@ -130,7 +134,7 @@ impl App {
     }
 
     /// A head's lens with the overview all the way open.
-    fn drawn_back(&self, head: usize) -> Option<Lens> {
+    pub(crate) fn drawn_back(&self, head: usize) -> Option<Lens> {
         let rooms = self.rooms_on(head);
         if rooms.is_empty() {
             return None;
@@ -162,13 +166,16 @@ impl App {
         let full = self.drawn_back(head)?;
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let (pw, ph) = (from[2] * full.z, from[3] * full.z);
-        let to = if h > w {
+        // Its windows' area in the middle of the strip, the plate going on
+        // past the screen's edge from there, as it does at rest.
+        let reach = self.pad_reach(head) * full.z;
+        let to = if self.pad_from_bottom(head) {
             // From the bottom: under the rooms.
-            let free = (h - h * full.z) / 2.0;
-            [(w - pw) / 2.0, h - free + (free - ph) / 2.0, pw, ph]
+            let top = h - pad_far_edge(h, (ph - reach) / full.z, full.z);
+            [(w - pw) / 2.0, top, pw, ph]
         } else {
-            let free = (w - w * full.z) / 2.0;
-            [((free - pw) / 2.0).max(0.0), (h - ph) / 2.0, pw, ph]
+            let right = pad_far_edge(w, (pw - reach) / full.z, full.z);
+            [right - pw, (h - ph) / 2.0, pw, ph]
         };
         let z = 1.0 + (full.z - 1.0) * s;
         let at = (from[0] + (to[0] - from[0]) * s, from[1] + (to[1] - from[1]) * s);
@@ -359,7 +366,12 @@ impl App {
         let field = if self.overview.open && !self.overview.query.is_empty() { 1.0 } else { 0.0 };
         let timing = self.motion.moving;
         let ov = &mut self.overview;
-        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 {
+        // The organisms leave over the closing time, as soon as the
+        // overview is asked for; they come back over the opening time once
+        // it has wholly gone.
+        let bare = if ov.open || ov.amount > 0.0 { 1.0 } else { 0.0 };
+        let bare_timing = if bare > ov.bare { self.motion.close } else { self.motion.open };
+        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 {
             ov.last = None;
             return false;
         }
@@ -367,6 +379,7 @@ impl App {
         ov.last = Some(now);
         spring(&timing, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
+        spring(&bare_timing, dt, &mut ov.bare, &mut ov.bare_velocity, bare);
         true
     }
 
@@ -560,7 +573,7 @@ impl App {
             let cut = [plate[0].max(0.0), plate[1].max(0.0), (plate[0] + plate[2]).min(w), (plate[1] + plate[3]).min(h)];
             if cut[0] < cut[2] && cut[1] < cut[3] {
                 let (sigma, filter) = self.shell_glass();
-                let radius = (look.radius + self.space.settings.gap as f32) * pad.z;
+                let radius = look.radius * pad.z;
                 list.split();
                 crate::feed::backdrop(list, [w, h], plate, radius, sigma, filter, 0x0bad_1000 | head as u64);
                 let shown: std::collections::HashSet<_> = self.pad_nodes();
@@ -607,6 +620,14 @@ impl App {
         list.split();
         list.append(over.draw_list(1.0));
     }
+}
+
+/// How far from the screen's edge the scratchpad's windows' area ends in
+/// the overview, `across` long at rest: in the middle of the strip the
+/// rooms leave by that edge, of a screen `length` long, drawn back to `z`.
+pub(crate) fn pad_far_edge(length: f32, across: f32, z: f32) -> f32 {
+    let free = (length - length * z) / 2.0;
+    ((free - across * z) / 2.0).max(0.0) + across * z
 }
 
 /// A spring's value a step on toward `target` (or the timing's curve's,

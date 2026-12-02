@@ -350,9 +350,12 @@ impl Space {
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
         let placed = self.arrange();
         let shown = self.pads.on.is_some().then(|| self.pad()).flatten();
+        // A scratchpad's window only on its plate: scrolled past it, it is
+        // cut there.
+        let pad = self.pads.on.and_then(|m| self.pad_area(m, true));
         placed
             .iter()
-            .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p))
+            .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p) && pad.is_some_and(|a| a.contains(p)))
             .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p)))
             .map(|w| w.window)
     }

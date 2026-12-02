@@ -184,6 +184,9 @@ pub struct App {
     /// whether showing it took the pointer from a game.
     pub(crate) pad_plate: NodeId,
     pub(crate) pad_took_pointer: bool,
+    /// The scratchpad, hidden, moved to wait past another monitor's
+    /// edge: its plate and windows go there at once, not across.
+    pub(crate) pad_jumps: bool,
     pub exit: bool,
     pub(crate) start: Instant,
     /// How long Stroma's own motion takes: the shell's pace once told.
@@ -348,6 +351,7 @@ impl App {
             pointer_focus: None,
             released: None,
             dragging: None,
+            pad_jumps: false,
             stacked: Vec::new(),
             pad_plate,
             pad_took_pointer: false,
@@ -1044,6 +1048,7 @@ impl App {
                 } else {
                     timing
                 };
+                let g = if self.pad_jumps && self.space.in_pad(p.window) { None } else { g };
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
@@ -1052,7 +1057,8 @@ impl App {
                 App::size_frame(s, f, r.w.round() as f32, r.h.round() as f32, g);
             }
         }
-        self.place_pad_plate(timing);
+        let jumps = std::mem::take(&mut self.pad_jumps);
+        self.place_pad_plate(if jumps { None } else { timing });
         self.order();
         self.relight();
         // A fullscreen window shown or gone: variable refresh with it.
@@ -1406,7 +1412,23 @@ impl App {
             let output = self.heads[head].output.clone();
             let (lx, ly) = self.heads[head].local(x, y);
             let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
-            match crate::layers::under(&output, lx, ly, over) {
+            let layer = crate::layers::under(&output, lx, ly, over);
+            // The scratchpad shown: a press outside it hides it, and is
+            // its alone; one on its glass between its windows reaches
+            // nothing under it. The bars answer as they do.
+            if layer.is_none() && self.space.pad_shown().is_some() {
+                if !self.on_pad_plate(head, lx, ly) {
+                    self.suppressed_buttons.insert(button);
+                    self.toggle_scratchpad();
+                    self.arrange();
+                    return;
+                }
+                if !self.under(x, y).is_some_and(|(id, _)| self.space.in_pad(id)) {
+                    self.suppressed_buttons.insert(button);
+                    return;
+                }
+            }
+            match layer {
                 // A layer surface that takes the keyboard (a launcher, a
                 // cell with a field) gets it when pressed.
                 Some((surface, _, true)) => {
@@ -1906,13 +1928,18 @@ impl App {
         // A fullscreen window covers the bars (the top layer), not what
         // is over everything (the overlay).
         let fullscreen = self.fullscreen_on(head) && lens.is_none();
+        // What stands on the wallpaper (Bioma's organisms) leaves quickly
+        // as the overview comes, and comes back once it has left.
+        let bare = (self.overview.bare as f32).clamp(0.0, 1.0);
         if lens.is_none() {
-            let under: &[Layer] = if fullscreen { &[Layer::Background, Layer::Bottom, Layer::Top] } else { &[Layer::Background, Layer::Bottom] };
-            self.draw_layers(&mut list, head, under);
+            self.draw_layers(&mut list, head, &[Layer::Background]);
+            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], 1.0 - bare);
+            if fullscreen {
+                self.draw_layers(&mut list, head, &[Layer::Top]);
+            }
         } else {
             // The overview comes over the wallpaper as frost, as far as it
-            // has come, and what stands on the wallpaper (Bioma's
-            // organisms) leaves as it does.
+            // has come.
             let s = (self.overview.amount as f32).clamp(0.0, 1.0);
             let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
             self.draw_layers(&mut list, head, &[Layer::Background]);
@@ -1922,7 +1949,7 @@ impl App {
                 frost.alpha = s;
             }
             list.split();
-            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], 1.0 - s);
+            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], 1.0 - bare);
         }
         list.split();
         if !lens.is_none() {
@@ -1946,7 +1973,10 @@ impl App {
     fn draw_windows(&mut self, list: &mut genoma_render::DrawList, head: usize) {
         // `shifted` takes away: the head's origin goes to its corner.
         let o = self.heads[head].origin;
-        let scene = self.scene.draw_list(1.0);
+        // The scratchpads' windows drawn apart, cut to their plate: one
+        // scrolled past it does not show outside it.
+        let pad_windows: std::collections::HashSet<NodeId> = self.all_pad_nodes().into_iter().filter(|n| *n != self.pad_plate).collect();
+        let scene = self.scene.draw_list_without(1.0, &pad_windows);
         // The scratchpad's glass over a room with nothing under it: the
         // scene frosts only what it draws itself, so Stroma frosts the
         // wallpaper there.
@@ -1955,8 +1985,7 @@ impl App {
         {
             let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
             let (sigma, filter) = self.shell_glass();
-            let radius = self.look.radius + self.space.settings.gap as f32;
-            crate::feed::backdrop(list, [w, h], r, radius, sigma, filter, 0x0bad_0000 | head as u64);
+            crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0bad_0000 | head as u64);
             list.split();
         }
         let crossing = self.crossing_over(head);
@@ -1966,6 +1995,29 @@ impl App {
             list.append(scene.clone().shifted(o.0, o.1));
             for (shift, cut) in crossing {
                 let mut part = scene.clone().shifted(shift.0, shift.1);
+                cut_to(&mut part, cut);
+                list.split();
+                list.append(part);
+            }
+        }
+        if !pad_windows.is_empty()
+            && let Some(r) = self.pad_plate_on(head)
+        {
+            let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+            // On the side the plate goes on past the screen, cut where
+            // its windows' area ends: none peeks in at the screen's edge.
+            let i = crate::scratchpad::PAD_INSET;
+            let area = self.space.pad_area(self.heads[head].monitor, true);
+            let (aw, ah) = area.map_or((r[2], r[3]), |a| (a.w as f32, a.h as f32));
+            let cut = if self.pad_from_bottom(head) {
+                [r[0] + i, r[1] + i, r[0] + r[2] - i, r[1] + ah]
+            } else {
+                [r[0] + r[2] - aw, r[1] + i, r[0] + r[2] - i, r[1] + r[3] - i]
+            };
+            let cut = [cut[0].max(0.0), cut[1].max(0.0), cut[2].min(w), cut[3].min(h)];
+            if cut[0] < cut[2] && cut[1] < cut[3] {
+                let others: std::collections::HashSet<NodeId> = self.stacked.iter().copied().filter(|n| !pad_windows.contains(n)).collect();
+                let mut part = self.scene.draw_list_without(1.0, &others).shifted(o.0, o.1);
                 cut_to(&mut part, cut);
                 list.split();
                 list.append(part);

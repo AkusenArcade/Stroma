@@ -56,6 +56,13 @@ impl Space {
         self.pad_monitor()
     }
 
+    /// Hidden, the scratchpad moved to wait past another monitor's edge.
+    pub fn set_pad_home(&mut self, monitor: MonitorId) {
+        if self.pads.on.is_none() && self.monitor(monitor).is_some() {
+            self.pads.home = Some(monitor);
+        }
+    }
+
     /// Where a scratchpad stands over a monitor's shown room, on the plane:
     /// shown, or hidden past the edge it comes from. Its edges are where a
     /// room's windows have theirs, a gap in from the room's, so its own

@@ -2,7 +2,9 @@
 //! its windows over the room and over a fullscreen game, on a plate of
 //! their own that slides in from the edge with them. Shown over a game
 //! that holds the pointer, it takes the pointer away (as Mod+Escape does);
-//! hidden again, the game has it back without a click.
+//! hidden again, the game has it back without a click. Its plate goes on
+//! past the screen's edge it comes from, and its windows are cut to it.
+//! A press outside it hides it.
 
 use genoma_scene::{Kind, NodeId, Prop, Role, Scene, Value};
 use smithay::wayland::pointer_constraints::with_pointer_constraint;
@@ -11,6 +13,10 @@ use crate::App;
 
 /// How much of the theme's background the scratchpad's glass holds.
 const PAD_TINT: f32 = 0.6;
+/// How far inside the plate's outline its windows are cut, so a window
+/// scrolled past it leaves the rim whole (Bioma's rule for what fills a
+/// glass).
+pub const PAD_INSET: f32 = 2.0;
 
 /// The plate under the scratchpad's windows, in the scene of windows.
 pub fn new_plate(s: &mut Scene) -> NodeId {
@@ -26,6 +32,13 @@ impl App {
     pub(crate) fn toggle_scratchpad(&mut self) {
         let monitor = self.heads[self.pointer_head()].monitor;
         let showing = self.space.pad_shown() != Some(monitor);
+        if showing && self.space.pad_shown().is_none() && self.space.pad_home() != Some(monitor) {
+            // Hidden past another monitor's edge: it goes past this one's
+            // at once, and comes in from there, not across the screens.
+            self.space.set_pad_home(monitor);
+            self.pad_jumps = true;
+            self.arrange();
+        }
         if showing && self.pointer_held() {
             self.release_pointer();
             self.pad_took_pointer = true;
@@ -50,9 +63,36 @@ impl App {
         with_pointer_constraint(&surface, &pointer, |c| c.is_some_and(|c| c.is_active()))
     }
 
+    /// Whether the scratchpad comes from the bottom of a head (a screen
+    /// taller than wide), not from its left.
+    pub(crate) fn pad_from_bottom(&self, head: usize) -> bool {
+        self.heads[head].size.1 > self.heads[head].size.0
+    }
+
+    /// How far the plate goes on past the edge of the screen it comes
+    /// from, beyond its windows' area: that edge and its corners are never
+    /// seen, at rest nor drawn back in the overview.
+    pub(crate) fn pad_reach(&self, head: usize) -> f32 {
+        let Some(area) = self.space.pad_area(self.heads[head].monitor, true) else { return 0.0 };
+        let view = self.view(head);
+        let corners = 2.0 * self.look.radius;
+        let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+        let (edge, length, across) = if self.pad_from_bottom(head) {
+            (h - (area.y + area.h - view.y) as f32, h, area.h as f32)
+        } else {
+            ((area.x - view.x) as f32, w, area.w as f32)
+        };
+        let at_rest = edge + corners;
+        match self.drawn_back(head) {
+            Some(full) => at_rest.max(crate::overview::pad_far_edge(length, across, full.z) / full.z - across + corners),
+            None => at_rest,
+        }
+    }
+
     /// The plate where the scratchpad stands: shown, or past its edge,
     /// moving as its windows do. Frosted glass, its edges where a room's
-    /// windows have theirs, its corners round its windows' a gap inside.
+    /// windows have theirs but the one it comes from, which goes on past
+    /// the screen's; its corners the windows'.
     pub(crate) fn place_pad_plate(&mut self, timing: Option<genoma_core::timing::Timing>) {
         let Some(monitor) = self.space.pad_home() else { return };
         let Some(head) = self.heads.iter().position(|h| h.monitor == monitor) else { return };
@@ -61,7 +101,8 @@ impl App {
         let view = self.view(head);
         let o = self.heads[head].origin;
         let look = self.look;
-        let gap = self.space.settings.gap as f32;
+        let reach = self.pad_reach(head);
+        let from_bottom = self.pad_from_bottom(head);
         // STROMA_NO_GLASS: for measuring what the frost costs.
         let sigma = if std::env::var_os("STROMA_NO_GLASS").is_some() { 0.0 } else { self.shell_glass().0 };
         let n = self.pad_plate;
@@ -71,12 +112,13 @@ impl App {
         let mut fill = look.ring;
         fill[3] = PAD_TINT;
         let _ = s.set(n, Prop::Fill, Value::Color(fill), None);
-        let _ = s.set(n, Prop::Radius, Value::Number(look.radius + gap), None);
+        let _ = s.set(n, Prop::Radius, Value::Number(look.radius), None);
         let _ = s.set(n, Prop::BackdropBlur, Value::Number(sigma), None);
         let _ = s.set(n, Prop::RimTop, Value::Color(look.ring_from), None);
         let _ = s.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
         let (x, y) = (o.0 + (area.x - view.x) as f32, o.1 + (area.y - view.y) as f32);
-        for (p, v) in [(Prop::OffsetX, x), (Prop::OffsetY, y), (Prop::Width, area.w as f32), (Prop::Height, area.h as f32)] {
+        let (x, w, h) = if from_bottom { (x, area.w as f32, area.h as f32 + reach) } else { (x - reach, area.w as f32 + reach, area.h as f32) };
+        for (p, v) in [(Prop::OffsetX, x), (Prop::OffsetY, y), (Prop::Width, w), (Prop::Height, h)] {
             let _ = s.set(n, p, Value::Number(v), g);
         }
         let _ = s.set(n, Prop::Present, Value::Bool(true), None);
@@ -90,6 +132,11 @@ impl App {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let r = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
         (r[0] < w && r[1] < h && r[0] + r[2] > 0.0 && r[1] + r[3] > 0.0 && e[2] > 0.0).then_some(r)
+    }
+
+    /// Whether a point of a head's screen is on the scratchpad's plate.
+    pub(crate) fn on_pad_plate(&self, head: usize, x: f64, y: f64) -> bool {
+        self.pad_plate_on(head).is_some_and(|r| (x as f32) >= r[0] && (y as f32) >= r[1] && (x as f32) < r[0] + r[2] && (y as f32) < r[1] + r[3])
     }
 
     /// The scene's nodes that are the scratchpad shown (or that would be):
