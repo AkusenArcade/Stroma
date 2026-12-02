@@ -1906,12 +1906,27 @@ impl App {
         // A fullscreen window covers the bars (the top layer), not what
         // is over everything (the overlay).
         let fullscreen = self.fullscreen_on(head) && lens.is_none();
-        let under: &[Layer] = if fullscreen { &[Layer::Background, Layer::Bottom, Layer::Top] } else { &[Layer::Background, Layer::Bottom] };
-        self.draw_layers(&mut list, head, under);
+        if lens.is_none() {
+            let under: &[Layer] = if fullscreen { &[Layer::Background, Layer::Bottom, Layer::Top] } else { &[Layer::Background, Layer::Bottom] };
+            self.draw_layers(&mut list, head, under);
+        } else {
+            // The overview comes over the wallpaper as frost, as far as it
+            // has come, and what stands on the wallpaper (Bioma's
+            // organisms) leaves as it does.
+            let s = (self.overview.amount as f32).clamp(0.0, 1.0);
+            let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+            self.draw_layers(&mut list, head, &[Layer::Background]);
+            list.split();
+            crate::feed::backdrop(&mut list, [w, h], [0.0, 0.0, w, h], 0.0, crate::overview::FROST, genoma_render::Image::NO_FILTER, 0x0e0e_0000 | head as u64);
+            if let Some(frost) = list.images.last_mut() {
+                frost.alpha = s;
+            }
+            list.split();
+            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], 1.0 - s);
+        }
         list.split();
         if !lens.is_none() {
-            let scene = self.scene.draw_list(lens.z);
-            self.draw_overview(&mut list, head, &scene, lens);
+            self.draw_overview(&mut list, head, lens);
         } else {
             self.draw_windows(&mut list, head);
         }
@@ -1932,6 +1947,18 @@ impl App {
         // `shifted` takes away: the head's origin goes to its corner.
         let o = self.heads[head].origin;
         let scene = self.scene.draw_list(1.0);
+        // The scratchpad's glass over a room with nothing under it: the
+        // scene frosts only what it draws itself, so Stroma frosts the
+        // wallpaper there.
+        if !scene.groups.iter().any(|g| g.live)
+            && let Some(r) = self.pad_plate_on(head)
+        {
+            let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+            let (sigma, filter) = self.shell_glass();
+            let radius = self.look.radius + self.space.settings.gap as f32;
+            crate::feed::backdrop(list, [w, h], r, radius, sigma, filter, 0x0bad_0000 | head as u64);
+            list.split();
+        }
         let crossing = self.crossing_over(head);
         if crossing.is_empty() {
             list.append(scene.shifted(o.0, o.1));

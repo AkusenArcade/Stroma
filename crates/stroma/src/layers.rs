@@ -198,6 +198,16 @@ impl App {
     /// A head's layer surfaces of these layers drawn onto `list` (the
     /// head's own coordinates), in order.
     pub fn draw_layers(&self, list: &mut DrawList, head: usize, which: &[Layer]) {
+        self.draw_layers_faded(list, head, which, 1.0);
+    }
+
+    /// The same, faded to `alpha`: each surface drawn whole into a picture
+    /// of its own and laid at that alpha, its glass with it, so what
+    /// overlaps inside it does not show through itself. Not at all at 0.
+    pub fn draw_layers_faded(&self, list: &mut DrawList, head: usize, which: &[Layer], alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
         let h = &self.heads[head];
         let viewport = [h.size.0 as f32, h.size.1 as f32];
         let map = layer_map_for_output(&h.output);
@@ -206,6 +216,11 @@ impl App {
                 let Some(geo) = map.layer_geometry(layer) else { continue };
                 let (gx, gy) = (geo.loc.x as f32, geo.loc.y as f32);
                 let id = layer.wl_surface().id();
+                // The glass goes on `list` itself, where it reads what is
+                // under it; the surface on `part` when it fades.
+                let frosts = list.images.len();
+                let mut part = DrawList::default();
+                let fading = alpha < 1.0;
                 if let Some(shown) = self.scene_protocol.shown.get(&id) {
                     // STROMA_NO_GLASS: for measuring what the frost costs.
                     let blurs = if std::env::var_os("STROMA_NO_GLASS").is_some() { &[][..] } else { &shown.blurs[..] };
@@ -218,6 +233,7 @@ impl App {
                         crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], sigma, filter, name);
                     }
                     list.split();
+                    let out = if fading { &mut part } else { &mut *list };
                     // `shifted` takes away: the list's corner goes to the surface's.
                     let mut own = shown.list.clone().shifted(-gx, -gy);
                     let bounds = [gx.max(0.0), gy.max(0.0), (gx + geo.size.w as f32).min(viewport[0]), (gy + geo.size.h as f32).min(viewport[1])];
@@ -232,38 +248,70 @@ impl App {
                             ("stroma still surface", shown.fingerprint, bounds.map(f32::to_bits)).hash(&mut h);
                             h.finish() | (1 << 63)
                         };
-                        list.groups.append(&mut own.groups);
-                        list.groups.push(Group { key, list: own, bounds, sigma: 0.0, passes: Vec::new(), live: false });
-                        list.push_image(Image {
-                            key,
-                            pixels: Default::default(),
-                            width: (bounds[2] - bounds[0]) as u32,
-                            height: (bounds[3] - bounds[1]) as u32,
-                            origin: [bounds[0], bounds[1]],
-                            size: [bounds[2] - bounds[0], bounds[3] - bounds[1]],
-                            uv: [0.0, 0.0, 1.0, 1.0],
-                            radius: 0.0,
-                            alpha: 1.0,
-                            clip: Rect::NO_CLIP,
-                            fade: [0.0; 4],
-                            transform: Rect::IDENTITY,
-                            filter: Image::NO_FILTER,
-                            mask: None,
-                            blend: 0,
-                        });
+                        out.groups.append(&mut own.groups);
+                        out.groups.push(Group { key, list: own, bounds, sigma: 0.0, passes: Vec::new(), live: false });
+                        out.push_image(picture(key, bounds, 1.0));
                     } else {
-                        list.append(own);
+                        out.append(own);
                     }
                 } else if let Some(parts) = self.layer_parts.get(&id) {
                     if self.frost(list, &id, (gx, gy), viewport) {
                         list.split();
                     }
+                    let out = if fading { &mut part } else { &mut *list };
                     for p in parts {
-                        crate::popups::push_part(list, p, (gx, gy));
+                        crate::popups::push_part(out, p, (gx, gy));
                     }
                 }
-                self.draw_popups(list, layer.wl_surface(), (gx as f64, gy as f64), head);
+                let out = if fading { &mut part } else { &mut *list };
+                self.draw_popups(out, layer.wl_surface(), (gx as f64, gy as f64), head);
+                if fading {
+                    for frost in &mut list.images[frosts..] {
+                        frost.alpha *= alpha;
+                    }
+                    faded(list, part, alpha, [0.0, 0.0, viewport[0], viewport[1]]);
+                }
             }
         }
     }
+}
+
+/// A picture of a group's, laid where the group was drawn.
+fn picture(key: u64, bounds: [f32; 4], alpha: f32) -> Image {
+    Image {
+        key,
+        pixels: Default::default(),
+        width: (bounds[2] - bounds[0]) as u32,
+        height: (bounds[3] - bounds[1]) as u32,
+        origin: [bounds[0], bounds[1]],
+        size: [bounds[2] - bounds[0], bounds[3] - bounds[1]],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha,
+        clip: Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: Rect::IDENTITY,
+        filter: Image::NO_FILTER,
+        mask: None,
+        blend: 0,
+    }
+}
+
+/// `part` drawn into a picture over `bounds` and laid on `list` at `alpha`;
+/// named by what it draws, so one at rest is drawn once.
+pub fn faded(list: &mut DrawList, mut part: DrawList, alpha: f32, bounds: [f32; 4]) {
+    if part.is_empty() || bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+        return;
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("stroma faded", part.fingerprint(), bounds.map(f32::to_bits)).hash(&mut h);
+        h.finish() | (1 << 63)
+    };
+    // Its own groups are drawn before it, which shows them.
+    list.groups.append(&mut part.groups);
+    list.groups.push(Group { key, list: part, bounds, sigma: 0.0, passes: Vec::new(), live: false });
+    list.split();
+    list.push_image(picture(key, bounds, alpha));
 }

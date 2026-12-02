@@ -10,7 +10,11 @@
 //!
 //! In it the pointer reaches no window: the window under it is lit; a
 //! click focuses it and leaves; a window dragged to another room is sent
-//! there; a click on a room shows it and leaves. Each window has a number,
+//! there; a click on a room shows it and leaves. The scratchpad that holds
+//! windows comes in beside the rooms at their size, a quarter of the
+//! screen; a click on its window shows it there. The wallpaper frosts as
+//! the overview comes, and what stands on it (Bioma's organisms) leaves.
+//! Each window has a number,
 //! and its key focuses it; letters typed find a window by its title or
 //! program, the others dimmed. Leaving by a key focuses the window under
 //! the pointer and brings the pointer onto it where it was, so a file
@@ -32,6 +36,14 @@ const DRAG: f64 = 6.0;
 const ZOOM: f32 = 0.5;
 /// Of a screen, what the line of rooms may cover.
 const FIT: f32 = 0.9;
+/// The wallpaper's frost in the overview, physical pixels.
+pub const FROST: f32 = 28.0;
+/// The field of what is typed: its size and its text's, logical units.
+const FIELD: (f32, f32) = (460.0, 56.0);
+const FIELD_TEXT: f32 = 16.0;
+const FIELD_ICON: f32 = 17.0;
+/// The face Bioma's launcher speaks in.
+const EXPRESSIVE: &str = "IBM Plex Serif";
 
 #[derive(Default)]
 pub struct Overview {
@@ -50,6 +62,9 @@ pub struct Overview {
     pub dragging_data: bool,
     /// The pointer is in a hot corner: staying there does nothing more.
     cornered: bool,
+    /// 0 without a query, 1 with its field whole, on the moving spring.
+    field: f64,
+    field_velocity: f64,
 }
 
 struct Press {
@@ -110,9 +125,15 @@ impl App {
         if s <= 0.0 {
             return Lens::NONE;
         }
+        let Some(full) = self.drawn_back(head) else { return Lens::NONE };
+        Lens { z: 1.0 + (full.z - 1.0) * s, t: (full.t.0 * s, full.t.1 * s) }
+    }
+
+    /// A head's lens with the overview all the way open.
+    fn drawn_back(&self, head: usize) -> Option<Lens> {
         let rooms = self.rooms_on(head);
         if rooms.is_empty() {
-            return Lens::NONE;
+            return None;
         }
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -122,7 +143,46 @@ impl App {
         }
         let z = ZOOM.min(FIT * w / (x1 - x0).max(1.0)).min(FIT * h / (y1 - y0).max(1.0));
         let t = (w / 2.0 - (x0 + x1) / 2.0 * z, h / 2.0 - (y0 + y1) / 2.0 * z);
-        Lens { z: 1.0 + (z - 1.0) * s, t: (t.0 * s, t.1 * s) }
+        Some(Lens { z, t })
+    }
+
+    /// The scratchpad in the overview, on the head its windows are laid
+    /// over, when it holds any: the lens it is drawn through and its
+    /// plate's place on the screen. It goes from where it stands (shown,
+    /// or past its edge) to the rooms' size, in the middle of the strip
+    /// they leave by the edge it comes from.
+    pub(crate) fn pad_lens(&self, head: usize) -> Option<(Lens, [f32; 4])> {
+        let s = (self.overview.amount as f32).clamp(0.0, 1.0);
+        if s <= 0.0 || self.space.pad_home() != Some(self.heads[head].monitor) || !self.pad_holds() {
+            return None;
+        }
+        let e = self.scene.extent(self.pad_plate)?;
+        let o = self.heads[head].origin;
+        let from = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
+        let full = self.drawn_back(head)?;
+        let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+        let (pw, ph) = (from[2] * full.z, from[3] * full.z);
+        let to = if h > w {
+            // From the bottom: under the rooms.
+            let free = (h - h * full.z) / 2.0;
+            [(w - pw) / 2.0, h - free + (free - ph) / 2.0, pw, ph]
+        } else {
+            let free = (w - w * full.z) / 2.0;
+            [((free - pw) / 2.0).max(0.0), (h - ph) / 2.0, pw, ph]
+        };
+        let z = 1.0 + (full.z - 1.0) * s;
+        let at = (from[0] + (to[0] - from[0]) * s, from[1] + (to[1] - from[1]) * s);
+        let lens = Lens { z, t: (at.0 - from[0] * z, at.1 - from[1] * z) };
+        Some((lens, [at.0, at.1, from[2] * z, from[3] * z]))
+    }
+
+    /// The lens a window is drawn through in the overview: the
+    /// scratchpad's for its windows, else its head's.
+    fn lens_of(&self, head: usize, id: WindowId) -> Lens {
+        match self.pad_lens(head) {
+            Some((lens, _)) if self.space.room_of(id) == self.space.pad() => lens,
+            _ => self.lens(head),
+        }
     }
 
     /// A head's rooms as the overview draws them, on its screen.
@@ -139,6 +199,11 @@ impl App {
     /// The window drawn at a point of a head's screen: the topmost whose
     /// frame is there, inside its room's plate.
     fn window_at(&self, head: usize, x: f64, y: f64) -> Option<WindowId> {
+        if let Some((lens, plate)) = self.pad_lens(head)
+            && inside(plate, x as f32, y as f32)
+        {
+            return self.pad_window_at(head, lens, x, y);
+        }
         let room = self.room_at(head, x, y)?;
         let lens = self.lens(head);
         let o = self.heads[head].origin;
@@ -159,6 +224,18 @@ impl App {
             }
         }
         best.map(|(_, id)| id)
+    }
+
+    /// The scratchpad's window drawn at a point of its plate.
+    fn pad_window_at(&self, head: usize, lens: Lens, x: f64, y: f64) -> Option<WindowId> {
+        let o = self.heads[head].origin;
+        let (lx, ly) = lens.local(x as f32, y as f32);
+        let pad = self.space.pad()?;
+        self.windows
+            .iter()
+            .filter(|(id, w)| w.mapped && self.space.room_of(**id) == Some(pad))
+            .find(|(_, w)| self.scene.extent(w.frame.node).is_some_and(|e| inside(e, lx + o.0, ly + o.1)))
+            .map(|(id, _)| *id)
     }
 
     /// The windows with a number, in order: monitor by monitor, room by
@@ -235,7 +312,7 @@ impl App {
         // Where the pointer is on the chosen window, as a share of it.
         let share = to.filter(|id| follow && self.overview.hovered == Some(*id)).and_then(|id| {
             let head = self.pointer_head();
-            let lens = self.lens(head);
+            let lens = self.lens_of(head, id);
             let o = self.heads[head].origin;
             let e = self.scene.extent(self.windows.get(&id)?.frame.node)?;
             let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
@@ -275,51 +352,39 @@ impl App {
         self.backend.redraw();
     }
 
-    /// The overview's spring a step on: whether it still moves.
+    /// The overview's springs a step on, its own and its field's:
+    /// whether they still move.
     pub(crate) fn step_overview(&mut self, now: Instant) -> bool {
         let target = if self.overview.open { 1.0 } else { 0.0 };
+        let field = if self.overview.open && !self.overview.query.is_empty() { 1.0 } else { 0.0 };
         let timing = self.motion.moving;
         let ov = &mut self.overview;
-        if ov.amount == target && ov.velocity == 0.0 {
+        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 {
             ov.last = None;
             return false;
         }
         let dt = ov.last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f64()).min(1.0 / 30.0);
         ov.last = Some(now);
-        match timing.spring {
-            Some(sp) => {
-                let steps = ((dt * 480.0).ceil() as usize).clamp(1, 64);
-                let h = dt / steps as f64;
-                for _ in 0..steps {
-                    let force = -sp.stiffness * (ov.amount - target) - sp.damping * ov.velocity;
-                    ov.velocity += force / sp.mass.max(1e-3) * h;
-                    ov.amount += ov.velocity * h;
-                }
-            }
-            None => {
-                let step = if timing.duration > 0.0 { dt / timing.duration } else { 1.0 };
-                ov.amount = if target > ov.amount { (ov.amount + step).min(target) } else { (ov.amount - step).max(target) };
-                ov.velocity = 0.0;
-            }
-        }
-        if (ov.amount - target).abs() < 1e-3 && ov.velocity.abs() < 1e-2 {
-            ov.amount = target;
-            ov.velocity = 0.0;
-        }
+        spring(&timing, dt, &mut ov.amount, &mut ov.velocity, target);
+        spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
         true
     }
 
     // Input.
 
     /// The pointer in the top left corner of a screen opens the overview,
-    /// once for each time it gets there.
+    /// or closes it, once for each time it gets there.
     /// Not over a fullscreen window: a game holding the pointer in its
     /// corner would open it.
     pub(crate) fn hot_corner(&mut self, lx: f64, ly: f64) {
-        let there = lx < 1.0 && ly < 1.0 && !self.fullscreen_on(self.pointer_head());
+        let there = lx < 1.0 && ly < 1.0 && (self.overview.open || !self.fullscreen_on(self.pointer_head()));
         if there && !self.overview.cornered && !self.lock.is_locked() {
             self.overview.cornered = true;
-            self.open_overview();
+            if self.overview.open {
+                self.leave_overview(None, false);
+            } else {
+                self.open_overview();
+            }
         } else if !there {
             self.overview.cornered = false;
         }
@@ -330,8 +395,10 @@ impl App {
     pub(crate) fn overview_moved(&mut self, x: f64, y: f64) {
         let head = self.head_at(x, y);
         let (lx, ly) = self.heads[head].local(x, y);
+        let pad = self.space.pad();
         if let Some(p) = self.overview.press.as_mut()
             && !p.dragged
+            && p.window.is_none_or(|id| self.space.room_of(id) != pad)
             && ((x - p.at.0).powi(2) + (y - p.at.1).powi(2)).sqrt() > DRAG
         {
             p.dragged = true;
@@ -366,7 +433,7 @@ impl App {
             let window = self.window_at(head, lx, ly);
             let grab = window
                 .and_then(|id| {
-                    let lens = self.lens(head);
+                    let lens = self.lens_of(head, id);
                     let o = self.heads[head].origin;
                     let e = self.scene.extent(self.windows.get(&id)?.frame.node)?;
                     let (px, py) = lens.local(lx as f32, ly as f32);
@@ -441,14 +508,16 @@ impl App {
     // Drawing.
 
     /// A head through the overview's lens: its rooms' plates, the scene of
-    /// windows drawn back and cut to each room, the windows' numbers and
-    /// what is typed over them.
-    pub(crate) fn draw_overview(&mut self, list: &mut DrawList, head: usize, scene: &DrawList, lens: Lens) {
+    /// windows drawn back and cut to each room, the scratchpad beside them,
+    /// the windows' numbers and the field of what is typed.
+    pub(crate) fn draw_overview(&mut self, list: &mut DrawList, head: usize, lens: Lens) {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let o = self.heads[head].origin;
         let plates = self.plates(head);
         let shown = self.space.active_room(self.heads[head].monitor);
         let look = self.look;
+        // The plates come and go with the overview.
+        let s = (self.overview.amount as f32).clamp(0.0, 1.0);
         // The plates, under the windows.
         let mut under = Scene::new(self.fonts.clone());
         let root = under.root();
@@ -464,13 +533,16 @@ impl App {
             let _ = under.set(n, Prop::RimAngle, Value::Number(look.ring_angle), None);
             let _ = under.set(n, Prop::RimTop, Value::Color(if lit { look.ring_from } else { look.ring_to }), None);
             let _ = under.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
+            let _ = under.set(n, Prop::Opacity, Value::Number(s), None);
             nodes.push(n);
         }
         under.set_children(root, &nodes);
         under.layout(Some(w), Some(h));
         list.split();
         list.append(under.draw_list(1.0));
-        // Each room's windows, cut to it.
+        // Each room's windows, cut to it; the scratchpads drawn apart.
+        let pads = self.all_pad_nodes();
+        let scene = self.scene.draw_list_without(lens.z, &pads);
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
         for (_, r) in &plates {
             let cut = [r[0].max(0.0), r[1].max(0.0), (r[0] + r[2]).min(w), (r[1] + r[3]).min(h)];
@@ -482,7 +554,24 @@ impl App {
             list.split();
             list.append(part);
         }
-        // The numbers, and what is typed.
+        // The scratchpad, through a lens of its own, on frost of its own:
+        // drawn alone, its glass has nothing of the scene under it.
+        if let Some((pad, plate)) = self.pad_lens(head) {
+            let cut = [plate[0].max(0.0), plate[1].max(0.0), (plate[0] + plate[2]).min(w), (plate[1] + plate[3]).min(h)];
+            if cut[0] < cut[2] && cut[1] < cut[3] {
+                let (sigma, filter) = self.shell_glass();
+                let radius = (look.radius + self.space.settings.gap as f32) * pad.z;
+                list.split();
+                crate::feed::backdrop(list, [w, h], plate, radius, sigma, filter, 0x0bad_1000 | head as u64);
+                let shown: std::collections::HashSet<_> = self.pad_nodes();
+                let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !shown.contains(n)).collect();
+                let mut part = self.scene.draw_list_without(pad.z, &others).shifted(o.0 * pad.z - pad.t.0, o.1 * pad.z - pad.t.1);
+                crate::app::cut_to(&mut part, cut);
+                list.split();
+                list.append(part);
+            }
+        }
+        // The numbers, and the field of what is typed.
         let mut over = Scene::new(self.fonts.clone());
         let root = over.root();
         let mut nodes = Vec::new();
@@ -498,14 +587,20 @@ impl App {
                 }
                 nodes.push(badge(&mut over, &(i + 1).to_string(), [corner[0] + 10.0, corner[1] + 10.0], look));
             }
-            if !self.overview.query.is_empty() {
-                let text = format!("find  {}", self.overview.query);
-                let n = badge(&mut over, &text, [0.0, 0.0], look);
-                let _ = over.set(n, Prop::Attach, Value::Text("center".into()), None);
-                let _ = over.set(n, Prop::OffsetX, Value::Number(0.0), None);
-                let _ = over.set(n, Prop::OffsetY, Value::Number(-(h / 2.0 - 48.0)), None);
-                nodes.push(n);
+        }
+        // On the screen in focus, in its middle, growing from there.
+        let f = (self.overview.field as f32).clamp(0.0, 1.0);
+        let focused = self.space.active_monitor().is_none_or(|m| m == self.heads[head].monitor);
+        if f > 0.0 && focused {
+            let (fw, fh) = (FIELD.1 + (FIELD.0 - FIELD.1) * f, FIELD.1);
+            let rect = [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh];
+            let (sigma, filter) = self.shell_glass();
+            list.split();
+            crate::feed::backdrop(list, [w, h], rect, look.radius, sigma, filter, 0x0f1e_1d00 | head as u64);
+            if let Some(frost) = list.images.last_mut() {
+                frost.alpha = f;
             }
+            nodes.push(field(&mut over, rect, &self.overview.query, f, look));
         }
         over.set_children(root, &nodes);
         over.layout(Some(w), Some(h));
@@ -513,6 +608,93 @@ impl App {
         list.append(over.draw_list(1.0));
     }
 }
+
+/// A spring's value a step on toward `target` (or the timing's curve's,
+/// without a spring), settled when close.
+fn spring(timing: &genoma_core::timing::Timing, dt: f64, value: &mut f64, velocity: &mut f64, target: f64) {
+    if *value == target && *velocity == 0.0 {
+        return;
+    }
+    match timing.spring {
+        Some(sp) => {
+            let steps = ((dt * 480.0).ceil() as usize).clamp(1, 64);
+            let h = dt / steps as f64;
+            for _ in 0..steps {
+                let force = -sp.stiffness * (*value - target) - sp.damping * *velocity;
+                *velocity += force / sp.mass.max(1e-3) * h;
+                *value += *velocity * h;
+            }
+        }
+        None => {
+            let step = if timing.duration > 0.0 { dt / timing.duration } else { 1.0 };
+            *value = if target > *value { (*value + step).min(target) } else { (*value - step).max(target) };
+            *velocity = 0.0;
+        }
+    }
+    if (*value - target).abs() < 1e-3 && velocity.abs() < 1e-2 {
+        *value = target;
+        *velocity = 0.0;
+    }
+}
+
+/// The field of what is typed, as Bioma's launcher draws its own: glass
+/// with the lit rim, the lens in the theme's light, the words in the
+/// expressive face. `f` how far it has grown; the words only once it has.
+fn field(s: &mut Scene, r: [f32; 4], query: &str, f: f32, look: crate::app::Look) -> genoma_scene::NodeId {
+    let n = s.create(Kind::Capsule, Role::None);
+    set_box(s, n, r);
+    let _ = s.set(n, Prop::Radius, Value::Number(look.radius), None);
+    let mut fill = look.ring;
+    fill[3] = 0.6;
+    let _ = s.set(n, Prop::Fill, Value::Color(fill), None);
+    let _ = s.set(n, Prop::RimTop, Value::Color(look.ring_from), None);
+    let _ = s.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
+    let _ = s.set(n, Prop::Opacity, Value::Number(f), None);
+    let _ = s.set(n, Prop::Clip, Value::Bool(true), None);
+    let _ = s.set(n, Prop::Direction, Value::Text("row".into()), None);
+    let _ = s.set(n, Prop::Align, Value::Text("center".into()), None);
+    let _ = s.set(n, Prop::Justify, Value::Text("start".into()), None);
+    let pad = (r[3] - FIELD_ICON) / 2.0;
+    let _ = s.set(n, Prop::PaddingX, Value::Number(pad), None);
+    let _ = s.set(n, Prop::Gap, Value::Number(12.0), None);
+    s.set_icon_dirs(icon_dirs());
+    let icon = s.create(Kind::Icon, Role::None);
+    let _ = s.set(icon, Prop::Icon, Value::Text("search".into()), None);
+    let _ = s.set(icon, Prop::Width, Value::Number(FIELD_ICON), None);
+    let _ = s.set(icon, Prop::Height, Value::Number(FIELD_ICON), None);
+    // Lit as the rim is at its top, a little less below.
+    let below = std::array::from_fn(|i| look.ring_from[i] + (look.ring_to[i] - look.ring_from[i]) * 0.35);
+    let _ = s.set(icon, Prop::GradientTop, Value::Color(look.ring_from), None);
+    let _ = s.set(icon, Prop::GradientBottom, Value::Color(below), None);
+    s.append(n, icon);
+    if f >= 0.98 {
+        let t = s.create(Kind::Text, Role::None);
+        let _ = s.set(t, Prop::Text, Value::Text(query.to_owned()), None);
+        let _ = s.set(t, Prop::Font, Value::Text(EXPRESSIVE.into()), None);
+        let _ = s.set(t, Prop::FontSize, Value::Number(FIELD_TEXT), None);
+        let _ = s.set(t, Prop::Color, Value::Color(TEXT), None);
+        s.append(n, t);
+    }
+    n
+}
+
+/// Where Stroma's own icons are found: Bioma's drawings it carries
+/// (`icons/`), written out once where a scene can read them.
+fn icon_dirs() -> Vec<std::path::PathBuf> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("stroma-icons");
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(dir.join("search.svg"), include_str!("../icons/search.svg")).ok()?;
+        Some(dir)
+    })
+    .clone()
+    .into_iter()
+    .collect()
+}
+
+/// Light text on the theme's dark glass.
+const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
 
 /// A node placed at a rectangle of its parent's corner.
 fn set_box(s: &mut Scene, n: genoma_scene::NodeId, r: [f32; 4]) {
@@ -544,7 +726,7 @@ fn badge(s: &mut Scene, text: &str, at: [f32; 2], look: crate::app::Look) -> gen
     let t = s.create(Kind::Text, Role::None);
     let _ = s.set(t, Prop::Text, Value::Text(text.to_owned()), None);
     let _ = s.set(t, Prop::FontSize, Value::Number(15.0), None);
-    let _ = s.set(t, Prop::Color, Value::Color([0.92, 0.95, 0.90, 1.0]), None);
+    let _ = s.set(t, Prop::Color, Value::Color(TEXT), None);
     s.append(n, t);
     n
 }

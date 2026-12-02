@@ -418,3 +418,20 @@ fn on_a_tall_screen_the_scratchpad_comes_from_the_bottom() {
     let r = placed(&s, 1).rect;
     assert!(r.y >= 1920.0 / 2.0 - 1.0 && r.y + r.h <= 1920.0, "{r:?}");
 }
+
+#[test]
+fn the_scratchpad_stands_where_the_rooms_windows_do() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    s.toggle_pad(m);
+    let gap = s.settings.gap;
+    let room = placed(&s, 1).rect;
+    let area = s.pad_area(m, true).unwrap();
+    assert_eq!((area.y, area.y + area.h), (room.y, room.y + room.h), "its edges where a room's window has them");
+    assert_eq!(area.x, gap, "a gap in from the screen's edge, as a window is");
+    let p = placed(&s, 2).rect;
+    assert_eq!((p.y, p.y + p.h), (area.y + gap, area.y + area.h - gap), "its windows a gap inside it");
+    assert!(p.h < room.h);
+}

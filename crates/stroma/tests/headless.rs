@@ -1866,6 +1866,48 @@ fn the_top_left_corner_opens_the_overview() {
     s.settle();
     let (_, _, back) = colour_at(&s, RED).unwrap();
     assert_eq!(back, whole, "left");
+    // The corner again opens it, and once more closes it.
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.input(Input::Motion { x: 0.0, y: 0.0 });
+    s.settle();
+    assert!(colour_at(&s, RED).unwrap().2 * 3 < whole, "open again");
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.input(Input::Motion { x: 0.0, y: 0.0 });
+    s.settle();
+    assert_eq!(colour_at(&s, RED).unwrap().2, whole, "closed by the corner");
+}
+
+/// In the overview the scratchpad holding windows comes in beside the
+/// rooms, at their size; a click on its window shows it there.
+#[test]
+fn the_overview_shows_the_scratchpad_beside_the_rooms() {
+    let mut s = Stroma::start();
+    let new = |s: &mut Stroma, colour: &str| {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--colour", colour]);
+        s.settle();
+        s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap()
+    };
+    let a = new(&mut s, "c06040");
+    let b = new(&mut s, "4060c0");
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "hidden");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (bx, by, blue) = colour_at(&s, BLUE).expect("the scratchpad in the overview");
+    let (rx, _, red) = colour_at(&s, RED).unwrap();
+    assert!(bx < rx && bx < 1920.0 / 4.0, "beside the rooms, in the left quarter: {bx} {rx}");
+    let ratio = blue as f64 / red as f64;
+    assert!(ratio > 0.5 && ratio < 1.5, "at the rooms' size: {blue} against {red}");
+    s.input(Input::Motion { x: bx, y: by });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(b), "chosen");
+    let (bx, _, blue_now) = colour_at(&s, BLUE).expect("shown");
+    assert!(bx < 960.0 && blue_now > blue * 3, "the scratchpad shown, whole: {blue_now}");
+    assert!(colour_at(&s, RED).is_some(), "the room under it: {a}");
 }
 
 /// In the overview a window's number focuses it; letters typed find a

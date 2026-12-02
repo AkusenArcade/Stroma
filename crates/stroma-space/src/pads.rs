@@ -51,20 +51,27 @@ impl Space {
         self.pads.on.or(self.pads.home).or_else(|| self.monitors.first().map(|m| m.id))
     }
 
+    /// The monitor a scratchpad's windows are laid over.
+    pub fn pad_home(&self) -> Option<MonitorId> {
+        self.pad_monitor()
+    }
+
     /// Where a scratchpad stands over a monitor's shown room, on the plane:
-    /// shown, or hidden past the edge it comes from.
+    /// shown, or hidden past the edge it comes from. Its edges are where a
+    /// room's windows have theirs, a gap in from the room's, so its own
+    /// windows, a gap in from it, are a little smaller than the room's.
     pub fn pad_area(&self, monitor: MonitorId, shown: bool) -> Option<Rect> {
         let m = self.monitor(monitor)?;
         let room = self.room_rect(m.shown()?)?;
         let u = m.usable;
         let gap = self.settings.gap;
-        let work = Rect::new(room.x + u.x, room.y + u.y, u.w, u.h);
+        let work = Rect::new(room.x + u.x + gap, room.y + u.y + gap, u.w - 2.0 * gap, u.h - 2.0 * gap);
         Some(if m.size.h > m.size.w {
-            let h = work.h * SHARE;
+            let h = (u.h - gap) * SHARE - gap;
             let y = work.y + work.h - h;
-            Rect::new(work.x, if shown { y } else { y + h + 2.0 * gap }, work.w, h)
+            Rect::new(work.x, if shown { y } else { work.y + work.h + 2.0 * gap }, work.w, h)
         } else {
-            let w = work.w * SHARE;
+            let w = (u.w - gap) * SHARE - gap;
             Rect::new(if shown { work.x } else { work.x - w - 2.0 * gap }, work.y, w, work.h)
         })
     }
