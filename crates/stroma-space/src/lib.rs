@@ -37,11 +37,14 @@ pub struct Settings {
     pub column: f64,
     /// Between rooms on the plane: seen only when the camera draws back.
     pub room_gap: f64,
+    /// A scrolling zone with one column shows it in its middle, as niri's
+    /// `always-center-single-column` and Umbriel do.
+    pub centre_single: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { gap: 12.0, column: 0.5, room_gap: 64.0 }
+        Settings { gap: 12.0, column: 0.5, room_gap: 64.0, centre_single: true }
     }
 }
 
@@ -316,7 +319,7 @@ impl Space {
                 let u = m.usable;
                 let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
-                    out.extend(zone.strip.arrange(area, zone.axis, gap).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false }));
+                    out.extend(zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false }));
                 }
                 out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true }));
             }

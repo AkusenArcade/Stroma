@@ -264,11 +264,18 @@ impl Strip {
 
     /// Every window's rectangle inside `area`, the strip scrolled.
     pub fn arrange(&self, area: Rect, axis: Axis, gap: f64) -> Vec<(WindowId, Rect)> {
+        self.arrange_centring(area, axis, gap, false)
+    }
+
+    /// As `arrange`; with `centre_single`, a lone column stands in the
+    /// middle of the zone, wherever it was scrolled.
+    pub fn arrange_centring(&self, area: Rect, axis: Axis, gap: f64, centre_single: bool) -> Vec<(WindowId, Rect)> {
         let (length, across) = axis.along(area);
         let mut out = Vec::new();
+        let alone = centre_single && self.columns.len() == 1;
         for (i, col) in self.columns.iter().enumerate() {
-            let at = self.start_of(i, length, gap) - self.scroll;
             let len = col.width * (length - gap) - gap;
+            let at = if alone { (length - len) / 2.0 } else { self.start_of(i, length, gap) - self.scroll };
             let n = col.windows.len() as f64;
             let each = (across - gap * (n + 1.0)) / n;
             for (row, w) in col.windows.iter().enumerate() {
@@ -308,6 +315,17 @@ mod tests {
         assert_eq!(s.windows().collect::<Vec<_>>(), [1, 3]);
         s.put(2, spot, 0.5);
         assert_eq!(s.windows().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_lone_column_stands_in_the_middle_when_asked() {
+        let s = strip(1);
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        assert_eq!(s.arrange(area, Axis::Horizontal, 10.0)[0].1.x, 10.0, "at the start, unasked");
+        let r = s.arrange_centring(area, Axis::Horizontal, 10.0, true)[0].1;
+        assert_eq!(r.x, (1000.0 - r.w) / 2.0);
+        let two = strip(2);
+        assert_eq!(two.arrange_centring(area, Axis::Horizontal, 10.0, true)[0].1.x, 10.0, "two columns as they are");
     }
 
     #[test]

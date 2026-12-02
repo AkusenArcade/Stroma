@@ -1236,10 +1236,10 @@ fn a_window_opens_on_the_head_the_pointer_is_on() {
     s.settle();
     let left = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
     assert_eq!(s.monitor_of(left), "STROMA-1");
-    // Each shows on its own screen (a column, from the left edge), and
+    // Each shows on its own screen (a lone column, in its middle), and
     // the other's shows nothing of it.
-    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE);
-    assert_eq!(s.pixel_of("STROMA-1", 100.0, 100.0), BLUE);
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-1", 960.0, 540.0), BLUE);
     // The pointer over the right one reaches it: focus follows a press.
     s.input(Input::Motion { x: 2500.0, y: 300.0 });
     s.input(Input::Button { button: 272, pressed: true });
@@ -1292,7 +1292,7 @@ fn locked_every_head_hides_the_session() {
     s.input(Input::Motion { x: 2500.0, y: 300.0 });
     s.client(&["--colour", "c06040"]);
     s.settle();
-    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE);
     // The test client covers the first screen only.
     let lock = s.client(&["--lock", "--colour", "2040a0"]);
     lock.wait_for("locked", Duration::from_secs(5));
@@ -1304,7 +1304,7 @@ fn locked_every_head_hides_the_session() {
     lock.wait_for("unlocked", Duration::from_secs(2));
     s.input(Input::Button { button: 272, pressed: false });
     s.settle();
-    assert_eq!(s.pixel_of("STROMA-2", 100.0, 100.0), ORANGE, "the session back");
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE, "the session back");
 }
 
 /// A window asking to be fullscreen before it is shown, as a game does,
@@ -1780,6 +1780,24 @@ fn the_overview_shows_every_room_and_a_click_chooses() {
     assert!(colour_at(&s, RED).is_none(), "the first room is not shown now");
     let r = rest(&s);
     assert_eq!((r.frames, r.wakeups), (0, 0), "back at rest: {r:?}");
+}
+
+/// A room with one column shows it in the middle of the screen, unless
+/// the config says otherwise; two columns start at the left as before.
+#[test]
+fn a_lone_window_stands_in_the_middle() {
+    let mut s = Stroma::start();
+    let a = s.window();
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let p = place(&s, a);
+    assert!((p[0] + p[2] / 2.0 - 960.0).abs() < 1.0, "in the middle: {p:?}");
+    s.window();
+    assert_eq!(place(&s, a)[0], 12.0, "two columns from the left");
+    // One Stroma at a time: this one ends before the next starts.
+    drop(s);
+    let mut s = Stroma::start_config("[layout]\ncenter-single-column = false\n");
+    let a = s.window();
+    assert_eq!(s.windows().into_iter().find(|w| w.id == a).unwrap().place[0], 12.0, "asked not to");
 }
 
 /// The pointer moved into a screen's top left corner opens the overview;

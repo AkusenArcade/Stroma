@@ -88,11 +88,14 @@ pub struct Layout {
     /// A new column's width, as a share of the screen.
     pub column: f64,
     pub room_gap: f64,
+    /// A room with a single column shows it in the middle of the screen
+    /// (niri's `always-center-single-column`); false keeps it at the start.
+    pub center_single_column: bool,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
-        Layout { gap: 12.0, column: 0.5, room_gap: 64.0 }
+        Layout { gap: 12.0, column: 0.5, room_gap: 64.0, center_single_column: true }
     }
 }
 

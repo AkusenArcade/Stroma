@@ -295,7 +295,7 @@ impl App {
         protocols: crate::protocols::Protocols,
     ) -> App {
         let c = config.config();
-        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap });
+        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column });
         let scene = Scene::new(fonts.clone());
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
@@ -462,6 +462,7 @@ impl App {
         self.space.settings.gap = c.layout.gap;
         self.space.settings.column = c.layout.column;
         self.space.settings.room_gap = c.layout.room_gap;
+        self.space.settings.centre_single = c.layout.center_single_column;
         if let Some(k) = self.server.seat.get_keyboard()
             && let Err(e) = k.set_xkb_config(self, crate::server::xkb(&c.input.keyboard))
         {
