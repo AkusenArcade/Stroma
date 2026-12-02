@@ -235,6 +235,8 @@ pub struct App {
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     /// The pointer is on the monitors' cursor planes, not in the frames.
     pub cursor_on_planes: bool,
+    /// The picture a drag of data carries (crate::dnd).
+    pub(crate) drag_icon: crate::dnd::DragIcon,
     /// X11 programs: Xwayland's window manager, xwayland-shell, and what
     /// Stroma keeps of them (crate::xwayland).
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -383,6 +385,7 @@ impl App {
             workspaces: Default::default(),
             syncobj,
             cursor_on_planes: false,
+            drag_icon: Default::default(),
             xwm: None,
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<App>(&server_handle),
             x11: Default::default(),
@@ -485,6 +488,10 @@ impl App {
         self.bind_keys();
         self.apply_numlock();
         self.cursor.configure(&c.input.cursor);
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.shade(id);
+        }
         for i in 0..self.heads.len() {
             self.declare_rooms(i);
         }
@@ -560,6 +567,31 @@ impl App {
         let _ = s.set(f.ring, Prop::Present, Value::Bool(!full && look.ring_width > 0.0), None);
         col(s, f.ring, Prop::RimTop, if lit { look.ring_from } else { look.ring });
         col(s, f.ring, Prop::RimBottom, if lit { look.ring_to } else { look.ring });
+        self.shade(id);
+    }
+
+    /// A window's opacity as the config says, with the focus (lit) or
+    /// without, a program's rule first; whole when fullscreen. The scene
+    /// multiplies each picture's alpha, so the frame's dark ground under
+    /// them goes while the window is see-through: else it would show
+    /// through instead of what is behind.
+    fn shade(&mut self, id: WindowId) {
+        let Some(win) = self.windows.get(&id) else { return };
+        let (f, full) = (win.frame, win.fullscreen);
+        let lit = self.lit == Some(id);
+        let c = self.config.config();
+        let opacity = if full {
+            1.0
+        } else if lit {
+            let (title, app_id) = win.toplevel.title_and_app();
+            c.rules.iter().rev().filter(|r| r.matches(&app_id, &title)).find_map(|r| r.opacity).unwrap_or(c.window.opacity_focused)
+        } else {
+            c.window.opacity_unfocused
+        };
+        let opacity = opacity.clamp(0.0, 1.0) as f32;
+        let s = &mut self.scene;
+        num(s, f.content, Prop::Opacity, opacity, None);
+        col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
     }
 
     /// The focused window's ring lit, the one lit before put out: only
@@ -656,7 +688,9 @@ impl App {
 
     /// A window's title or program changed: the list of windows told.
     pub fn retitled(&mut self, surface: &WlSurface) {
-        if self.window_of(surface).is_some_and(|id| self.windows[&id].mapped) {
+        if let Some(id) = self.window_of(surface).filter(|id| self.windows[id].mapped) {
+            // A program's rule may find it now.
+            self.shade(id);
             let (title, app_id) = self.title_of(surface);
             self.list_window(surface, &title, &app_id);
         }
@@ -963,6 +997,7 @@ impl App {
             win.mapped = true;
             let (title, app_id) = self.title_of(root);
             self.list_window(root, &title, &app_id);
+            self.shade(id);
             let win = self.windows.get_mut(&id).expect("found above");
             self.opening.insert(id);
             // Nothing appears from nowhere: it grows from the pointer.
@@ -1241,8 +1276,10 @@ impl App {
             return;
         }
         // The pointer is Stroma's to draw: it moved, its cursor plane goes
-        // with it, or else a frame shows it.
-        if !self.place_cursor() && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden) {
+        // with it, or else a frame shows it; a drag's picture is always the
+        // frame's.
+        let planes = self.place_cursor();
+        if (!planes && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden)) || self.drag_icon.surface().is_some() {
             self.layers_dirty = true;
             self.backend.redraw();
         }
@@ -1419,7 +1456,7 @@ impl App {
             if layer.is_none() && self.space.pad_shown().is_some() {
                 if !self.on_pad_plate(head, lx, ly) {
                     self.suppressed_buttons.insert(button);
-                    self.toggle_scratchpad();
+                    self.hide_scratchpad();
                     self.arrange();
                     return;
                 }
@@ -1625,6 +1662,7 @@ impl App {
             Action::LeaveColumn(side) => self.space.leave_column(side as isize),
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
+            Action::ZoomOverview(by) => self.zoom_overview(by),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::SendToScratchpad => {
                 self.space.send_to_pad();
@@ -1929,7 +1967,7 @@ impl App {
         // is over everything (the overlay).
         let fullscreen = self.fullscreen_on(head) && lens.is_none();
         // What stands on the wallpaper (Bioma's organisms) leaves quickly
-        // as the overview comes, and comes back once it has left.
+        // as the overview comes, and comes back as it leaves.
         let bare = (self.overview.bare as f32).clamp(0.0, 1.0);
         if lens.is_none() {
             self.draw_layers(&mut list, head, &[Layer::Background]);
@@ -1960,6 +1998,7 @@ impl App {
         let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
         self.draw_layers(&mut list, head, over);
         self.draw_fed(&mut list, head);
+        self.draw_drag_icon(&mut list, head);
         if cursor {
             self.draw_cursor(&mut list, head);
         }
@@ -2141,7 +2180,10 @@ impl App {
     /// A head's frame drawn where its backend shows it.
     fn draw_head(&mut self, head: usize, now: Instant) {
         let cursor = !self.cursor_on_planes;
+        let started = Instant::now();
         let list = self.composed(head, cursor);
+        let pace = &mut self.heads[head].pace;
+        pace.compose = pace.compose.max(started.elapsed());
         let (w, h) = self.heads[head].size;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();
@@ -2223,6 +2265,7 @@ impl App {
         }
         self.lay_out_windows();
         for &head in &drawn {
+            self.heads[head].pace.moving = motion.moving;
             self.forget_popup_places_of(head);
             self.draw_head(head, now);
             self.heads[head].pending = false;
@@ -2286,6 +2329,12 @@ impl App {
         let outputs: Vec<smithay::output::Output> = drawn.iter().map(|&i| self.heads[i].output.clone()).collect();
         for (output, lock) in self.lock.surfaces().into_iter().filter(|(o, _)| outputs.contains(o)) {
             send_frames_surface_tree(&lock, &output, time, None, |_, _| Some(output.clone()));
+        }
+        if let Some(s) = self.drag_icon.surface()
+            && drawn.contains(&self.pointer_head())
+        {
+            let output = self.heads[self.pointer_head()].output.clone();
+            send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
         }
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status
             && drawn.contains(&self.pointer_head())

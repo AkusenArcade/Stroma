@@ -34,6 +34,13 @@ fi
 
 bin="${STROMA_BIN:-$(command -v stroma)}"
 [ -n "$bin" ] || bin="$HOME/.cache/stroma-target/release/stroma"
+# What runs inside asks `stroma` for things (Bioma's Settings: the binds,
+# the config): the binary run is the one found, also when it is not on
+# the PATH ("g.process stroma: No such file or directory", 2026-12-02).
+case ":$PATH:" in
+    *":${bin%/*}:"*) ;;
+    *) export PATH="${bin%/*}:$PATH" ;;
+esac
 # The log where try-bioma keeps its own: the journal, tagged stroma.
 if command -v systemd-cat >/dev/null 2>&1; then
     exec systemd-cat -t stroma "$bin" --session

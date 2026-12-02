@@ -7,6 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
+//!                      [--drag]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
@@ -39,7 +40,9 @@
 //! in a commit of its own, as a launcher does when its field takes the
 //! keys; the keyboard is listened to whatever the shell: `keys` when it
 //! enters the surface, `keys gone` when it leaves. `--fullscreen` asks for
-//! the window fullscreen before its first commit, as a game does.
+//! the window fullscreen before its first commit, as a game does. With
+//! `--drag` a press on the window drags text from it, a 48 × 48 square of
+//! its colour as the icon, 10 units up and left of the pointer (`dragging`).
 //!
 //! `--x11` is an X11 window instead (on DISPLAY, through Xwayland): one
 //! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
@@ -165,7 +168,28 @@ impl<I: smithay_client_toolkit::reexports::client::Proxy> smithay_client_toolkit
     fn event(&self, _: &mut Client, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<Client>) {}
 }
 
+use smithay_client_toolkit::reexports::client::protocol::{
+    wl_data_device::WlDataDevice, wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
+};
+
+/// User data for `--drag`'s data device: the offers it is told of are
+/// made and let be.
+struct Drags;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<WlDataDevice, Client> for Drags {
+    fn event(&self, _: &mut Client, _: &WlDataDevice, _: <WlDataDevice as smithay_client_toolkit::reexports::client::Proxy>::Event, _: &Connection, _: &QueueHandle<Client>) {}
+
+    fn event_created_child(_: u16, qh: &QueueHandle<Client>) -> std::sync::Arc<dyn smithay_client_toolkit::reexports::client::backend::ObjectData> {
+        qh.make_data::<WlDataOffer, _>(Ignore)
+    }
+}
+
+/// `--drag`'s icon: a square of this side, in this colour.
+const DRAG_ICON: u32 = 48;
+
 struct Client {
+    /// `--drag`: a press starts a drag of text carrying a square icon.
+    drag: Option<WlDataDeviceManager>,
     registry: RegistryState,
     outputs: OutputState,
     shm: Shm,
@@ -535,6 +559,7 @@ fn main() {
         }),
         keyboard: None,
         presentation: args.iter().any(|a| a == "--presentation").then(|| globals.bind(&qh, 1..=1, Ignore).expect("wp_presentation")),
+        drag: args.iter().any(|a| a == "--drag").then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
         hold: args.iter().any(|a| a == "--lock-pointer").then(|| {
             (
                 globals.bind(&qh, 1..=1, Ignore).expect("zwp_pointer_constraints_v1"),
@@ -732,6 +757,29 @@ impl Client {
 }
 
 impl Client {
+    /// `--drag`: text dragged from the window, a square in the window's
+    /// colour as its icon, its corner 10 units left of and above the
+    /// pointer (`wl_surface.offset`). Says `dragging`.
+    fn start_drag(&mut self, qh: &QueueHandle<Client>, serial: u32) {
+        let (Some(manager), Some(seat)) = (self.drag.as_ref(), self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer))) else { return };
+        let device = manager.get_data_device(&seat, qh, Drags);
+        let source = manager.create_data_source(qh, Ignore);
+        source.offer("text/plain".into());
+        source.set_actions(smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction::Copy);
+        let icon = self.compositor.create_surface(qh);
+        let side = DRAG_ICON as i32;
+        let (buffer, canvas) = self.pool.create_buffer(side, side, side * 4, wl_shm::Format::Argb8888).expect("a buffer");
+        for px in canvas.chunks_exact_mut(4) {
+            px.copy_from_slice(&[self.colour[2], self.colour[1], self.colour[0], 0xff]);
+        }
+        buffer.attach_to(&icon).expect("attached");
+        icon.offset(-10, -10);
+        icon.damage_buffer(0, 0, side, side);
+        device.start_drag(Some(&source), self.shell.wl_surface(), Some(&icon), serial);
+        icon.commit();
+        println!("dragging");
+    }
+
     fn open_popup(&mut self, qh: &QueueHandle<Client>, grab: Option<(&wl_seat::WlSeat, u32)>) {
         use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity};
         let (Some((w, h)), Shell::Window(window)) = (self.popup_wanted.take(), &self.shell) else { return };
@@ -825,6 +873,9 @@ impl PointerHandler for Client {
                 && &e.surface == self.shell.wl_surface()
             {
                 println!("pressed");
+                if self.drag.is_some() {
+                    self.start_drag(qh, serial);
+                }
                 if self.grab && self.popup.is_none() && self.popup_wanted.is_some() {
                     let seat = self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer));
                     let _ = pointer;

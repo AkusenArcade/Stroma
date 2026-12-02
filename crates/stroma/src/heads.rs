@@ -85,6 +85,8 @@ pub struct Head {
     /// The presentation feedback of what its last frame drew, told when
     /// that frame is on screen (crate::presentation).
     pub feedback: Option<smithay::desktop::utils::OutputPresentationFeedback>,
+    /// Its frames' pace while Stroma's motion moves (crate::presentation).
+    pub pace: crate::presentation::Pace,
     /// The surfaces its last frame drew: their FIFO barriers are let go
     /// when that frame is on screen.
     pub shown: Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
@@ -183,6 +185,7 @@ impl App {
             pending: true,
             frames: 0,
             feedback: None,
+            pace: Default::default(),
             shown: Vec::new(),
         };
         head.set_mode();

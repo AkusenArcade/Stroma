@@ -22,6 +22,8 @@ pub const PICKABLE: &[&str] = &[
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
+    "zoom-overview -1",
+    "zoom-overview 1",
     "toggle-scratchpad",
     "send-to-scratchpad",
     "center-column",
@@ -137,6 +139,10 @@ pub enum Action {
     SendToMonitor(i32),
     /// Every room of every monitor seen at once, or back.
     ToggleOverview,
+    /// The overview drawn further back (1) or nearer (-1), a notch: past
+    /// niri's distance until every room fits, opened by the first notch
+    /// back and left by a notch nearer than niri's.
+    ZoomOverview(i32),
     /// The scratchpad shown over the monitor the pointer is on, or hidden.
     ToggleScratchpad,
     /// The targets into the scratchpad, or out of it to the room shown.
@@ -173,6 +179,7 @@ impl Action {
             Action::LeaveColumn(_) => "leave-column",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
+            Action::ZoomOverview(_) => "zoom-overview",
             Action::ToggleScratchpad => "toggle-scratchpad",
             Action::SendToScratchpad => "send-to-scratchpad",
             Action::CycleWidth => "cycle-width",
@@ -202,7 +209,8 @@ impl fmt::Display for Action {
             | Action::LeaveColumn(n)
             | Action::ResizeColumn(n)
             | Action::FocusMonitor(n)
-            | Action::SendToMonitor(n) => write!(f, " {n}"),
+            | Action::SendToMonitor(n)
+            | Action::ZoomOverview(n) => write!(f, " {n}"),
             Action::GoToRoom(n) | Action::TakeToRoom(n) => write!(f, " {n}"),
             _ => Ok(()),
         }
@@ -263,6 +271,7 @@ impl FromStr for Action {
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
+            "zoom-overview" => Ok(Action::ZoomOverview(by()?)),
             "toggle-scratchpad" => none(Action::ToggleScratchpad),
             "send-to-scratchpad" => none(Action::SendToScratchpad),
             "cycle-width" => none(Action::CycleWidth),

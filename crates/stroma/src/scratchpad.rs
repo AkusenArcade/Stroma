@@ -13,6 +13,11 @@ use crate::App;
 
 /// How much of the theme's background the scratchpad's glass holds.
 const PAD_TINT: f32 = 0.6;
+/// The plate's shadow: very diffuse, so it reads as a layer over the
+/// rooms (Akusen's wish), deeper than Bioma's `--shadow-float`.
+const PAD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
+const PAD_SHADOW_Y: f32 = 16.0;
+const PAD_SHADOW_BLUR: f32 = 220.0;
 /// How far inside the plate's outline its windows are cut, so a window
 /// scrolled past it leaves the rim whole (Bioma's rule for what fills a
 /// glass).
@@ -31,6 +36,22 @@ impl App {
     /// Shown over the monitor the pointer is on, or hidden.
     pub(crate) fn toggle_scratchpad(&mut self) {
         let monitor = self.heads[self.pointer_head()].monitor;
+        // Shown over another monitor: it leaves that one at once, and
+        // comes in from this one's edge, not across the screens.
+        if let Some(other) = self.space.pad_shown().filter(|m| *m != monitor) {
+            self.space.toggle_pad(other);
+        }
+        self.toggle_scratchpad_on(monitor);
+    }
+
+    /// The scratchpad hidden, wherever it is shown: a press outside it.
+    pub(crate) fn hide_scratchpad(&mut self) {
+        if let Some(monitor) = self.space.pad_shown() {
+            self.toggle_scratchpad_on(monitor);
+        }
+    }
+
+    fn toggle_scratchpad_on(&mut self, monitor: stroma_space::MonitorId) {
         let showing = self.space.pad_shown() != Some(monitor);
         if showing && self.space.pad_shown().is_none() && self.space.pad_home() != Some(monitor) {
             // Hidden past another monitor's edge: it goes past this one's
@@ -114,8 +135,11 @@ impl App {
         let _ = s.set(n, Prop::Fill, Value::Color(fill), None);
         let _ = s.set(n, Prop::Radius, Value::Number(look.radius), None);
         let _ = s.set(n, Prop::BackdropBlur, Value::Number(sigma), None);
-        let _ = s.set(n, Prop::RimTop, Value::Color(look.ring_from), None);
-        let _ = s.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
+        // No outline (there are enough of them): a layer over the rooms by
+        // its shadow, Bioma's floating one.
+        let _ = s.set(n, Prop::Shadow, Value::Color(PAD_SHADOW), None);
+        let _ = s.set(n, Prop::ShadowY, Value::Number(PAD_SHADOW_Y), None);
+        let _ = s.set(n, Prop::ShadowBlur, Value::Number(PAD_SHADOW_BLUR), None);
         let (x, y) = (o.0 + (area.x - view.x) as f32, o.1 + (area.y - view.y) as f32);
         let (x, w, h) = if from_bottom { (x, area.w as f32, area.h as f32 + reach) } else { (x - reach, area.w as f32 + reach, area.h as f32) };
         for (p, v) in [(Prop::OffsetX, x), (Prop::OffsetY, y), (Prop::Width, w), (Prop::Height, h)] {

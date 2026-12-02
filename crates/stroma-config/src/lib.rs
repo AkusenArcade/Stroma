@@ -23,6 +23,7 @@ pub mod edit;
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
     pub layout: Layout,
+    pub window: Window,
     pub input: Input,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
@@ -71,6 +72,11 @@ pub struct Rule {
     /// Width and height, logical units (floating windows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
+    /// Its opacity while it has the focus, 0 to 1, over `[window]`'s
+    /// (niri's and Umbriel's way: a program's rule leaves the unfocused
+    /// opacity to every window's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 impl Rule {
@@ -78,6 +84,22 @@ impl Rule {
     pub fn matches(&self, app_id: &str, title: &str) -> bool {
         let hit = |re: &Option<String>, text: &str| re.as_ref().is_none_or(|r| regex::Regex::new(r).is_ok_and(|re| re.is_match(text)));
         hit(&self.app_id, app_id) && hit(&self.title, title)
+    }
+}
+
+/// How every window is drawn.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Window {
+    /// Its opacity, 0 to 1, with the focus and without. A fullscreen
+    /// window is whole.
+    pub opacity_focused: f64,
+    pub opacity_unfocused: f64,
+}
+
+impl Default for Window {
+    fn default() -> Window {
+        Window { opacity_focused: 0.95, opacity_unfocused: 0.75 }
     }
 }
 
@@ -349,6 +371,8 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+S" = "clear-selection"
 
 "Mod+Tab" = "toggle-overview"
+"Mod+Alt+WheelScrollDown" = "zoom-overview 1"
+"Mod+Alt+WheelScrollUp" = "zoom-overview -1"
 "Mod+MouseMiddle" = "toggle-scratchpad"
 "Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
 

@@ -96,9 +96,11 @@ impl Stroma {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let log = std::fs::File::create(dir.join("stroma.log")).unwrap();
-        if let Some(toml) = CONFIG.with(|c| c.borrow_mut().take()) {
-            std::fs::write(dir.join("config.toml"), toml).unwrap();
-        }
+        // Windows whole, so a pixel is the colour its client drew, unless a
+        // test says otherwise (`[window]`).
+        let toml = CONFIG.with(|c| c.borrow_mut().take()).unwrap_or_default();
+        let toml = if toml.contains("[window]") { toml } else { format!("{toml}\n[window]\nopacity-focused = 1.0\nopacity-unfocused = 1.0\n") };
+        std::fs::write(dir.join("config.toml"), toml).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stroma"));
         cmd.args([headless, "--config"])
             .arg(dir.join("config.toml"))
@@ -2026,4 +2028,94 @@ fn the_focus_and_a_window_cross_to_the_monitor_beside() {
     assert_eq!(s.focused(), None, "the first monitor's room is empty now");
     s.act(Action::FocusMonitor(1));
     assert_eq!(s.focused(), Some(w));
+}
+
+#[test]
+fn a_drag_carries_its_icon_at_the_pointer_until_let_go() {
+    const BTN_LEFT: u32 = 272;
+    const YELLOW: [u8; 3] = [0xe0, 0xc0, 0x20];
+    let mut s = Stroma::start();
+    let c = s.client(&["--drag", "--colour", "e0c020"]);
+    s.settle();
+    let r = s.windows()[0].rect;
+    s.input(Input::Motion { x: r[0] + 100.0, y: r[1] + 100.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    c.wait_for("dragging", Duration::from_secs(5));
+    // Past the window, over nothing of its colour.
+    let (x, y) = (r[0] + r[2] + 60.0, r[1] + r[3] / 2.0);
+    s.input(Input::Motion { x, y });
+    s.settle();
+    // The icon's corner 10 up and left of the pointer, 48 wide.
+    assert_eq!(s.pixel(x + 14.0, y + 14.0), YELLOW, "the icon at the pointer");
+    assert_ne!(s.pixel(x + 40.0, y + 40.0), YELLOW, "the icon only 48 wide");
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    s.settle();
+    assert_ne!(s.pixel(x + 14.0, y + 14.0), YELLOW, "the icon gone with the drag");
+}
+
+#[test]
+fn windows_are_as_opaque_as_the_config_says_with_the_focus_and_without() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_config("[window]\nopacity-focused = 1.0\nopacity-unfocused = 0.5\n\n[[rule]]\napp-id = \"^seen$\"\nopacity = 0.5\n");
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let first = s.windows()[0].clone();
+    let (x, y) = (first.place[0] + 100.0, first.place[1] + 100.0);
+    assert_eq!(s.pixel(x, y), ORANGE, "focused, whole");
+    s.client(&["--colour", "3f80c0"]);
+    s.settle();
+    let first = s.windows().into_iter().find(|w| w.id == first.id).unwrap();
+    let (x, y) = (first.place[0] + 100.0, first.place[1] + 100.0);
+    assert_ne!(s.pixel(x, y), ORANGE, "unfocused, half seen through");
+    // A program's rule: its window half seen through with the focus too.
+    s.client(&["--colour", "c06040", "--app-id", "seen"]);
+    s.settle();
+    let seen = s.windows().into_iter().find(|w| w.focused).unwrap();
+    assert_ne!(s.pixel(seen.place[0] + 100.0, seen.place[1] + 100.0), ORANGE, "the rule's opacity");
+}
+
+/// Shown over one monitor, the scratchpad is hidden by a press on another,
+/// not brought over to it (Akusen's session, 2026-12-02: the presses on
+/// the second monitor's windows took it there, then hid it); shown there
+/// by its key, it leaves the first at once instead of crossing over.
+#[test]
+fn the_scratchpad_shown_on_one_monitor_hides_on_a_press_on_another() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const GREEN: [u8; 3] = [0x40, 0xc0, 0x60];
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    s.client(&["--colour", "40c060"]);
+    s.settle();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    s.input(Input::Motion { x: 2560.0, y: 360.0 });
+    let right = s.client(&["--colour", "c06040"]);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE);
+    // Shown over the first monitor.
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-1", 300.0, 540.0), GREEN, "shown on the first");
+    // A press on the second's window: hidden, and only hidden.
+    s.input(Input::Motion { x: 2560.0, y: 360.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_ne!(s.pixel_of("STROMA-1", 300.0, 540.0), GREEN, "hidden on the first");
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE, "not brought to the second");
+    // The next press reaches the window.
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    right.wait_for("pressed", Duration::from_secs(5));
+    // Shown on the first, then on the second by its key: there, gone
+    // from the first.
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    s.input(Input::Motion { x: 2560.0, y: 360.0 });
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    assert_ne!(s.pixel_of("STROMA-1", 300.0, 540.0), GREEN, "gone from the first");
+    assert_eq!(s.pixel_of("STROMA-2", 200.0, 360.0), GREEN, "shown on the second");
 }

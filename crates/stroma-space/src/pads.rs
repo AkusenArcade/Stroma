@@ -10,6 +10,9 @@ use crate::{Axis, MonitorId, Rect, Room, RoomId, Space, WindowId};
 
 /// Of the screen, what a scratchpad covers.
 const SHARE: f64 = 0.5;
+/// How far past the screen's edge a hidden scratchpad waits: its shadow
+/// (Stroma draws Bioma's floating one) does not reach in.
+const PAST: f64 = 260.0;
 
 #[derive(Debug, Default)]
 pub(crate) struct Pads {
@@ -76,10 +79,10 @@ impl Space {
         Some(if m.size.h > m.size.w {
             let h = (u.h - gap) * SHARE - gap;
             let y = work.y + work.h - h;
-            Rect::new(work.x, if shown { y } else { work.y + work.h + 2.0 * gap }, work.w, h)
+            Rect::new(work.x, if shown { y } else { work.y + work.h + 2.0 * gap + PAST }, work.w, h)
         } else {
             let w = (u.w - gap) * SHARE - gap;
-            Rect::new(if shown { work.x } else { work.x - w - 2.0 * gap }, work.y, w, work.h)
+            Rect::new(if shown { work.x } else { work.x - w - 2.0 * gap - PAST }, work.y, w, work.h)
         })
     }
 

@@ -19,6 +19,7 @@ mod foreign_toplevel;
 mod into;
 mod ipc;
 mod cursor;
+mod dnd;
 mod effects;
 mod gamma;
 mod heads;

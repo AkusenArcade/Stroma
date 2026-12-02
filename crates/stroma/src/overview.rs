@@ -4,9 +4,10 @@
 //!
 //! The windows are not moved for it: each head draws the scene of windows
 //! through a lens (`screen = local · z + t`), drawn back on the moving
-//! spring until its line of rooms fits, each room a plate with Bioma's
-//! corners, its windows cut to it. The bars stay where they are, and
-//! answer.
+//! spring to niri's distance (the wheel draws it further back, until its
+//! line of rooms fits), each room a plate with Bioma's corners, its
+//! windows whole over it, as niri draws them. The bars stay where they
+//! are, and answer.
 //!
 //! In it the pointer reaches no window: the window under it is lit; a
 //! click focuses it and leaves; a window dragged to another room is sent
@@ -32,10 +33,20 @@ use crate::App;
 
 /// How far a press on a window moves before it drags it, logical units.
 const DRAG: f64 = 6.0;
-/// The nearest the overview stays: niri's.
+/// How near the overview opens: niri's.
 const ZOOM: f32 = 0.5;
-/// Of a screen, what the line of rooms may cover.
+/// Of a screen, what the line of rooms may cover; drawn back no further
+/// than it does.
 const FIT: f32 = 0.9;
+/// How much further back a notch of the wheel draws the overview.
+const NOTCH: f64 = 1.3;
+/// How steeply the organisms come back as the overview leaves: they are
+/// `1 - amount^RETURN` there.
+const RETURN: i32 = 3;
+/// How much of the theme's background a room's plate holds, and the
+/// plate of the room its monitor shows.
+const PLATE: f32 = 0.4;
+const PLATE_SHOWN: f32 = 0.7;
 /// The wallpaper's frost in the overview, physical pixels.
 pub const FROST: f32 = 28.0;
 /// The field of what is typed: its size and its text's, logical units.
@@ -66,9 +77,15 @@ pub struct Overview {
     field: f64,
     field_velocity: f64,
     /// How far what stands on the wallpaper (Bioma's organisms) has left:
-    /// gone quickly as the overview comes, back only once it has left.
+    /// gone quickly as the overview comes, back as it leaves.
     pub bare: f64,
     bare_velocity: f64,
+    /// How much further back than niri's the overview is drawn (1 is
+    /// niri's), asked for by the wheel; and where it is, on the moving
+    /// spring.
+    far: f64,
+    far_now: f64,
+    far_velocity: f64,
 }
 
 struct Press {
@@ -133,21 +150,61 @@ impl App {
         Lens { z: 1.0 + (full.z - 1.0) * s, t: (full.t.0 * s, full.t.1 * s) }
     }
 
-    /// A head's lens with the overview all the way open.
+    /// A head's lens with the overview all the way open: niri's distance,
+    /// or further back as the wheel asked, never past where its whole line
+    /// of rooms fits. The room it shows in the middle, the line kept from
+    /// leaving more of the screen empty than a fitted line would.
     pub(crate) fn drawn_back(&self, head: usize) -> Option<Lens> {
         let rooms = self.rooms_on(head);
         if rooms.is_empty() {
             return None;
         }
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for (_, r) in &rooms {
-            (x0, y0) = (x0.min(r[0]), y0.min(r[1]));
-            (x1, y1) = (x1.max(r[0] + r[2]), y1.max(r[1] + r[3]));
+        let (x0, y0, x1, y1) = line_of(&rooms);
+        let fit = fit_zoom(w, h, (x0, y0, x1, y1));
+        let z = (ZOOM / self.overview.far_now.max(1.0) as f32).max(fit);
+        // The room shown is at the head's own corner, its whole screen.
+        let along = |length: f32, lo: f32, hi: f32| {
+            let half = length * FIT / 2.0 / z;
+            if hi - lo <= 2.0 * half { (lo + hi) / 2.0 } else { (length / 2.0).clamp(lo + half, hi - half) }
+        };
+        let (cx, cy) = (along(w, x0, x1), along(h, y0, y1));
+        Some(Lens { z, t: (w / 2.0 - cx * z, h / 2.0 - cy * z) })
+    }
+
+    /// How many notches of the wheel's factor draw a head's line back
+    /// until it fits: the furthest the overview goes.
+    fn farthest(&self) -> f64 {
+        (0..self.heads.len())
+            .filter_map(|head| {
+                let rooms = self.rooms_on(head);
+                (!rooms.is_empty()).then(|| {
+                    let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+                    f64::from(ZOOM / fit_zoom(w, h, line_of(&rooms)))
+                })
+            })
+            .fold(1.0, f64::max)
+    }
+
+    /// The wheel's notch: the overview drawn further back (`by` > 0) or
+    /// nearer. Closed, a notch back opens it; at niri's distance, a notch
+    /// nearer leaves it.
+    pub(crate) fn zoom_overview(&mut self, by: i32) {
+        if !self.overview.open {
+            if by > 0 {
+                self.open_overview();
+            }
+            return;
         }
-        let z = ZOOM.min(FIT * w / (x1 - x0).max(1.0)).min(FIT * h / (y1 - y0).max(1.0));
-        let t = (w / 2.0 - (x0 + x1) / 2.0 * z, h / 2.0 - (y0 + y1) / 2.0 * z);
-        Some(Lens { z, t })
+        let ov = &self.overview;
+        if by < 0 && ov.far <= 1.0 {
+            let hovered = ov.hovered;
+            self.leave_overview(hovered, true);
+            return;
+        }
+        let far = (self.overview.far * NOTCH.powi(by)).clamp(1.0, self.farthest());
+        self.overview.far = if (far - 1.0).abs() < 1e-3 { 1.0 } else { far };
+        self.backend.redraw();
     }
 
     /// The scratchpad in the overview, on the head its windows are laid
@@ -204,21 +261,20 @@ impl App {
     }
 
     /// The window drawn at a point of a head's screen: the topmost whose
-    /// frame is there, inside its room's plate.
+    /// frame is there, past its room's plate too.
     fn window_at(&self, head: usize, x: f64, y: f64) -> Option<WindowId> {
         if let Some((lens, plate)) = self.pad_lens(head)
             && inside(plate, x as f32, y as f32)
         {
             return self.pad_window_at(head, lens, x, y);
         }
-        let room = self.room_at(head, x, y)?;
         let lens = self.lens(head);
         let o = self.heads[head].origin;
         let (lx, ly) = lens.local(x as f32, y as f32);
         let (px, py) = (lx + o.0, ly + o.1);
         let mut best: Option<(usize, WindowId)> = None;
         for (id, w) in &self.windows {
-            if !w.mapped || self.space.room_of(*id) != Some(room) {
+            if !w.mapped || self.space.in_pad(*id) || self.head_of_window(*id) != head {
                 continue;
             }
             let Some(e) = self.scene.extent(w.frame.node) else { continue };
@@ -298,6 +354,9 @@ impl App {
             return;
         }
         self.overview.open = true;
+        self.overview.far = 1.0;
+        self.overview.far_now = 1.0;
+        self.overview.far_velocity = 0.0;
         self.overview.query.clear();
         self.overview.press = None;
         log::info!("overview");
@@ -367,11 +426,12 @@ impl App {
         let timing = self.motion.moving;
         let ov = &mut self.overview;
         // The organisms leave over the closing time, as soon as the
-        // overview is asked for; they come back over the opening time once
-        // it has wholly gone.
-        let bare = if ov.open || ov.amount > 0.0 { 1.0 } else { 0.0 };
-        let bare_timing = if bare > ov.bare { self.motion.close } else { self.motion.open };
-        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 {
+        // overview is asked for; they come back as it leaves, most of the
+        // way in its first moments (a steep ease out), whole as it is gone.
+        let bare = if ov.open { 1.0 } else { 0.0 };
+        let bare_timing = self.motion.close;
+        let far = ov.far;
+        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 && ov.far_now == far && ov.far_velocity == 0.0 {
             ov.last = None;
             return false;
         }
@@ -379,7 +439,13 @@ impl App {
         ov.last = Some(now);
         spring(&timing, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
-        spring(&bare_timing, dt, &mut ov.bare, &mut ov.bare_velocity, bare);
+        spring(&timing, dt, &mut ov.far_now, &mut ov.far_velocity, far);
+        if ov.open {
+            spring(&bare_timing, dt, &mut ov.bare, &mut ov.bare_velocity, bare);
+        } else {
+            ov.bare = ov.bare.min(ov.amount.clamp(0.0, 1.0).powi(RETURN));
+            ov.bare_velocity = 0.0;
+        }
         true
     }
 
@@ -520,8 +586,8 @@ impl App {
 
     // Drawing.
 
-    /// A head through the overview's lens: its rooms' plates, the scene of
-    /// windows drawn back and cut to each room, the scratchpad beside them,
+    /// A head through the overview's lens: its rooms' plates, its windows
+    /// drawn back over them, the scratchpad beside them,
     /// the windows' numbers and the field of what is typed.
     pub(crate) fn draw_overview(&mut self, list: &mut DrawList, head: usize, lens: Lens) {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
@@ -539,13 +605,10 @@ impl App {
             let n = under.create(Kind::Capsule, Role::None);
             set_box(&mut under, n, *r);
             let _ = under.set(n, Prop::Radius, Value::Number(look.radius), None);
+            // No outline: the room shown says so by a deeper glass.
             let mut fill = look.ring;
-            fill[3] = 0.55;
+            fill[3] = if Some(*room) == shown { PLATE_SHOWN } else { PLATE };
             let _ = under.set(n, Prop::Fill, Value::Color(fill), None);
-            let lit = Some(*room) == shown;
-            let _ = under.set(n, Prop::RimAngle, Value::Number(look.ring_angle), None);
-            let _ = under.set(n, Prop::RimTop, Value::Color(if lit { look.ring_from } else { look.ring_to }), None);
-            let _ = under.set(n, Prop::RimBottom, Value::Color(look.ring_to), None);
             let _ = under.set(n, Prop::Opacity, Value::Number(s), None);
             nodes.push(n);
         }
@@ -553,20 +616,14 @@ impl App {
         under.layout(Some(w), Some(h));
         list.split();
         list.append(under.draw_list(1.0));
-        // Each room's windows, cut to it; the scratchpads drawn apart.
-        let pads = self.all_pad_nodes();
-        let scene = self.scene.draw_list_without(lens.z, &pads);
+        // The head's windows whole, past their room's plate as niri draws
+        // them; the scratchpads drawn apart, the other heads' windows left
+        // to them.
+        let mut apart = self.all_pad_nodes();
+        apart.extend(self.windows.iter().filter(|(id, _)| self.head_of_window(**id) != head).map(|(_, w)| w.frame.node));
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
-        for (_, r) in &plates {
-            let cut = [r[0].max(0.0), r[1].max(0.0), (r[0] + r[2]).min(w), (r[1] + r[3]).min(h)];
-            if cut[0] >= cut[2] || cut[1] >= cut[3] {
-                continue;
-            }
-            let mut part = scene.clone().shifted(shift.0, shift.1);
-            crate::app::cut_to(&mut part, cut);
-            list.split();
-            list.append(part);
-        }
+        list.split();
+        list.append(self.scene.draw_list_without(lens.z, &apart).shifted(shift.0, shift.1));
         // The scratchpad, through a lens of its own, on frost of its own:
         // drawn alone, its glass has nothing of the scene under it.
         if let Some((pad, plate)) = self.pad_lens(head) {
@@ -576,9 +633,15 @@ impl App {
                 let radius = look.radius * pad.z;
                 list.split();
                 crate::feed::backdrop(list, [w, h], plate, radius, sigma, filter, 0x0bad_1000 | head as u64);
+                let shift = (o.0 * pad.z - pad.t.0, o.1 * pad.z - pad.t.1);
+                // The plate whole, its shadow past it; its windows cut to it.
+                let plate_only: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != self.pad_plate).collect();
+                list.split();
+                list.append(self.scene.draw_list_without(pad.z, &plate_only).shifted(shift.0, shift.1));
                 let shown: std::collections::HashSet<_> = self.pad_nodes();
-                let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !shown.contains(n)).collect();
-                let mut part = self.scene.draw_list_without(pad.z, &others).shifted(o.0 * pad.z - pad.t.0, o.1 * pad.z - pad.t.1);
+                let mut others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !shown.contains(n)).collect();
+                others.insert(self.pad_plate);
+                let mut part = self.scene.draw_list_without(pad.z, &others).shifted(shift.0, shift.1);
                 crate::app::cut_to(&mut part, cut);
                 list.split();
                 list.append(part);
@@ -595,9 +658,6 @@ impl App {
                 }
                 let Some(e) = self.windows.get(&id).and_then(|w| self.scene.extent(w.frame.node)) else { continue };
                 let corner = lens.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
-                if !plates.iter().any(|(_, p)| inside(*p, corner[0] + 1.0, corner[1] + 1.0)) {
-                    continue;
-                }
                 nodes.push(badge(&mut over, &(i + 1).to_string(), [corner[0] + 10.0, corner[1] + 10.0], look));
             }
         }
@@ -620,6 +680,16 @@ impl App {
         list.split();
         list.append(over.draw_list(1.0));
     }
+}
+
+/// The extent of a line of rooms: x0, y0, x1, y1.
+fn line_of(rooms: &[(RoomId, [f32; 4])]) -> (f32, f32, f32, f32) {
+    rooms.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(x0, y0, x1, y1), (_, r)| (x0.min(r[0]), y0.min(r[1]), x1.max(r[0] + r[2]), y1.max(r[1] + r[3])))
+}
+
+/// The zoom at which a line of rooms fits a screen, no nearer than niri's.
+fn fit_zoom(w: f32, h: f32, (x0, y0, x1, y1): (f32, f32, f32, f32)) -> f32 {
+    ZOOM.min(FIT * w / (x1 - x0).max(1.0)).min(FIT * h / (y1 - y0).max(1.0))
 }
 
 /// How far from the screen's edge the scratchpad's windows' area ends in

@@ -190,7 +190,7 @@ impl CompositorHandler for App {
         if is_sync_subsurface(surface) {
             return;
         }
-        if self.lock_committed(&root) || self.cursor_committed(&root) || self.popup_committed(&root) || self.x11_overlay_committed(&root) {
+        if self.lock_committed(&root) || self.cursor_committed(&root) || self.drag_icon_committed(&root) || self.popup_committed(&root) || self.x11_overlay_committed(&root) {
             return;
         }
         // A layer surface: placed again by its anchors, margins and size,
@@ -353,12 +353,14 @@ impl DataDeviceHandler for App {
 }
 impl ClientDndGrabHandler for App {
     // A drag of data under way: the overview lets it drop where it is
-    // released (crate::overview).
-    fn started(&mut self, _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, _: Option<WlSurface>, _: Seat<App>) {
+    // released (crate::overview); its picture at the pointer (crate::dnd).
+    fn started(&mut self, _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _: Seat<App>) {
         self.overview.dragging_data = true;
+        self.drag_began(icon);
     }
     fn dropped(&mut self, _: Option<WlSurface>, _: bool, _: Seat<App>) {
         self.overview.dragging_data = false;
+        self.drag_ended();
     }
 }
 impl ServerDndGrabHandler for App {
