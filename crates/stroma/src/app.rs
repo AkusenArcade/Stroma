@@ -314,7 +314,7 @@ impl App {
         protocols: crate::protocols::Protocols,
     ) -> App {
         let c = config.config();
-        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column });
+        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column, layout: layout_of(c.layout.mode) });
         let mut scene = Scene::new(fonts.clone());
         let pad_plate = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
@@ -453,9 +453,17 @@ impl App {
     pub(crate) fn declare_rooms(&mut self, head: usize) {
         let Some(h) = self.heads.get(head) else { return };
         let (name, monitor) = (h.name.clone(), h.monitor);
-        let rooms = self.config.config().rooms.clone();
+        let c = self.config.config();
+        let rooms = c.rooms.clone();
+        // Its rooms' layout: its own config's, else every room's.
+        let layout = c.layout.monitors.get(&name).copied().or_else(|| c.monitors.iter().filter(|m| m.name == name).find_map(|m| m.layout)).unwrap_or(c.layout.mode);
+        self.space.set_monitor_layout(monitor, layout_of(layout));
         for d in rooms.iter().filter(|d| d.monitor.as_ref().map_or(head == 0, |m| *m == name)) {
-            self.space.declare_room(monitor, &d.name);
+            if let Some(room) = self.space.declare_room(monitor, &d.name)
+                && let Some(l) = d.layout
+            {
+                self.space.set_room_layout(room, layout_of(l));
+            }
         }
     }
 
@@ -489,6 +497,7 @@ impl App {
         self.space.settings.column = c.layout.column;
         self.space.settings.room_gap = c.layout.room_gap;
         self.space.settings.centre_single = c.layout.center_single_column;
+        self.space.settings.layout = layout_of(c.layout.mode);
         if let Some(k) = self.server.seat.get_keyboard()
             && let Err(e) = k.set_xkb_config(self, crate::server::xkb(&c.input.keyboard))
         {
@@ -1641,6 +1650,18 @@ impl App {
                     });
                 }
             }
+            Action::RoomLayout(to) => {
+                if let Some(room) = self.space.current_room() {
+                    let now = self.space.room(room).map(|r| r.layout()).unwrap_or_default();
+                    let layout = match to.as_str() {
+                        "next" => now.step(1),
+                        "prev" => now.step(-1),
+                        name => stroma_space::Layout::from_name(name).unwrap_or(now),
+                    };
+                    log::info!("room {}: {}", room.0, layout.name());
+                    self.space.set_room_layout(room, layout);
+                }
+            }
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
             Action::MoveColumn(by) => self.space.move_column(by as isize),
             Action::SwitchRoom(by) => {
@@ -2451,4 +2472,12 @@ enum Took {
     Terminal(i32),
     /// Ctrl+Alt+Backspace on a terminal.
     End,
+}
+
+/// The config's word for a layout, as the space has it.
+fn layout_of(l: stroma_config::RoomLayout) -> stroma_space::Layout {
+    match l {
+        stroma_config::RoomLayout::Scrolling => stroma_space::Layout::Scrolling,
+        stroma_config::RoomLayout::Dwindle => stroma_space::Layout::Dwindle,
+    }
 }

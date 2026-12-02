@@ -2231,3 +2231,35 @@ fn the_portal_casts_a_hidden_window_and_a_chosen_monitor() {
     assert!(ms < 1500, "60 frames of a monitor in {ms} ms");
     assert!(s.log().contains("Monitor(\"STROMA-1\")"), "the monitor cast:\n{}", s.log());
 }
+
+/// A room laid out as dwindle by the config: each window halves what the
+/// one before left; focus and moves go by direction; `room-layout` turns
+/// it back to scrolling and its windows keep their order.
+#[test]
+fn a_dwindle_room_halves_and_goes_by_direction() {
+    let mut s = Stroma::start_config("[layout]\nmode = \"dwindle\"\ngap = 0\n");
+    let a = s.window();
+    let b = s.window();
+    let c = s.window();
+    let rect = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let (ra, rb, rc) = (rect(&s, a), rect(&s, b), rect(&s, c));
+    // A wide screen: the first window the left half, the next two stacked
+    // on the right.
+    assert!(ra[2] > 600.0 && ra[3] > rb[3], "a: {ra:?}, b: {rb:?}");
+    assert!(rb[0] > ra[0] && (rb[0] - rc[0]).abs() < 1.0 && rc[1] > rb[1], "b: {rb:?}, c: {rc:?}");
+    // By direction: from c, up is b, left is a.
+    s.act(Action::FocusWindow(c));
+    s.act(Action::FocusRow(-1));
+    assert_eq!(s.focused(), Some(b));
+    s.act(Action::FocusColumn(-1));
+    assert_eq!(s.focused(), Some(a));
+    // a moved right: it swaps with the window there.
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert!(rect(&s, a)[0] > rect(&s, b)[0] || rect(&s, a)[0] > rect(&s, c)[0], "a moved right: {:?}", rect(&s, a));
+    // Back to scrolling: columns of half the screen.
+    s.act(Action::RoomLayout("scrolling".into()));
+    s.settle();
+    let widths: Vec<f64> = [a, b, c].iter().map(|id| rect(&s, *id)[2]).collect();
+    assert!(widths.iter().all(|w| (w - widths[0]).abs() < 1.0), "columns alike: {widths:?}");
+}

@@ -54,6 +54,17 @@ impl Strip {
         })
     }
 
+    /// The focused window and `other` swap places.
+    pub fn swap(&mut self, other: WindowId) -> bool {
+        let (Some(w), Some(b)) = (self.focused(), self.find(other)) else { return false };
+        let Some(a) = self.find(w) else { return false };
+        self.columns[a.column].windows[a.row] = other;
+        self.columns[b.column].windows[b.row] = w;
+        self.focused = b.column;
+        self.columns[b.column].focused = b.row;
+        true
+    }
+
     pub fn focused(&self) -> Option<WindowId> {
         let c = self.columns.get(self.focused)?;
         c.windows.get(c.focused).copied()

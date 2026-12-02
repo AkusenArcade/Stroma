@@ -22,6 +22,7 @@ pub const PICKABLE: &[&str] = &[
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
+    "room-layout next",
     "zoom-overview -1",
     "zoom-overview 1",
     "toggle-scratchpad",
@@ -82,6 +83,9 @@ pub enum Action {
     ShowRoom(u64),
     /// The keyboard layout: `next`, `prev`, or its index from 0.
     SwitchLayout(String),
+    /// The room the focus is in laid out otherwise: `next`, `prev`, or a
+    /// layout's name (`scrolling`, `dwindle`).
+    RoomLayout(String),
     /// The focused column in the middle of the screen.
     CenterColumn,
     /// The targets out of the tiles to float over them, or back.
@@ -158,6 +162,7 @@ impl Action {
             Action::FocusWindow(_) => "focus-window",
             Action::ShowRoom(_) => "show-room",
             Action::SwitchLayout(_) => "switch-layout",
+            Action::RoomLayout(_) => "room-layout",
             Action::CenterColumn => "center-column",
             Action::ToggleFloating => "toggle-floating",
             Action::ToggleFullscreen => "toggle-fullscreen",
@@ -196,7 +201,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())?;
         match self {
-            Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) => write!(f, " {s}"),
+            Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) | Action::RoomLayout(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
             Action::FocusColumn(n)
@@ -253,6 +258,10 @@ impl FromStr for Action {
             "switch-layout" => {
                 let t = text("next, prev or a layout's index")?;
                 if t == "next" || t == "prev" || t.parse::<usize>().is_ok() { Ok(Action::SwitchLayout(t)) } else { Err(format!("`switch-layout {t}`: next, prev or an index")) }
+            }
+            "room-layout" => {
+                let t = text("next, prev, scrolling or dwindle")?;
+                if ["next", "prev", "scrolling", "dwindle"].contains(&t.as_str()) { Ok(Action::RoomLayout(t)) } else { Err(format!("`room-layout {t}`: next, prev, scrolling or dwindle")) }
             }
             "focus-column" => Ok(Action::FocusColumn(by()?)),
             "move-column" => Ok(Action::MoveColumn(by()?)),

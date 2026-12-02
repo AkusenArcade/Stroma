@@ -164,7 +164,7 @@ impl Space {
         if self.pads.rooms.last().is_none_or(|r| !self.rooms[r].is_empty()) {
             self.next += 1;
             let id = RoomId(self.next);
-            self.rooms.insert(id, Room::new(id, Axis::Horizontal));
+            self.rooms.insert(id, Room::new(id, Axis::Horizontal, crate::Layout::Scrolling));
             self.pads.rooms.push(id);
         }
         self.pads.shown = shown.and_then(|s| self.pads.rooms.iter().position(|r| *r == s)).unwrap_or(0);

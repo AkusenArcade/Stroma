@@ -52,6 +52,19 @@ pub struct RoomDecl {
     /// Its monitor by name; the first one without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// How it lays out its windows, over its monitor's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<RoomLayout>,
+}
+
+/// How a room lays out its windows: columns in a strip that scrolls (as
+/// niri), or each new window halving the space left (dwindle).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RoomLayout {
+    #[default]
+    Scrolling,
+    Dwindle,
 }
 
 /// A window rule. `app-id` and `title` are regular expressions, matched
@@ -103,7 +116,7 @@ impl Default for Window {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Layout {
     pub gap: f64,
@@ -113,11 +126,19 @@ pub struct Layout {
     /// A room with a single column shows it in the middle of the screen
     /// (niri's `always-center-single-column`); false keeps it at the start.
     pub center_single_column: bool,
+    /// How a room lays out its windows, where its monitor or its own
+    /// declaration says nothing else.
+    pub mode: RoomLayout,
+    /// A monitor's rooms' layout, by the monitor's name, over `mode`: a
+    /// table of its own, so a file that sets it (Bioma's Settings) leaves
+    /// the person's `[[monitor]]` alone.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitors: BTreeMap<String, RoomLayout>,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
-        Layout { gap: 12.0, column: 0.5, room_gap: 64.0, center_single_column: true }
+        Layout { gap: 12.0, column: 0.5, room_gap: 64.0, center_single_column: true, mode: RoomLayout::Scrolling, monitors: BTreeMap::new() }
     }
 }
 
@@ -187,6 +208,9 @@ pub struct MonitorConfig {
     /// can: off, always on, or only while a window is fullscreen on it.
     #[serde(default)]
     pub vrr: Vrr,
+    /// How its rooms lay out their windows, over `[layout] mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<RoomLayout>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -371,13 +395,13 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+S" = "clear-selection"
 
 "Mod+Tab" = "toggle-overview"
+"Mod+Ctrl+Space" = "room-layout next"
 "Mod+Alt+WheelScrollDown" = "zoom-overview 1"
 "Mod+Alt+WheelScrollUp" = "zoom-overview -1"
 "Mod+MouseMiddle" = "toggle-scratchpad"
 "Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
 
 # Waiting for their action:
-# "Mod+Ctrl+Space" — the room's next layout, scrolling or dwindle (phase 3)
 # "Mod+Ctrl+Shift+WheelScrollUp" / "…Down" — zoom in and out (phase 6)
 "#;
 

@@ -428,6 +428,15 @@ Stroma instead of niri/Umbriel, and the first public test package.
   capture: the pointer as metadata, a window's popups in its cast,
   RemoteDesktop and GlobalShortcuts, the picker drawn by Bioma, a room as
   a source.
+- Progress (2026-12-02, night), **layouts**: dwindle beside scrolling
+  (`stroma-space` `dwindle.rs`): each window halves what the one before
+  left, across the longer side; the windows stay the strip's, so a room
+  changes layout keeping their order, focus and undo, and focus and moves
+  go by direction on the screen. Chosen for every room (`[layout] mode`),
+  per monitor (`[layout.monitors]`, a table so a file setting it leaves
+  the person's `[[monitor]]` alone), per declared room (`[[room]] layout`),
+  and for the room in focus by `room-layout next|prev|scrolling|dwindle`
+  (Mod+Ctrl+Space). Bioma's LAYOUT page writes all three for Stroma.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
