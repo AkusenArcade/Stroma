@@ -336,6 +336,14 @@ pub enum Input {
     Key { code: u32, pressed: bool },
     /// A vertical scroll: its distance, and wheel steps in 120ths.
     Axis { dy: f64, steps: i32 },
+    /// A finger on a touch screen at this point of the screens (logical
+    /// units), moved, lifted; a frame ends what came together, a cancel
+    /// takes every finger away from the clients.
+    TouchDown { slot: u32, x: f64, y: f64 },
+    TouchMotion { slot: u32, x: f64, y: f64 },
+    TouchUp { slot: u32 },
+    TouchFrame,
+    TouchCancel,
 }
 
 impl fmt::Display for Input {
@@ -347,6 +355,11 @@ impl fmt::Display for Input {
             Input::Button { button, pressed } => write!(f, "button {button} {}", state(*pressed)),
             Input::Key { code, pressed } => write!(f, "key {code} {}", state(*pressed)),
             Input::Axis { dy, steps } => write!(f, "axis {dy} {steps}"),
+            Input::TouchDown { slot, x, y } => write!(f, "touch-down {slot} {x} {y}"),
+            Input::TouchMotion { slot, x, y } => write!(f, "touch-motion {slot} {x} {y}"),
+            Input::TouchUp { slot } => write!(f, "touch-up {slot}"),
+            Input::TouchFrame => f.write_str("touch-frame"),
+            Input::TouchCancel => f.write_str("touch-cancel"),
         }
     }
 }
@@ -354,7 +367,8 @@ impl fmt::Display for Input {
 impl FromStr for Input {
     type Err = String;
 
-    /// `motion 100 200`, `relative 5 -3` (or `relative 5 -3 4 -2`, unaccelerated last), `button 272 press`, `key 125 release`, `axis 15 120`.
+    /// `motion 100 200`, `relative 5 -3` (or `relative 5 -3 4 -2`, unaccelerated last), `button 272 press`, `key 125 release`, `axis 15 120`,
+    /// `touch-down 0 100 200`, `touch-motion 0 110 200`, `touch-up 0`, `touch-frame`, `touch-cancel`.
     fn from_str(s: &str) -> Result<Input, String> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let n = |i: usize| words.get(i).and_then(|w| w.parse::<f64>().ok()).ok_or_else(|| format!("`{s}`: a number at {}", i + 1));
@@ -364,6 +378,14 @@ impl FromStr for Input {
             Some(&"release") => Ok(false),
             _ => Err(format!("`{s}`: press or release")),
         };
+        match (words.first().copied(), words.len()) {
+            (Some("touch-down"), 4) => return Ok(Input::TouchDown { slot: code(1)?, x: n(2)?, y: n(3)? }),
+            (Some("touch-motion"), 4) => return Ok(Input::TouchMotion { slot: code(1)?, x: n(2)?, y: n(3)? }),
+            (Some("touch-up"), 2) => return Ok(Input::TouchUp { slot: code(1)? }),
+            (Some("touch-frame"), 1) => return Ok(Input::TouchFrame),
+            (Some("touch-cancel"), 1) => return Ok(Input::TouchCancel),
+            _ => {}
+        }
         if words.first() == Some(&"relative") && words.len() == 5 {
             return Ok(Input::Relative { dx: n(1)?, dy: n(2)?, ux: n(3)?, uy: n(4)? });
         }

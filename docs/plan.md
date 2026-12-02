@@ -450,6 +450,12 @@ Stroma instead of niri/Umbriel, and the first public test package.
   their windows now); the pointer takes the resize shape there. Mod and
   the right button anywhere in a window resize it from the nearest corner.
   Not in a dwindle zone yet.
+- Progress (2026-12-02, night), **touch**: libinput's touch screens on
+  the head the config names (`[input.touch] map-to-output`, as niri and
+  Umbriel say it), each finger told to the surface under it (`wl_touch`)
+  and followed by it until it lifts; a window touched takes the focus.
+  Touch input over IPC too (`touch-down`, `touch-motion`, `touch-up`,
+  `touch-frame`, `touch-cancel`). Gestures are phase 6's.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

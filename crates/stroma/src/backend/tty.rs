@@ -31,7 +31,7 @@ use smithay::{
         },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
         input::{
-            AbsolutePositionEvent, Axis, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+            AbsolutePositionEvent, Axis, TouchEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
             PointerMotionEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -807,7 +807,19 @@ pub(crate) fn external(b: &Dmabuf) -> Result<genoma_render::external::Dmabuf, St
     })
 }
 
+/// A touch slot as a number: libinput's, or 0 for a device without slots.
+fn touch_slot(slot: smithay::backend::input::TouchSlot) -> u32 {
+    i32::from(slot).max(0) as u32
+}
+
 impl App {
+    /// A point of a touch screen (0 to 2¹⁶ either way) on its head.
+    fn on_touch_head(&self, x: f64, y: f64) -> (f64, f64) {
+        let h = &self.heads[self.touch_head()];
+        let (w, ht) = (f64::from(h.size.0), f64::from(h.size.1));
+        (f64::from(h.at.0) + x / 65536.0 * w, f64::from(h.at.1) + y / 65536.0 * ht)
+    }
+
     /// An event of libinput's, as Stroma's own input.
     fn tty_input(&mut self, event: InputEvent<LibinputInputBackend>) {
         if !matches!(self.backend, Backend::Tty(_)) {
@@ -825,6 +837,18 @@ impl App {
                 Input::Motion { x, y }
             }
             InputEvent::PointerButton { event } => Input::Button { button: event.button_code(), pressed: event.state() == ButtonState::Pressed },
+            // A touch screen's finger, on the head it lies on.
+            InputEvent::TouchDown { event } => {
+                let (x, y) = self.on_touch_head(event.x_transformed(1 << 16), event.y_transformed(1 << 16));
+                Input::TouchDown { slot: touch_slot(event.slot()), x, y }
+            }
+            InputEvent::TouchMotion { event } => {
+                let (x, y) = self.on_touch_head(event.x_transformed(1 << 16), event.y_transformed(1 << 16));
+                Input::TouchMotion { slot: touch_slot(event.slot()), x, y }
+            }
+            InputEvent::TouchUp { event } => Input::TouchUp { slot: touch_slot(event.slot()) },
+            InputEvent::TouchFrame { .. } => Input::TouchFrame,
+            InputEvent::TouchCancel { .. } => Input::TouchCancel,
             InputEvent::PointerAxis { event } => {
                 let dy = event.amount(Axis::Vertical).unwrap_or(0.0);
                 let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0) as i32;

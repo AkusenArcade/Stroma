@@ -240,6 +240,8 @@ pub struct App {
     pub cursor_on_planes: bool,
     /// The picture a drag of data carries (crate::dnd).
     pub(crate) drag_icon: crate::dnd::DragIcon,
+    /// The fingers on a touch screen (crate::touch).
+    pub(crate) fingers: crate::touch::Fingers,
     /// A window resized by hand (crate::resize).
     pub(crate) resizing: Option<crate::resize::Resizing>,
     /// Screen casts and the portal's sessions (crate::casting).
@@ -395,6 +397,7 @@ impl App {
             syncobj,
             cursor_on_planes: false,
             drag_icon: Default::default(),
+            fingers: Default::default(),
             resizing: None,
             casting: Default::default(),
             portal: None,
@@ -1219,6 +1222,11 @@ impl App {
             }
             Input::Key { code, pressed } => self.key(code, pressed, time),
             Input::Axis { dy, steps } => self.pointer_axis(dy, steps, time),
+            Input::TouchDown { slot, x, y } => self.touch_down(slot, x, y, time),
+            Input::TouchMotion { slot, x, y } => self.touch_motion(slot, x, y, time),
+            Input::TouchUp { slot } => self.touch_up(slot, time),
+            Input::TouchFrame => self.touch_frame(),
+            Input::TouchCancel => self.touch_cancel(),
         }
     }
 
@@ -1395,7 +1403,7 @@ impl App {
     /// window: over the windows, popups and overlay and top layers; then the
     /// windows; then what is under them. Under a fullscreen window the bars
     /// are hidden: only the overlay is over it.
-    fn pointer_target(&self, x: f64, y: f64) -> (Option<PointerTarget>, Option<WindowId>) {
+    pub(crate) fn pointer_target(&self, x: f64, y: f64) -> (Option<PointerTarget>, Option<WindowId>) {
         use smithay::wayland::shell::wlr_layer::Layer;
         let head = self.head_at(x, y);
         let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));

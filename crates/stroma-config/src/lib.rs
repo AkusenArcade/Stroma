@@ -169,6 +169,7 @@ impl Default for Layout {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Input {
     pub keyboard: Keyboard,
+    pub touch: Touch,
     pub focus_follows_mouse: bool,
     /// The pointer moved onto a window focused from the keyboard.
     pub warp: bool,
@@ -177,11 +178,20 @@ pub struct Input {
 
 impl Default for Input {
     fn default() -> Input {
-        Input { keyboard: Keyboard::default(), focus_follows_mouse: true, warp: true, cursor: Cursor::default() }
+        Input { keyboard: Keyboard::default(), touch: Touch::default(), focus_follows_mouse: true, warp: true, cursor: Cursor::default() }
     }
 }
 
 /// The pointer's look: an XCursor theme and its size in logical units.
+/// Touch screens: the monitor they lie on, by name (niri's and Umbriel's
+/// `map-to-output`); without one, the first monitor.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Touch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_to_output: Option<String>,
+}
+
 /// Empty and 0 take `XCURSOR_THEME` and `XCURSOR_SIZE`, else "default", 24.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]

@@ -2346,3 +2346,32 @@ fn edges_dragged_by_hand_resize_windows() {
     let h = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
     assert!((h[2] - (g[2] - 50.0)).abs() < 10.0 && (h[3] - (g[3] - 40.0)).abs() < 10.0, "shrunk from its nearest corner: {g:?} → {h:?}");
 }
+
+/// A finger on a touch screen lands on the window under it, in its own
+/// coordinates, follows it and lifts; the window touched takes the focus.
+#[test]
+fn a_finger_lands_on_the_window_under_it() {
+    let mut s = Stroma::start();
+    let touched = s.client(&["--colour", "c06040"]);
+    s.settle();
+    let a = s.windows()[0].id;
+    let c = s.client(&["--colour", "40c060"]);
+    s.settle();
+    let b = s.windows().into_iter().find(|w| w.id != a).unwrap();
+    assert_eq!(s.focused(), Some(b.id));
+    let wa = s.windows().into_iter().find(|w| w.id == a).unwrap();
+    let (x, y) = (wa.place[0] + 50.0, wa.place[1] + 60.0);
+    s.input(Input::TouchDown { slot: 0, x, y });
+    s.input(Input::TouchFrame);
+    s.input(Input::TouchMotion { slot: 0, x: x + 10.0, y });
+    s.input(Input::TouchFrame);
+    s.input(Input::TouchUp { slot: 0 });
+    s.input(Input::TouchFrame);
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "the window touched has the focus");
+    touched.wait_for("touch down 0 50 60", Duration::from_secs(5));
+    touched.wait_for("touch motion 0 60 60", Duration::from_secs(5));
+    touched.wait_for("touch up 0", Duration::from_secs(5));
+    // The other client heard nothing of it.
+    assert!(!c.said("touch down"), "the finger was not on it");
+}

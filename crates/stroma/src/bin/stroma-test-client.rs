@@ -237,6 +237,7 @@ struct Client {
     /// `--keys`: the keyboard interactivity a bar asks for once configured.
     keys_wanted: Option<KeyboardInteractivity>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    touch: Option<smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch>,
     /// `--lock-pointer`: the two managers, and whether the lock was asked.
     hold: Option<(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, bool)>,
     presentation: Option<WpPresentation>,
@@ -244,6 +245,22 @@ struct Client {
 
 /// User data for the keyboard: says where the keys go, nothing of the keys.
 struct Keys;
+
+/// User data for the touch screen: says each finger down on the client's
+/// surface, where (surface coordinates), and each lifted.
+struct Fingers;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch, Client> for Fingers {
+    fn event(&self, _: &mut Client, _: &smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch, event: smithay_client_toolkit::reexports::client::protocol::wl_touch::Event, _: &Connection, _: &QueueHandle<Client>) {
+        use smithay_client_toolkit::reexports::client::protocol::wl_touch::Event;
+        match event {
+            Event::Down { id, x, y, .. } => println!("touch down {id} {x} {y}"),
+            Event::Motion { id, x, y, .. } => println!("touch motion {id} {x} {y}"),
+            Event::Up { id, .. } => println!("touch up {id}"),
+            _ => {}
+        }
+    }
+}
 
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, Client> for Keys {
     fn event(&self, client: &mut Client, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &Connection, _: &QueueHandle<Client>) {
@@ -570,6 +587,7 @@ fn main() {
             _ => KeyboardInteractivity::None,
         }),
         keyboard: None,
+        touch: None,
         presentation: args.iter().any(|a| a == "--presentation").then(|| globals.bind(&qh, 1..=1, Ignore).expect("wp_presentation")),
         drag: args.iter().any(|a| a == "--drag").then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
         hold: args.iter().any(|a| a == "--lock-pointer").then(|| {
@@ -840,6 +858,9 @@ impl SeatHandler for Client {
         }
         if c == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, Keys));
+        }
+        if c == Capability::Touch && self.touch.is_none() {
+            self.touch = Some(seat.get_touch(qh, Fingers));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, _: Capability) {}

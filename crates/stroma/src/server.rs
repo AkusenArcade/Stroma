@@ -89,6 +89,7 @@ impl Server {
         })
         .map_err(|e| e.to_string())?;
         seat.add_pointer();
+        seat.add_touch();
 
         // Clients' GPU buffers are offered only when the renderer can sample
         // them; shared memory always works.

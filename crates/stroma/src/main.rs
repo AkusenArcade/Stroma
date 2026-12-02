@@ -39,6 +39,7 @@ mod scratchpad;
 mod screencopy;
 mod server;
 mod surfaces;
+mod touch;
 mod sync;
 mod watch;
 mod window;
