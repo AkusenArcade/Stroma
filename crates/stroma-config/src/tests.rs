@@ -101,8 +101,8 @@ fn rooms_and_rules_read_and_match() {
     std::fs::write(&f, "[[room]]\nname = \"web\"\n\n[[rule]]\napp-id = \"^firefox$\"\nroom = \"web\"\n\n[[rule]]\ntitle = \"Picture-in-Picture\"\nfloating = true\nsize = [480, 270]\n").unwrap();
     let c = crate::load(&f).unwrap().config;
     assert_eq!(c.rooms[0].name, "web");
-    assert!(c.rules[0].matches("firefox", "anything") && !c.rules[0].matches("firefox-esr", ""));
-    assert!(c.rules[1].matches("firefox", "Picture-in-Picture") && c.rules[1].floating == Some(true));
+    assert!(c.rules[0].matches("firefox", "anything", false) && !c.rules[0].matches("firefox-esr", "", false));
+    assert!(c.rules[1].matches("firefox", "Picture-in-Picture", false) && c.rules[1].floating == Some(true));
     // Mistakes are said, the file refused as a whole.
     std::fs::write(&f, "[[rule]]\napp-id = \"(\"\n").unwrap();
     assert!(crate::load(&f).unwrap_err().contains("rule 1: app-id"));

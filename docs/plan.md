@@ -437,6 +437,11 @@ Stroma instead of niri/Umbriel, and the first public test package.
   the person's `[[monitor]]` alone), per declared room (`[[room]] layout`),
   and for the room in focus by `room-layout next|prev|scrolling|dwindle`
   (Mod+Ctrl+Space). Bioma's LAYOUT page writes all three for Stroma.
+- Progress (2026-12-02, night), **window rules**: besides a program and
+  a title, a rule matches a `kind` (dialog or window); besides floating, a
+  room, a size and an opacity, it opens a window on a named `monitor`, as
+  wide a column as `width` says, or `fullscreen`. Bioma's rules for Stroma
+  write `width` and `opacity` too.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

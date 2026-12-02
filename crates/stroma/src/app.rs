@@ -602,7 +602,8 @@ impl App {
             1.0
         } else if lit {
             let (title, app_id) = win.toplevel.title_and_app();
-            c.rules.iter().rev().filter(|r| r.matches(&app_id, &title)).find_map(|r| r.opacity).unwrap_or(c.window.opacity_focused)
+            let dialog = win.toplevel.is_dialog();
+            c.rules.iter().rev().filter(|r| r.matches(&app_id, &title, dialog)).find_map(|r| r.opacity).unwrap_or(c.window.opacity_focused)
         } else {
             c.window.opacity_unfocused
         };
@@ -651,18 +652,26 @@ impl App {
             return;
         }
         let (title, app_id) = self.title_of(root);
-        let (mut floating, mut room, mut size) = (None, None, None);
+        let parent = self.windows[&id].toplevel.is_dialog();
+        let (mut floating, mut room, mut size, mut monitor, mut width, mut fullscreen) = (None, None, None, None, None, None);
         // The last rule that says a thing wins it.
-        for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title)) {
+        for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title, parent)) {
             floating = floating.or(r.floating);
             room = room.or(r.room.clone());
             size = size.or(r.size);
+            monitor = monitor.or(r.monitor.clone());
+            width = width.or(r.width);
+            fullscreen = fullscreen.or(r.fullscreen);
         }
-        let parent = self.windows[&id].toplevel.is_dialog();
         let (min, max) = self.windows[&id].toplevel.limits();
         let fixed = max.0 > 0 && max.1 > 0 && min == max;
         let floating = floating.unwrap_or(parent || fixed);
-        let room = room.and_then(|n| self.space.room_named(&n));
+        // A room by name, else the room a named monitor shows.
+        let room = room.and_then(|n| self.space.room_named(&n)).or_else(|| {
+            let name = monitor?;
+            let m = self.space.monitors().iter().find(|m| m.name == name)?.id;
+            self.space.active_room(m)
+        });
         // A new window opens on the head the pointer is on.
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
@@ -694,6 +703,13 @@ impl App {
                 Some(r) => self.space.open_in(id, r),
                 None => self.space.open(id),
             };
+            if let Some(w) = width {
+                self.space.set_window_width(id, w);
+            }
+        }
+        if fullscreen == Some(true) {
+            let surface = root.clone();
+            self.set_fullscreen(&surface, true);
         }
         self.order();
         self.arrange();

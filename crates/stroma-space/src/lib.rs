@@ -792,6 +792,18 @@ impl Space {
         self.focus(w);
     }
 
+    /// A window's column `width` wide (a share of its zone), as a rule
+    /// opens it: not a change to undo.
+    pub fn set_window_width(&mut self, w: WindowId, width: f64) {
+        let Some(place) = self.place(w) else { return };
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.zones[place.zone].strip.set_width(w, width);
+        }
+        if self.focused == Some(w) {
+            self.focus(w);
+        }
+    }
+
     /// The focused column as wide as its zone, or back to its width.
     pub fn toggle_maximized(&mut self) {
         let Some(w) = self.focused else { return };

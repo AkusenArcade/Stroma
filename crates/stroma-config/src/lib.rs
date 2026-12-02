@@ -77,6 +77,9 @@ pub struct Rule {
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Only a dialog (a window with a parent), or only a window without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<WindowKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floating: Option<bool>,
     /// A declared room's name.
@@ -90,13 +93,33 @@ pub struct Rule {
     /// opacity to every window's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
+    /// The monitor it opens on, by name (its shown room), where no `room`
+    /// says otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+    /// A tiled window's column width, as a share of the screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Opened fullscreen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fullscreen: Option<bool>,
+}
+
+/// What a rule's `kind` matches.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowKind {
+    Dialog,
+    Window,
 }
 
 impl Rule {
-    /// Whether a window of this program and title is this rule's.
-    pub fn matches(&self, app_id: &str, title: &str) -> bool {
+    /// Whether a window of this program and title is this rule's, a dialog
+    /// or not.
+    pub fn matches(&self, app_id: &str, title: &str, dialog: bool) -> bool {
         let hit = |re: &Option<String>, text: &str| re.as_ref().is_none_or(|r| regex::Regex::new(r).is_ok_and(|re| re.is_match(text)));
-        hit(&self.app_id, app_id) && hit(&self.title, title)
+        let kind = self.kind.is_none_or(|k| (k == WindowKind::Dialog) == dialog);
+        hit(&self.app_id, app_id) && hit(&self.title, title) && kind
     }
 }
 

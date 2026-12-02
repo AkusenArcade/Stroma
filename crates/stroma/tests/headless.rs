@@ -2263,3 +2263,28 @@ fn a_dwindle_room_halves_and_goes_by_direction() {
     let widths: Vec<f64> = [a, b, c].iter().map(|id| rect(&s, *id)[2]).collect();
     assert!(widths.iter().all(|w| (w - widths[0]).abs() < 1.0), "columns alike: {widths:?}");
 }
+
+/// A program's rule opens its windows on a named monitor, as wide a column
+/// as it says, or fullscreen.
+#[test]
+fn rules_choose_the_monitor_the_width_and_fullscreen() {
+    CONFIG.with(|c| {
+        *c.borrow_mut() = Some(
+            "[[rule]]\napp-id = \"^narrow$\"\nwidth = 0.25\n\n[[rule]]\napp-id = \"^there$\"\nmonitor = \"STROMA-2\"\n\n[[rule]]\napp-id = \"^whole$\"\nfullscreen = true\n".into(),
+        )
+    });
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    let new = |s: &mut Stroma, app: &str| {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--app-id", app]);
+        s.settle();
+        s.windows().into_iter().find(|w| !before.contains(&w.id)).unwrap()
+    };
+    let narrow = new(&mut s, "narrow");
+    assert!((narrow.place[2] - 1920.0 * 0.25).abs() < 30.0, "a quarter of the screen: {:?}", narrow.place);
+    let there = new(&mut s, "there");
+    assert_eq!(s.monitor_of(there.id), "STROMA-2", "on the monitor its rule names");
+    let whole = new(&mut s, "whole");
+    assert!(whole.fullscreen, "fullscreen by its rule");
+}
