@@ -1681,6 +1681,40 @@ fn a_bound_mouse_button_runs_its_action() {
     assert!(after > before * 1.9, "{before} → {after}");
 }
 
+/// Every window has a ring over its edge: the focused one's lit, from
+/// Bioma's rim at the top left to its outline at the bottom right, the
+/// others' in the background's colour; it follows the focus.
+#[test]
+fn the_focused_windows_ring_is_lit_and_follows_the_focus() {
+    const BG: [u8; 3] = [0x12, 0x16, 0x0f];
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    assert_eq!(s.focused(), Some(b));
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    // The middle of the top edge and of the bottom edge, inside the ring.
+    let top = |s: &Stroma, id: u64| {
+        let p = place(s, id);
+        s.pixel(p[0] + p[2] / 2.0, p[1] + 0.5)
+    };
+    let bottom = |s: &Stroma, id: u64| {
+        let p = place(s, id);
+        s.pixel(p[0] + p[2] / 2.0, p[1] + p[3] - 1.5)
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) < 6);
+    let light = |c: [u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>();
+    assert!(near(top(&s, a), BG), "the other window's ring is the background's: {:?}", top(&s, a));
+    let (t, b_) = (top(&s, b), bottom(&s, b));
+    assert!(!near(t, BG) && light(t) > light(b_), "the focused one's is lit from the top: {t:?} over {b_:?}");
+    s.act(Action::FocusColumn(-1));
+    assert_eq!(s.focused(), Some(a));
+    s.settle();
+    assert!(!near(top(&s, a), BG), "lit where the focus went: {:?}", top(&s, a));
+    assert!(near(top(&s, b), BG), "put out where it left: {:?}", top(&s, b));
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
 /// A layer surface taking input under a pointer that does not move is told
 /// the pointer is over it, and where: so Bioma learns where the pointer is
 /// and brings its ring up there.

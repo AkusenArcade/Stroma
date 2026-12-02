@@ -25,9 +25,47 @@ use stroma_space::{Point, Rect, Size, Space, WindowId};
 
 use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
+/// A window in the scene: the capsule its pictures are cut to, the box
+/// holding them, and its ring, drawn over them.
+#[derive(Clone, Copy)]
+struct Frame {
+    node: NodeId,
+    content: NodeId,
+    ring: NodeId,
+}
+
+/// How the windows are drawn: Bioma's default palette until the shell says
+/// (`window_look` in stroma-scene-v1). Colours sRGB, as the scene takes
+/// them; lengths logical.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// The focused window's ring, lit from this…
+    pub ring_from: [f32; 4],
+    /// …to this, along `ring_angle`.
+    pub ring_to: [f32; 4],
+    /// Every other window's ring.
+    pub ring: [f32; 4],
+    pub ring_width: f32,
+    pub ring_angle: f32,
+    pub radius: f32,
+}
+
+impl Default for Look {
+    /// Bioma's tokens: the rim, the outline, the background.
+    fn default() -> Look {
+        Look { ring_from: srgb(0x88a7_72ff), ring_to: srgb(0x4f64_3fff), ring: srgb(0x1216_0fff), ring_width: 2.0, ring_angle: 165.0, radius: 20.0 }
+    }
+}
+
+/// An sRGB colour, 0xRRGGBBAA, as the scene takes it (sRGB, 0…1).
+pub fn srgb(c: u32) -> [f32; 4] {
+    let channel = |shift: u32| f32::from(((c >> shift) & 0xff) as u8) / 255.0;
+    [channel(24), channel(16), channel(8), channel(0)]
+}
+
 struct Win {
     toplevel: crate::window::Toplevel,
-    frame: NodeId,
+    frame: Frame,
     images: Vec<NodeId>,
     mapped: bool,
     /// The size last asked of the client.
@@ -148,6 +186,9 @@ pub struct App {
     /// Windows leaving the screen: their frame, the pictures it still
     /// shows (kept until then) and when they go.
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
+    /// How the windows are drawn, and the one whose ring is lit now.
+    look: Look,
+    lit: Option<WindowId>,
     /// Windows sent to another head, until they have arrived: each head
     /// they cross shows the part of them that is over it (`crossing_over`).
     crossing: HashMap<WindowId, Instant>,
@@ -235,10 +276,6 @@ fn overlay(s: &mut Scene, n: NodeId) {
     text(s, n, Prop::Attach, "corner");
 }
 
-// Until Bioma sends its scene and theme (phase 5), the frame of a window is
-// drawn in Bioma's default palette.
-const RIM: [f32; 4] = [0.44, 0.49, 0.66, 1.0];
-const LINE: [f32; 4] = [0.24, 0.27, 0.40, 1.0];
 /// The frost's Gaussian, physical pixels. A setting, later.
 pub(crate) const GLASS: f32 = 18.0;
 
@@ -307,6 +344,8 @@ impl App {
             motion: Motion::default().slowed(),
             opening: HashSet::new(),
             closing: Vec::new(),
+            look: Look::default(),
+            lit: None,
             crossing: HashMap::new(),
             frames: 0,
             tally: (0, 0.0, Instant::now(), 0, 0),
@@ -446,21 +485,87 @@ impl App {
         self.order();
     }
 
-    /// A window's frame, not shown until its first picture.
-    fn new_frame(&mut self) -> NodeId {
+    /// A window's frame, not shown until its first picture: its pictures
+    /// go in `content`, and its ring is drawn over them, unlit.
+    fn new_frame(&mut self) -> Frame {
+        let look = self.look;
         let s = &mut self.scene;
         let frame = s.create(Kind::Capsule, Role::None);
         overlay(s, frame);
         col(s, frame, Prop::Fill, [0.07, 0.075, 0.10, 1.0]);
-        col(s, frame, Prop::RimTop, RIM);
-        col(s, frame, Prop::RimBottom, LINE);
-        num(s, frame, Prop::Radius, 18.0, None);
+        num(s, frame, Prop::Radius, look.radius, None);
         // Said, so that leaving fades from it: a value never set is not
         // animated from, it is jumped to.
         num(s, frame, Prop::Opacity, 1.0, None);
         let _ = s.set(frame, Prop::Clip, Value::Bool(true), None);
         let _ = s.set(frame, Prop::Present, Value::Bool(false), None);
-        frame
+        let content = s.create(Kind::Box, Role::None);
+        overlay(s, content);
+        s.append(frame, content);
+        let ring = s.create(Kind::Capsule, Role::None);
+        overlay(s, ring);
+        num(s, ring, Prop::Radius, look.radius, None);
+        num(s, ring, Prop::Stroke, look.ring_width, None);
+        let _ = s.set(ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
+        col(s, ring, Prop::RimTop, look.ring);
+        col(s, ring, Prop::RimBottom, look.ring);
+        s.append(frame, ring);
+        Frame { node: frame, content, ring }
+    }
+
+    /// A frame's size, its content's and its ring's with it.
+    fn size_frame(s: &mut Scene, f: Frame, w: f32, h: f32, g: Option<Timing>) {
+        for n in [f.node, f.content, f.ring] {
+            num(s, n, Prop::Width, w, g);
+            num(s, n, Prop::Height, h, g);
+        }
+    }
+
+    /// A window's ring as its focus and state say: lit along the look's
+    /// angle when it is the focused one, the others' colour when not, gone
+    /// with its corners when it is fullscreen.
+    fn ring_of(&mut self, id: WindowId) {
+        let Some(win) = self.windows.get(&id) else { return };
+        let (f, full) = (win.frame, win.fullscreen);
+        let lit = self.lit == Some(id);
+        let look = self.look;
+        let s = &mut self.scene;
+        let radius = if full { 0.0 } else { look.radius };
+        num(s, f.node, Prop::Radius, radius, None);
+        num(s, f.ring, Prop::Radius, radius, None);
+        num(s, f.ring, Prop::Stroke, look.ring_width, None);
+        let _ = s.set(f.ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
+        let _ = s.set(f.ring, Prop::Present, Value::Bool(!full && look.ring_width > 0.0), None);
+        col(s, f.ring, Prop::RimTop, if lit { look.ring_from } else { look.ring });
+        col(s, f.ring, Prop::RimBottom, if lit { look.ring_to } else { look.ring });
+    }
+
+    /// The focused window's ring lit, the one lit before put out: only
+    /// when the focus moved, so a frame at rest stays at rest.
+    pub(crate) fn relight(&mut self) {
+        let now = self.space.focused().filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        if now == self.lit {
+            return;
+        }
+        let before = std::mem::replace(&mut self.lit, now);
+        for id in [before, now].into_iter().flatten() {
+            self.ring_of(id);
+        }
+        self.backend.redraw();
+    }
+
+    /// How the shell would have the windows drawn (`window_look`): every
+    /// window drawn so again.
+    pub fn window_look(&mut self, look: Look) {
+        if look == self.look {
+            return;
+        }
+        self.look = look;
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.ring_of(id);
+        }
+        self.backend.redraw();
     }
 
     /// A new window's place, decided at its first commit, when its program,
@@ -562,11 +667,7 @@ impl App {
         win.fullscreen = on;
         win.asked = None;
         win.toplevel.set_fullscreen(on);
-        let f = win.frame;
-        let s = &mut self.scene;
-        num(s, f, Prop::Radius, if on { 0.0 } else { 18.0 }, None);
-        col(s, f, Prop::RimTop, if on { [0.0; 4] } else { RIM });
-        col(s, f, Prop::RimBottom, if on { [0.0; 4] } else { LINE });
+        self.ring_of(id);
         log::info!("window {id} {}", if on { "fullscreen" } else { "back from fullscreen" });
         if on {
             self.space.focus(id);
@@ -623,7 +724,7 @@ impl App {
     /// as last drawn (its frame may be moving).
     pub fn window_origin(&self, root: &WlSurface) -> Option<(f64, f64)> {
         let w = &self.windows[&self.window_of(root)?];
-        let e = self.scene.extent(w.frame)?;
+        let e = self.scene.extent(w.frame.node)?;
         Some((e[0] as f64, e[1] as f64))
     }
 
@@ -683,7 +784,7 @@ impl App {
         self.space.close(id);
         if !w.mapped {
             // Already left, at its unmapping, or never shown.
-            self.scene.remove(w.frame);
+            self.scene.remove(w.frame.node);
             self.surfaces.forget_surface(&self.renderer, surface);
             self.order();
             self.focus_keyboard();
@@ -719,18 +820,17 @@ impl App {
     /// A window's frame leaving: the opening the other way, back into the
     /// pointer as its content fades, over the closing time. The pictures it
     /// shows are kept until it has gone (`sweep_closing`).
-    fn leave(&mut self, frame: NodeId, parts: &[smithay::reexports::wayland_server::backend::ObjectId]) {
+    fn leave(&mut self, frame: Frame, parts: &[smithay::reexports::wayland_server::backend::ObjectId]) {
         let kept = self.surfaces.detach(parts);
         let close = self.motion.close;
         let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
         let (x, y) = (x as f32, y as f32);
         let s = &mut self.scene;
-        num(s, frame, Prop::OffsetX, x - 20.0, Some(close));
-        num(s, frame, Prop::OffsetY, y - 14.0, Some(close));
-        num(s, frame, Prop::Width, 40.0, Some(close));
-        num(s, frame, Prop::Height, 28.0, Some(close));
-        num(s, frame, Prop::Opacity, 0.0, Some(close));
-        self.closing.push((frame, kept, Instant::now() + lasting(&close)));
+        num(s, frame.node, Prop::OffsetX, x - 20.0, Some(close));
+        num(s, frame.node, Prop::OffsetY, y - 14.0, Some(close));
+        App::size_frame(s, frame, 40.0, 28.0, Some(close));
+        num(s, frame.node, Prop::Opacity, 0.0, Some(close));
+        self.closing.push((frame.node, kept, Instant::now() + lasting(&close)));
     }
 
     /// The closed windows whose content has left, let go.
@@ -760,7 +860,7 @@ impl App {
         // of them.
         ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
         ids.sort_by_key(|id| self.windows[id].fullscreen);
-        let mut all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame).collect();
+        let mut all: Vec<NodeId> = ids.iter().map(|id| self.windows[id].frame.node).collect();
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
         if all != self.stacked {
             self.scene.set_children(root, &all);
@@ -789,7 +889,7 @@ impl App {
         while win.images.len() < parts.len() {
             let n = self.scene.create(Kind::Image, Role::None);
             overlay(&mut self.scene, n);
-            self.scene.append(win.frame, n);
+            self.scene.append(win.frame.content, n);
             win.images.push(n);
         }
         for (k, n) in win.images.iter().enumerate() {
@@ -834,11 +934,10 @@ impl App {
             let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
             let (x, y) = (x as f32, y as f32);
             let s = &mut self.scene;
-            num(s, f, Prop::OffsetX, x - 20.0, None);
-            num(s, f, Prop::OffsetY, y - 14.0, None);
-            num(s, f, Prop::Width, 40.0, None);
-            num(s, f, Prop::Height, 28.0, None);
-            let _ = s.set(f, Prop::Present, Value::Bool(true), None);
+            num(s, f.node, Prop::OffsetX, x - 20.0, None);
+            num(s, f.node, Prop::OffsetY, y - 14.0, None);
+            App::size_frame(s, f, 40.0, 28.0, None);
+            let _ = s.set(f.node, Prop::Present, Value::Bool(true), None);
             self.arrange();
             // A window that opens is where the keys go.
             self.layer_keys = None;
@@ -894,7 +993,7 @@ impl App {
                 } else if win.origin != Some(origin) {
                     match (from, timing) {
                         (Some((old, old_corner)), Some(t)) => {
-                            let f = win.frame;
+                            let f = win.frame.node;
                             let s = &mut self.scene;
                             let now = |prop| match s.value(f, prop) {
                                 Some(Value::Number(n)) => n,
@@ -916,13 +1015,13 @@ impl App {
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
-                num(s, f, Prop::OffsetX, origin.0 + (r.x - view.x).round() as f32, g);
-                num(s, f, Prop::OffsetY, origin.1 + (r.y - view.y).round() as f32, g);
-                num(s, f, Prop::Width, r.w.round() as f32, g);
-                num(s, f, Prop::Height, r.h.round() as f32, g);
+                num(s, f.node, Prop::OffsetX, origin.0 + (r.x - view.x).round() as f32, g);
+                num(s, f.node, Prop::OffsetY, origin.1 + (r.y - view.y).round() as f32, g);
+                App::size_frame(s, f, r.w.round() as f32, r.h.round() as f32, g);
             }
         }
         self.order();
+        self.relight();
         // A fullscreen window shown or gone: variable refresh with it.
         self.apply_vrr();
         self.backend.redraw();
@@ -964,6 +1063,7 @@ impl App {
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
+        self.relight();
     }
 
     // Input.
@@ -1733,7 +1833,7 @@ impl App {
             }
         }
         // Its windows' popups over every window, under the top layers.
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame)).collect();
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(&mut list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
@@ -1778,7 +1878,7 @@ impl App {
             if to == head {
                 continue;
             }
-            let Some(e) = self.windows.get(id).filter(|w| w.mapped).and_then(|w| self.scene.extent(w.frame)) else { continue };
+            let Some(e) = self.windows.get(id).filter(|w| w.mapped).and_then(|w| self.scene.extent(w.frame.node)) else { continue };
             let (o, at) = (self.heads[to].origin, self.heads[to].at);
             let shift = (o.0 - (at.0 - here.0) as f32, o.1 - (at.1 - here.1) as f32);
             let cut = [e[0] - shift.0, e[1] - shift.1, e[0] - shift.0 + e[2], e[1] - shift.1 + e[3]];

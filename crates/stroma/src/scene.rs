@@ -57,7 +57,7 @@ pub struct SceneState {
 
 impl SceneState {
     pub fn new(display: &DisplayHandle, fonts: Fonts) -> SceneState {
-        display.create_global::<App, StromaSceneManagerV1, _>(2, ());
+        display.create_global::<App, StromaSceneManagerV1, _>(3, ());
         SceneState { fonts, decoders: HashMap::new(), pending: HashMap::new(), shown: HashMap::new() }
     }
 
@@ -153,6 +153,17 @@ impl Dispatch<StromaSceneManagerV1, ()> for App {
             }
             Request::Timing { name, duration, x1, y1, x2, y2, stiffness, damping, mass } => {
                 app.motion.told(&name, duration, [x1, y1, x2, y2], [stiffness, damping, mass]);
+            }
+            Request::WindowLook { ring_from, ring_to, ring, ring_width, ring_angle, radius } => {
+                use crate::app::{Look, srgb};
+                app.window_look(Look {
+                    ring_from: srgb(ring_from),
+                    ring_to: srgb(ring_to),
+                    ring: srgb(ring),
+                    ring_width: ring_width.max(0.0) as f32,
+                    ring_angle: ring_angle as f32,
+                    radius: radius.max(0.0) as f32,
+                });
             }
             Request::Destroy => {}
         }
