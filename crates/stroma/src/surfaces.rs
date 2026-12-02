@@ -42,6 +42,7 @@ pub struct Kept(Vec<Shown>);
 
 /// A surface of a window's tree, where it sits in the window, and what it
 /// shows.
+#[derive(Clone)]
 pub struct Part {
     /// The surface it is the picture of.
     pub surface: ObjectId,

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Stroma as a choice in the greeter: builds Stroma's release (into
 # ~/.cache/stroma-target, as try-bioma does), writes stroma.desktop with
-# this checkout's stroma-session in it, and says the one command that puts
-# it among the sessions (it needs root, so it is yours to run).
+# this checkout's stroma-session in it and the portal configuration of a
+# Stroma session, and says the commands that put the session among the
+# greeter's and the portal backend where xdg-desktop-portal looks (they
+# need root, so they are yours to run).
 #
 #     scripts/install-session
 #
@@ -20,5 +22,11 @@ Exec=env STROMA_BIN=$HOME/.cache/stroma-target/release/stroma $here/scripts/stro
 Type=Application
 DesktopNames=Stroma
 DESKTOP
-echo "Written $out. To offer it in the greeter:"
+# Which portal backend serves a Stroma session: the user's own file,
+# unless there is one already.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/stroma-portals.conf"
+[ -e "$conf" ] || install -Dm644 "$here/dist/stroma-portals.conf" "$conf"
+echo "Written $out. To offer it in the greeter, and Stroma's screen casts to"
+echo "xdg-desktop-portal (it finds backends only where root installs them):"
 echo "    sudo install -Dm644 $out /usr/share/wayland-sessions/stroma.desktop"
+echo "    sudo install -Dm644 $here/dist/stroma.portal /usr/share/xdg-desktop-portal/portals/stroma.portal"

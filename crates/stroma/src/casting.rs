@@ -1,0 +1,341 @@
+//! The portal's calls answered (crate::portal), the casts they start kept
+//! fed (crate::cast). A source is chosen in the overview: a press on a
+//! window shares the window, one anywhere else on a monitor shares the
+//! monitor; Escape (or leaving the overview otherwise) cancels. A source
+//! chosen before is shared again without asking, when the program kept it
+//! (`restore_data`: Stroma's words for it).
+
+use std::{collections::HashMap, time::Instant};
+
+use futures_channel::oneshot;
+use genoma_render::DrawList;
+use stroma_space::WindowId;
+
+use crate::{
+    App,
+    cast::{Cast, Event, PipeWire, Source},
+    portal::{self, Call, Selection, Started},
+};
+
+/// A portal session, as Stroma knows it.
+#[derive(Default)]
+pub struct Session {
+    pub app_id: String,
+    pub selection: Selection,
+}
+
+/// A Start waiting to be answered: the source being chosen, or its stream
+/// waiting for its node.
+pub struct Pending {
+    pub session: String,
+    pub reply: oneshot::Sender<Result<Started, u32>>,
+}
+
+/// Casting's own state in Stroma.
+#[derive(Default)]
+pub struct Casting {
+    pub pipewire: Option<PipeWire>,
+    pub casts: Vec<Cast>,
+    pub sessions: HashMap<String, Session>,
+    /// Choosing a source in the overview, for this Start.
+    pub picking: Option<Pending>,
+    /// Starts answered once their stream has a node: by cast.
+    waiting: HashMap<u64, (Pending, Started)>,
+    next: u64,
+    /// A window cast's pace kept: the timer that asks its window to draw
+    /// while no monitor shows it.
+    ticking: bool,
+}
+
+/// A window's cast, its frames at most this often while hidden.
+const WINDOW_HZ: u32 = 60;
+
+impl App {
+    pub fn portal_call(&mut self, call: Call) {
+        match call {
+            Call::CreateSession { session, app_id } => {
+                log::info!("portal: session {session} for {app_id:?}");
+                self.casting.sessions.insert(session, Session { app_id, ..Session::default() });
+            }
+            Call::SelectSources { session, selection } => {
+                if let Some(s) = self.casting.sessions.get_mut(&session) {
+                    s.selection = selection;
+                }
+            }
+            Call::Start { session, reply } => self.portal_start(session, reply),
+            Call::Close { session } => {
+                log::info!("portal: session {session} closed");
+                self.casting.sessions.remove(&session);
+                if self.casting.picking.as_ref().is_some_and(|p| p.session == session) {
+                    self.cancel_pick();
+                }
+                self.stop_casts(|c| c.session == session, false);
+            }
+        }
+    }
+
+    fn portal_start(&mut self, session: String, reply: oneshot::Sender<Result<Started, u32>>) {
+        let Some(s) = self.casting.sessions.get(&session) else {
+            let _ = reply.send(Err(portal::FAILED));
+            return;
+        };
+        let pending = Pending { session, reply };
+        // Chosen before: shared again at once, if it is still there.
+        if let Some(source) = s.selection.restore.as_deref().and_then(|r| self.restored(r, s.selection.types)) {
+            self.start_cast(pending, source);
+            return;
+        }
+        // One choice at a time: an earlier one waiting is cancelled.
+        if let Some(old) = self.casting.picking.replace(pending) {
+            let _ = old.reply.send(Err(portal::CANCELLED));
+        }
+        log::info!("portal: choose what to share in the overview");
+        self.open_overview();
+        self.backend.redraw();
+    }
+
+    /// A source from Stroma's own words for it: `monitor:NAME` or
+    /// `window:APP_ID`.
+    fn restored(&self, words: &str, types: u32) -> Option<Source> {
+        let (kind, name) = words.split_once(':')?;
+        match kind {
+            "monitor" if types & portal::MONITOR != 0 => self.heads.iter().any(|h| h.name == name).then(|| Source::Monitor(name.to_owned())),
+            "window" if types & portal::WINDOW != 0 => {
+                self.windows.iter().filter(|(_, w)| w.mapped).find(|(_, w)| w.toplevel.title_and_app().1 == name).map(|(id, _)| Source::Window(*id))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the overview is choosing a source, and which kinds it takes.
+    pub(crate) fn picking(&self) -> Option<u32> {
+        let p = self.casting.picking.as_ref()?;
+        Some(self.casting.sessions.get(&p.session).map_or(portal::MONITOR, |s| s.selection.types))
+    }
+
+    /// A press in the overview while choosing: the window under it, or its
+    /// monitor, as the session takes them. True when it chose.
+    pub(crate) fn pick_at(&mut self, head: usize, window: Option<WindowId>) -> bool {
+        let Some(types) = self.picking() else { return false };
+        let source = match window {
+            Some(id) if types & portal::WINDOW != 0 => Source::Window(id),
+            _ if types & portal::MONITOR != 0 => Source::Monitor(self.heads[head].name.clone()),
+            _ => return false,
+        };
+        let Some(pending) = self.casting.picking.take() else { return false };
+        self.start_cast(pending, source);
+        true
+    }
+
+    /// The choice given up (Escape, the overview left otherwise).
+    pub(crate) fn cancel_pick(&mut self) {
+        if let Some(p) = self.casting.picking.take() {
+            log::info!("portal: nothing chosen to share");
+            let _ = p.reply.send(Err(portal::CANCELLED));
+        }
+    }
+
+    fn start_cast(&mut self, pending: Pending, source: Source) {
+        if self.casting.pipewire.is_none() {
+            match PipeWire::connect(&self.server.events) {
+                Ok(pw) => self.casting.pipewire = Some(pw),
+                Err(e) => {
+                    log::warn!("cast: {e}");
+                    let _ = pending.reply.send(Err(portal::FAILED));
+                    return;
+                }
+            }
+        }
+        let cursor = self.casting.sessions.get(&pending.session).is_some_and(|s| s.selection.cursor == portal::CURSOR_EMBEDDED);
+        let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
+        let (size, position, restore, kind, hz) = match &source {
+            Source::Monitor(name) => {
+                let Some(h) = self.heads.iter().find(|h| &h.name == name) else {
+                    let _ = pending.reply.send(Err(portal::FAILED));
+                    return;
+                };
+                (h.size, h.at, format!("monitor:{name}"), portal::MONITOR, (h.refresh.max(1000) as u32).div_ceil(1000))
+            }
+            Source::Window(id) => {
+                let Some(size) = self.window_cast_size(*id) else {
+                    let _ = pending.reply.send(Err(portal::FAILED));
+                    return;
+                };
+                let app = self.windows[id].toplevel.title_and_app().1;
+                (size, (0, 0), format!("window:{app}"), portal::WINDOW, fastest)
+            }
+        };
+        self.casting.next += 1;
+        let id = self.casting.next;
+        let pw = self.casting.pipewire.as_ref().expect("connected above");
+        match Cast::start(pw, &self.renderer, id, pending.session.clone(), source.clone(), cursor, size, hz) {
+            Ok(cast) => {
+                let app = self.casting.sessions.get(&pending.session).map(|s| s.app_id.clone()).unwrap_or_default();
+                log::info!("cast {id}: {source:?}, {}×{}, for {app:?}", size.0, size.1);
+                self.casting.casts.push(cast);
+                let started = Started { node: 0, source: kind, position, size: (size.0 as i32, size.1 as i32), restore };
+                self.casting.waiting.insert(id, (pending, started));
+                if matches!(source, Source::Window(_)) {
+                    self.cast_tick();
+                }
+            }
+            Err(e) => {
+                log::warn!("cast: {e}");
+                let _ = pending.reply.send(Err(portal::FAILED));
+            }
+        }
+    }
+
+    /// A window's size to cast it at: its geometry, else its picture's.
+    fn window_cast_size(&self, id: WindowId) -> Option<(u32, u32)> {
+        let w = self.windows.get(&id)?;
+        let (gw, gh) = w.toplevel.geometry_size().filter(|(w, h)| *w > 0 && *h > 0).or_else(|| {
+            let p = w.pictures.first()?;
+            Some((p.size.0 as i32, p.size.1 as i32))
+        })?;
+        Some((gw.max(1) as u32, gh.max(1) as u32))
+    }
+
+    pub fn cast_event(&mut self, e: Event) {
+        match e {
+            Event::Node { cast, node } => {
+                if let Some((pending, mut started)) = self.casting.waiting.remove(&cast) {
+                    started.node = node;
+                    log::info!("cast {cast}: node {node}");
+                    if pending.reply.send(Ok(started)).is_err() {
+                        self.stop_casts(|c| c.id == cast, true);
+                    }
+                }
+            }
+            Event::Streaming { cast } => {
+                if let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
+                    c.dirty = true;
+                    c.last = None;
+                }
+                self.layers_dirty = true;
+                self.backend.redraw();
+                self.cast_windows(Instant::now());
+            }
+            Event::Stop { cast } => self.stop_casts(|c| c.id == cast, true),
+            Event::Drawn { cast, buffer, fence } => match fence {
+                Some(fence) => crate::cast::after_fence(&self.server.events, fence, cast, buffer),
+                None => self.cast_handed(cast, buffer),
+            },
+        }
+    }
+
+    pub fn cast_handed(&mut self, cast: u64, buffer: usize) {
+        if let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
+            c.hand_over(buffer);
+        }
+    }
+
+    /// The casts that `which` picks stopped; their portal sessions told,
+    /// when Stroma ends them (`tell`).
+    pub(crate) fn stop_casts(&mut self, which: impl Fn(&Cast) -> bool, tell: bool) {
+        let (gone, kept): (Vec<Cast>, Vec<Cast>) = std::mem::take(&mut self.casting.casts).into_iter().partition(|c| which(c));
+        self.casting.casts = kept;
+        for c in gone {
+            log::info!("cast {}: stopped", c.id);
+            if let Some((pending, _)) = self.casting.waiting.remove(&c.id) {
+                let _ = pending.reply.send(Err(portal::FAILED));
+            }
+            if tell {
+                if let Some(p) = &self.portal {
+                    p.closed(&c.session);
+                }
+                self.casting.sessions.remove(&c.session);
+            }
+            c.stop(&self.renderer);
+        }
+    }
+
+    /// A head just drawn: its casts fed, at their pace, with what it shows
+    /// (the pointer in it when asked).
+    pub(crate) fn cast_head(&mut self, head: usize, now: Instant) {
+        let name = self.heads[head].name.clone();
+        let wanted: Vec<usize> = (0..self.casting.casts.len()).filter(|&i| self.casting.casts[i].source == Source::Monitor(name.clone()) && self.casting.casts[i].wants_frame(now)).collect();
+        for i in wanted {
+            let cursor = self.casting.casts[i].cursor;
+            let list = self.composed(head, cursor);
+            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+        }
+    }
+
+    /// A window showed a new picture: its casts have a frame to send.
+    pub(crate) fn window_drew(&mut self, id: WindowId) {
+        let mut any = false;
+        for c in &mut self.casting.casts {
+            if c.source == Source::Window(id) {
+                c.dirty = true;
+                any = true;
+            }
+        }
+        if any {
+            self.cast_windows(Instant::now());
+        }
+    }
+
+    /// The window casts with a new picture sent, as their pace allows; a
+    /// resized window's stream offered its new size first.
+    fn cast_windows(&mut self, now: Instant) {
+        let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
+        for i in 0..self.casting.casts.len() {
+            let Source::Window(id) = self.casting.casts[i].source else { continue };
+            if let Some(size) = self.window_cast_size(id)
+                && size != self.casting.casts[i].size()
+            {
+                self.casting.casts[i].resize(size, fastest);
+                continue;
+            }
+            if !self.casting.casts[i].dirty || !self.casting.casts[i].wants_frame(now) {
+                continue;
+            }
+            let Some(w) = self.windows.get(&id) else { continue };
+            let mut list = DrawList::default();
+            for p in &w.pictures {
+                crate::popups::push_part(&mut list, p, (0.0, 0.0));
+            }
+            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+        }
+    }
+
+    /// While a window is cast, it is asked to draw at the stream's pace
+    /// whether or not a monitor shows it; its new pictures sent.
+    fn cast_tick(&mut self) {
+        if self.casting.ticking {
+            return;
+        }
+        self.casting.ticking = true;
+        let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(WINDOW_HZ));
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(interval);
+        let r = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
+            let windows: Vec<WindowId> = app.casting.casts.iter().filter_map(|c| if let Source::Window(id) = c.source { Some(id) } else { None }).collect();
+            if windows.is_empty() {
+                app.casting.ticking = false;
+                return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+            }
+            let time = app.start.elapsed();
+            let output = app.heads.first().map(|h| h.output.clone());
+            for id in windows {
+                let Some(w) = app.windows.get(&id) else { continue };
+                if let Some(output) = &output {
+                    smithay::desktop::utils::send_frames_surface_tree(w.toplevel.wl_surface(), output, time, None, |_, _| Some(output.clone()));
+                }
+            }
+            app.cast_windows(Instant::now());
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(interval)
+        });
+        if let Err(e) = r {
+            log::warn!("cast: the window pace not kept: {e}");
+            self.casting.ticking = false;
+        }
+    }
+
+    /// A window gone: its casts end, their programs told.
+    pub(crate) fn window_cast_gone(&mut self, id: WindowId) {
+        self.stop_casts(|c| c.source == Source::Window(id), true);
+    }
+}

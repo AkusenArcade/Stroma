@@ -9,6 +9,7 @@
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
 //!                      [--drag]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
+//!   stroma-test-client --consume NODE [FRAMES] [--dmabuf]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -43,6 +44,11 @@
 //! the window fullscreen before its first commit, as a game does. With
 //! `--drag` a press on the window drags text from it, a 48 × 48 square of
 //! its colour as the icon, 10 units up and left of the pointer (`dragging`).
+//!
+//! `--consume` takes a PipeWire video stream (a screen cast) instead,
+//! linked to NODE by itself, as linear DMA-BUFs with `--dmabuf`, else in
+//! shared memory: it says `format W H WAY`, then `frames N MS R G B` once
+//! FRAMES have come (how long they took, the first's middle pixel).
 //!
 //! `--x11` is an X11 window instead (on DISPLAY, through Xwayland): one
 //! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
@@ -472,6 +478,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--x11") {
         x11(&args);
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--consume") {
+        let node = args.get(i + 1).and_then(|n| n.parse().ok()).expect("a node");
+        let frames = args.get(i + 2).and_then(|n| n.parse().ok()).unwrap_or(60);
+        consume(node, frames, args.iter().any(|a| a == "--dmabuf"));
         return;
     }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -939,3 +951,143 @@ impl ProvidesRegistryState for Client {
     registry_handlers![OutputState, SeatState];
 }
 smithay_client_toolkit::delegate_dispatch2!(Client);
+
+/// `--consume`: a screen cast's frames taken and counted.
+fn consume(node: u32, frames: u32, dmabuf: bool) {
+    use pipewire as pw;
+    use pw::spa::{
+        param::{
+            ParamType,
+            format::{FormatProperties, MediaSubtype, MediaType},
+            format_utils::parse_format,
+            video::{VideoFormat, VideoInfoRaw},
+        },
+        pod::{self, ChoiceValue, Pod, Property, PropertyFlags, serialize::PodSerializer},
+        utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Rectangle, SpaTypes},
+    };
+    use std::{cell::RefCell, io::Cursor, rc::Rc};
+    pw::init();
+    let main_loop = pw::main_loop::MainLoopRc::new(None).expect("a loop");
+    let context = pw::context::ContextRc::new(&main_loop, None).expect("a context");
+    let core = context.connect_rc(None).expect("PipeWire");
+    let mut props = pw::properties::PropertiesBox::new();
+    props.insert("media.type", "Video");
+    props.insert("media.category", "Capture");
+    props.insert("media.role", "Screen");
+    let stream = pw::stream::StreamRc::new(core.clone(), "stroma-consume", props).expect("a stream");
+    let serialize = |o: pod::Object| {
+        let mut b = Vec::new();
+        PodSerializer::serialize(Cursor::new(&mut b), &pod::Value::Object(o)).expect("a pod");
+        b
+    };
+    // (frames seen, the first's middle pixel, when the first came, size)
+    let seen = Rc::new(RefCell::new((0u32, [0u8; 3], None::<Instant>, (0u32, 0u32))));
+    let link = Rc::new(RefCell::new(None::<pw::link::Link>));
+    let ml = main_loop.clone();
+    let _listener = stream
+        .add_local_listener_with_user_data(())
+        .state_changed(move |s, (), _, new| {
+            if std::env::var_os("STROMA_CONSUME_DEBUG").is_some() {
+                println!("state {new:?} node {}", s.node_id());
+            }
+        })
+        .param_changed({
+            let seen = seen.clone();
+            move |s, (), id, p| {
+                let (Some(p), ParamType::Format) = (p, ParamType::from_raw(id)) else { return };
+                let Ok((MediaType::Video, MediaSubtype::Raw)) = parse_format(p) else { return };
+                let mut info = VideoInfoRaw::new();
+                info.parse(p).expect("a format");
+                let size = (info.size().width, info.size().height);
+                seen.borrow_mut().3 = size;
+                println!("format {} {} {}", size.0, size.1, if dmabuf { "dmabuf" } else { "shm" });
+                let data = if dmabuf { 1 << pw::spa::buffer::DataType::DmaBuf.as_raw() } else { (1 << pw::spa::buffer::DataType::MemFd.as_raw()) | (1 << pw::spa::buffer::DataType::MemPtr.as_raw()) };
+                let buffers = pod::object!(
+                    SpaTypes::ObjectParamBuffers,
+                    ParamType::Buffers,
+                    Property::new(pw::spa::sys::SPA_PARAM_BUFFERS_dataType, pod::Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), ChoiceEnum::Flags { default: data, flags: vec![data] })))),
+                );
+                let b = serialize(buffers);
+                let _ = s.update_params(&mut [Pod::from_bytes(&b).expect("a pod")]);
+            }
+        })
+        .process({
+            let seen = seen.clone();
+            let ml = ml.clone();
+            move |s, ()| {
+                let Some(mut buffer) = s.dequeue_buffer() else { return };
+                let mut seen = seen.borrow_mut();
+                let size = seen.3;
+                let d = &mut buffer.datas_mut()[0];
+                if d.chunk().size() == 0 {
+                    return;
+                }
+                let stride = d.chunk().stride().max(size.0 as i32 * 4) as usize;
+                let offset = d.chunk().offset() as usize;
+                if seen.0 == 0 {
+                    if let Some(bytes) = d.data() {
+                        let at = offset + (size.1 as usize / 2) * stride + (size.0 as usize / 2) * 4;
+                        if let Some(px) = bytes.get(at..at + 4) {
+                            seen.1 = [px[2], px[1], px[0]];
+                        }
+                    }
+                    seen.2 = Some(Instant::now());
+                }
+                seen.0 += 1;
+                if seen.0 == frames {
+                    let ms = seen.2.map_or(0, |t| t.elapsed().as_millis());
+                    println!("frames {} {ms} {} {} {}", seen.0, seen.1[0], seen.1[1], seen.1[2]);
+                    ml.quit();
+                }
+            }
+        })
+        .register()
+        .expect("a listener");
+    let format = |modifier: bool| {
+        let mut props = vec![
+            pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+            pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+            pod::property!(FormatProperties::VideoFormat, Id, VideoFormat::BGRx),
+            pod::property!(FormatProperties::VideoSize, Choice, Range, Rectangle, Rectangle { width: 1, height: 1 }, Rectangle { width: 1, height: 1 }, Rectangle { width: 8192, height: 8192 }),
+            pod::property!(FormatProperties::VideoFramerate, Choice, Range, Fraction, Fraction { num: 0, denom: 1 }, Fraction { num: 0, denom: 1 }, Fraction { num: 1000, denom: 1 }),
+        ];
+        if modifier {
+            props.push(Property {
+                key: FormatProperties::VideoModifier.as_raw(),
+                flags: PropertyFlags::MANDATORY,
+                value: pod::Value::Choice(ChoiceValue::Long(Choice(ChoiceFlags::empty(), ChoiceEnum::Enum { default: 0, alternatives: vec![0] }))),
+            });
+        }
+        serialize(pod::Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties: props })
+    };
+    let f = format(dmabuf);
+    stream
+        .connect(Direction::Input, None, pw::stream::StreamFlags::MAP_BUFFERS, &mut [Pod::from_bytes(&f).expect("a pod")])
+        .expect("connected");
+    // Linked to the cast by itself, a moment after its port exists (the
+    // session manager is not asked: a direct target is refused here).
+    let linker = main_loop.loop_().add_timer({
+        let (core, link, stream) = (core.clone(), link.clone(), stream.clone());
+        move |_| {
+            if link.borrow().is_some() {
+                return;
+            }
+            let mut p = pw::properties::PropertiesBox::new();
+            p.insert("link.output.node", node.to_string());
+            p.insert("link.input.node", stream.node_id().to_string());
+            p.insert("object.linger", "false");
+            match core.create_object::<pw::link::Link>("link-factory", &p) {
+                Ok(l) => *link.borrow_mut() = Some(l),
+                Err(e) => println!("no link: {e}"),
+            }
+        }
+    });
+    let _ = linker.update_timer(Some(Duration::from_millis(300)), None);
+    let ml = main_loop.clone();
+    let timer = main_loop.loop_().add_timer(move |_| {
+        println!("timed out");
+        ml.quit();
+    });
+    let _ = timer.update_timer(Some(Duration::from_secs(20)), None);
+    main_loop.run();
+}

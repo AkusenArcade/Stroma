@@ -18,6 +18,8 @@ mod focus;
 mod foreign_toplevel;
 mod into;
 mod ipc;
+mod cast;
+mod casting;
 mod cursor;
 mod dnd;
 mod effects;
@@ -28,6 +30,7 @@ mod lock;
 mod output_management;
 mod overview;
 mod popups;
+mod portal;
 mod presentation;
 mod protocols;
 mod scene;
@@ -202,6 +205,20 @@ fn run(o: Options) -> Result<(), String> {
         log::warn!("config not watched: {e}");
     }
     feed::listen(&events.handle(), &feed_path)?;
+    // The portal backend (screen casts), on the session bus: not headless
+    // unless asked, as tests run many Stromas at once.
+    if !headless || std::env::var_os("STROMA_PORTAL").is_some() {
+        let (calls, received) = channel::channel::<portal::Call>();
+        events
+            .handle()
+            .insert_source(received, |e, _, app: &mut App| {
+                if let channel::Event::Msg(call) = e {
+                    app.portal_call(call);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        app.portal = portal::Portal::start(calls);
+    }
     log::info!("scene feed: {}", feed_path.display());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
     // A session: what systemd and D-Bus start (portals, the programs a

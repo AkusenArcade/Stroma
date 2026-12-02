@@ -2119,3 +2119,115 @@ fn the_scratchpad_shown_on_one_monitor_hides_on_a_press_on_another() {
     assert_ne!(s.pixel_of("STROMA-1", 300.0, 540.0), GREEN, "gone from the first");
     assert_eq!(s.pixel_of("STROMA-2", 200.0, 360.0), GREEN, "shown on the second");
 }
+
+/// A D-Bus session bus of the test's own, ended with it.
+struct Bus {
+    child: Child,
+    address: String,
+}
+
+impl Bus {
+    fn start() -> Bus {
+        let mut child = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(Stdio::piped()).spawn().expect("dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        Bus { child, address: address.trim().to_owned() }
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Stroma's ScreenCast backend asked as xdg-desktop-portal asks it:
+/// a session, its sources, its start; the stream's node.
+fn cast(bus: &str, session: &str, types: u32, restore: Option<&str>) -> u32 {
+    use std::collections::HashMap;
+    use zbus::{OwnedVariant, Variant};
+    let (bus, session, restore) = (bus.to_owned(), session.to_owned(), restore.map(str::to_owned));
+    zbus::block_on(async move {
+        let conn = zbus::connection::Builder::address(bus.as_str()).build().await.unwrap();
+        let path = zbus::ObjectPath::try_from(session.as_str()).unwrap();
+        let handle = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/t").unwrap();
+        let (dest, at, iface) = ("org.freedesktop.impl.portal.desktop.stroma", "/org/freedesktop/portal/desktop", "org.freedesktop.impl.portal.ScreenCast");
+        let none: HashMap<&str, Variant> = HashMap::new();
+        conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, "test", &none)).await.unwrap();
+        let mut options: HashMap<&str, Variant> = HashMap::new();
+        options.insert("types", Variant::from(types));
+        options.insert("cursor_mode", Variant::from(2u32));
+        if let Some(r) = &restore {
+            options.insert("restore_data", Variant::from(("stroma", 1u32, Variant::from(r.as_str()))));
+        }
+        conn.call_method(Some(dest), at, Some(iface), "SelectSources", &(&handle, &path, "test", &options)).await.unwrap();
+        let reply = conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &path, "test", "", &none)).await.unwrap();
+        let (code, results): (u32, HashMap<String, OwnedVariant>) = reply.body().deserialize().unwrap();
+        assert_eq!(code, 0, "Start answered");
+        let streams: Vec<(u32, HashMap<String, OwnedVariant>)> = results["streams"].try_clone().unwrap().try_into().unwrap();
+        streams[0].0
+    })
+}
+
+/// A cast's frames taken by the test client: (how many, ms, middle pixel).
+fn consume(node: u32, frames: u32, dmabuf: bool) -> (u32, u64, [u8; 3]) {
+    let mut args = vec!["--consume".to_owned(), node.to_string(), frames.to_string()];
+    if dmabuf {
+        args.push("--dmabuf".into());
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(&args).output().expect("the consumer");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.starts_with("frames ")).unwrap_or_else(|| panic!("no frames: {text}"));
+    let n: Vec<u64> = line.split_whitespace().skip(1).map(|w| w.parse().unwrap()).collect();
+    (n[0] as u32, n[1], [n[2] as u8, n[3] as u8, n[4] as u8])
+}
+
+/// The portal backend casts a window no monitor shows, at the pace it
+/// draws, chosen again by what a program kept; and the monitor a press
+/// chooses in the overview. Frames as DMA-BUFs and in shared memory.
+/// Needs the session's PipeWire (skipped without it) and dbus-daemon.
+#[test]
+fn the_portal_casts_a_hidden_window_and_a_chosen_monitor() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime)], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A window drawing, hidden in the scratchpad.
+    s.client(&["--colour", "c06040", "--animate", "30", "--app-id", "cast.me"]);
+    std::thread::sleep(Duration::from_millis(500));
+    s.act(Action::SendToScratchpad);
+    let (n, ms, px) = {
+        let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/w", 2, Some("window:cast.me"));
+        consume(node, 60, true)
+    };
+    assert_eq!(n, 60);
+    assert!(ms < 1500, "60 frames of a hidden window in {ms} ms");
+    assert!(px != [0, 0, 0], "the window's picture: {px:?}");
+    // A monitor, chosen by a press in the overview while a window draws.
+    s.client(&["--colour", "4080c0", "--animate", "30"]);
+    let address = bus.address.clone();
+    let start = std::thread::spawn(move || cast(&address, "/org/freedesktop/portal/desktop/session/1_1/m", 1, None));
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("choose what to share") {
+        assert!(Instant::now() < until, "no choice asked:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.input(Input::Motion { x: 100.0, y: 650.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    let node = start.join().unwrap();
+    let (n, ms, _) = consume(node, 60, false);
+    assert_eq!(n, 60);
+    assert!(ms < 1500, "60 frames of a monitor in {ms} ms");
+    assert!(s.log().contains("Monitor(\"STROMA-1\")"), "the monitor cast:\n{}", s.log());
+}

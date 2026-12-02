@@ -405,6 +405,29 @@ Stroma instead of niri/Umbriel, and the first public test package.
   middle of the screen (`center-single-column`, on by default). Left of
   the scratchpad's design: dragging windows between it and the room, and
   it shrinking while a window is dragged (window drag by hand is phase 7's).
+- Progress (2026-12-02, evening), after his second session: the overview
+  opens at niri's distance and the wheel (Mod+Alt) draws it back until
+  every room fits; windows whole past their room's plate; no outlines on
+  the plates nor on the scratchpad, which casts a wide shadow; a press
+  outside the scratchpad hides it where it is (on another monitor it was
+  brought over); a drag of data carries its picture; every window's
+  opacity (`[window]`, 0.95 and 0.75 by default, a rule's `opacity` with
+  the focus); frames missed in motion told in the journal.
+- Progress (2026-12-02, evening), **capture**: Stroma's own portal backend
+  for ScreenCast (`org.freedesktop.impl.portal.desktop.stroma`, version 5;
+  `dist/stroma.portal`, `dist/stroma-portals.conf`), served on the session
+  bus by Stroma itself. The source is chosen in the overview (a press on a
+  window shares it, anywhere else shares the monitor; Escape cancels), or
+  again without asking from what the program kept (`restore_data`). The
+  streams are PipeWire video Stroma drives: linear DMA-BUFs, else shared
+  memory; a monitor's frames as it draws them, the pointer in them when
+  asked; a window's at its own size, unrounded and whole, and **while no
+  monitor shows it** (asked to draw at 60 Hz). A headless test goes the
+  whole way (its own bus, the session's PipeWire): a hidden window and a
+  chosen monitor, 60 frames each within a second and a half. Left of
+  capture: the pointer as metadata, a window's popups in its cast,
+  RemoteDesktop and GlobalShortcuts, the picker drawn by Bioma, a room as
+  a source.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

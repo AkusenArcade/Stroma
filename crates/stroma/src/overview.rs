@@ -53,6 +53,8 @@ pub const FROST: f32 = 28.0;
 const FIELD: (f32, f32) = (460.0, 56.0);
 const FIELD_TEXT: f32 = 16.0;
 const FIELD_ICON: f32 = 17.0;
+/// What the field says while a source to share is chosen.
+const PICK: &str = "Share: a window, or a screen";
 /// The face Bioma's launcher speaks in.
 const EXPRESSIVE: &str = "IBM Plex Serif";
 
@@ -349,7 +351,7 @@ impl App {
         }
     }
 
-    fn open_overview(&mut self) {
+    pub(crate) fn open_overview(&mut self) {
         if self.lock.is_locked() || self.overview.open {
             return;
         }
@@ -375,6 +377,8 @@ impl App {
         if !self.overview.open {
             return;
         }
+        // Left while choosing what to share: nothing is.
+        self.cancel_pick();
         // Where the pointer is on the chosen window, as a share of it.
         let share = to.filter(|id| follow && self.overview.hovered == Some(*id)).and_then(|id| {
             let head = self.pointer_head();
@@ -475,7 +479,9 @@ impl App {
         let head = self.head_at(x, y);
         let (lx, ly) = self.heads[head].local(x, y);
         let pad = self.space.pad();
+        let picking = self.picking().is_some();
         if let Some(p) = self.overview.press.as_mut()
+            && !picking
             && !p.dragged
             && p.window.is_none_or(|id| self.space.room_of(id) != pad)
             && ((x - p.at.0).powi(2) + (y - p.at.1).powi(2)).sqrt() > DRAG
@@ -523,6 +529,13 @@ impl App {
             return true;
         }
         let Some(press) = self.overview.press.take() else { return false };
+        // Choosing what to share: the window pressed, or the monitor.
+        if self.picking().is_some() {
+            if self.pick_at(head, press.window) {
+                self.leave_overview(None, false);
+            }
+            return true;
+        }
         match press {
             // Dragged to a room: sent there, the overview kept.
             Press { window: Some(id), dragged: true, .. } => {
@@ -662,7 +675,7 @@ impl App {
             }
         }
         // On the screen in focus, in its middle, growing from there.
-        let f = (self.overview.field as f32).clamp(0.0, 1.0);
+        let f = if self.picking().is_some() { 1.0 } else { (self.overview.field as f32).clamp(0.0, 1.0) };
         let focused = self.space.active_monitor().is_none_or(|m| m == self.heads[head].monitor);
         if f > 0.0 && focused {
             let (fw, fh) = (FIELD.1 + (FIELD.0 - FIELD.1) * f, FIELD.1);
@@ -673,7 +686,8 @@ impl App {
             if let Some(frost) = list.images.last_mut() {
                 frost.alpha = f;
             }
-            nodes.push(field(&mut over, rect, &self.overview.query, f, look));
+            let text = if self.picking().is_some() { PICK } else { self.overview.query.as_str() };
+            nodes.push(field(&mut over, rect, text, f, look));
         }
         over.set_children(root, &nodes);
         over.layout(Some(w), Some(h));

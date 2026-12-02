@@ -76,6 +76,9 @@ pub(crate) struct Win {
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
+    /// Its last picture's parts, from its geometry's corner: what a cast of
+    /// it draws (crate::casting).
+    pub(crate) pictures: Vec<crate::surfaces::Part>,
     /// The origin of the head it was last put on (crate::heads).
     pub(crate) origin: Option<(f32, f32)>,
     /// Its place in the layout as last told (an X11 window's).
@@ -237,6 +240,10 @@ pub struct App {
     pub cursor_on_planes: bool,
     /// The picture a drag of data carries (crate::dnd).
     pub(crate) drag_icon: crate::dnd::DragIcon,
+    /// Screen casts and the portal's sessions (crate::casting).
+    pub(crate) casting: crate::casting::Casting,
+    /// Stroma's portal backend, when it is served (crate::portal).
+    pub portal: Option<crate::portal::Portal>,
     /// X11 programs: Xwayland's window manager, xwayland-shell, and what
     /// Stroma keeps of them (crate::xwayland).
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -386,6 +393,8 @@ impl App {
             syncobj,
             cursor_on_planes: false,
             drag_icon: Default::default(),
+            casting: Default::default(),
+            portal: None,
             xwm: None,
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<App>(&server_handle),
             x11: Default::default(),
@@ -506,7 +515,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), origin: None, asked_place: None, fullscreen: false });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false });
         self.order();
     }
 
@@ -844,6 +853,7 @@ impl App {
     pub fn window_closed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
         let w = self.windows.remove(&id).expect("found above");
+        self.window_cast_gone(id);
         self.unlist_window(surface);
         self.opening.remove(&id);
         self.space.close(id);
@@ -947,6 +957,10 @@ impl App {
         let off = (gx as f32, gy as f32);
         let parts = self.surfaces.committed(&self.renderer, root, off);
         self.touch(root);
+        if !parts.is_empty() {
+            // A cast of it has a new picture to send.
+            self.window_drew(id);
+        }
         log::trace!("window {id}: commit, {} parts", parts.len());
         if parts.is_empty() && self.windows[&id].mapped {
             self.window_unmapped(id, root);
@@ -955,6 +969,7 @@ impl App {
         let win = self.windows.get_mut(&id).expect("found above");
         if !parts.is_empty() {
             win.parts = parts.iter().map(|p| p.surface.clone()).collect();
+            win.pictures = parts.clone();
         }
         while win.images.len() < parts.len() {
             let n = self.scene.create(Kind::Image, Role::None);
@@ -2268,6 +2283,7 @@ impl App {
             self.heads[head].pace.moving = motion.moving;
             self.forget_popup_places_of(head);
             self.draw_head(head, now);
+            self.cast_head(head, now);
             self.heads[head].pending = false;
             self.heads[head].frames += 1;
         }
