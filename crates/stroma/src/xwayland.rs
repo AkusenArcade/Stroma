@@ -37,8 +37,31 @@ pub struct X11 {
     /// display's lock and sockets (the loop itself is never dropped).
     source: Option<smithay::reexports::calloop::RegistrationToken>,
     /// A connection of Stroma's own to its Xwayland, for what Smithay's
-    /// window manager does not read (a state a window set on itself).
-    reader: Option<x11rb::rust_connection::RustConnection>,
+    /// window manager does not read (a state a window set on itself) and
+    /// the active window it does not keep (crate::xwayland::Reader).
+    reader: Option<Reader>,
+    /// The X11 window holding the keys (0: none, a Wayland surface has
+    /// them): what the root's _NET_ACTIVE_WINDOW says.
+    active: u32,
+}
+
+/// Stroma's own connection to its Xwayland, watching the root's
+/// _NET_ACTIVE_WINDOW.
+///
+/// Smithay's window manager hears focus changes on the root only and
+/// writes the window an event came to, the root itself, as the active
+/// window. Wine takes _NET_ACTIVE_WINDOW as the foreground (Wine 10 and
+/// later): the root is its desktop, so the game was never in the
+/// foreground, and raw input (the mouse turning the camera, WASD) and the
+/// controller, which reach the foreground window only, never came; keys
+/// sent as messages (Escape) did (Akusen's Crimson Desert in a Stroma
+/// session, 2026-12-02). Stroma writes the window holding the keys, and
+/// writes it again each time Smithay's write undoes it.
+struct Reader {
+    c: x11rb::rust_connection::RustConnection,
+    root: u32,
+    net_active: u32,
+    watch: Option<smithay::reexports::calloop::RegistrationToken>,
 }
 
 impl App {
@@ -82,7 +105,7 @@ impl App {
     /// Stroma ending: Xwayland let go, its display's lock and sockets
     /// removed (left behind, the next X server would skip that display).
     pub fn stop_xwayland(&mut self) {
-        self.x11.reader = None;
+        self.drop_reader();
         self.xwm = None;
         if let Some(token) = self.x11.source.take() {
             self.server.events.remove(token);
@@ -127,24 +150,132 @@ impl App {
     /// (its own _NET_WM_STATE: Smithay keeps only the states it sets).
     fn asked_fullscreen(&mut self, window: &X11Surface) -> bool {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+        if !self.open_reader() {
+            return false;
+        }
+        let Some(r) = &self.x11.reader else { return false };
+        let c = &r.c;
+        let atom = |name: &[u8]| c.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
+        let asked = match (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN")) {
+            (Some(state), Some(full)) => c
+                .get_property(false, window.window_id(), state, AtomEnum::ATOM, 0, 32)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .and_then(|r| r.value32().map(|mut v| v.any(|a| a == full)))
+                .unwrap_or(false),
+            _ => false,
+        };
+        // Events read while waiting for the replies: the fd will not wake
+        // for them.
+        self.keep_x11_active();
+        asked
+    }
+
+    /// Stroma's connection to its Xwayland, opened once: false when there
+    /// is none.
+    fn open_reader(&mut self) -> bool {
+        use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+        use std::os::fd::AsFd;
+        use x11rb::{
+            connection::Connection as _,
+            protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask},
+        };
+        if self.x11.reader.is_some() {
+            return true;
+        }
         let Some(d) = self.x11.display else { return false };
-        if self.x11.reader.is_none() {
-            match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{d}"))) {
-                Ok((c, _)) => self.x11.reader = Some(c),
-                Err(e) => {
-                    log::warn!("X11 states unread: {e}");
-                    return false;
+        let (c, screen) = match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{d}"))) {
+            Ok(x) => x,
+            Err(e) => {
+                log::warn!("X11 states unread: {e}");
+                return false;
+            }
+        };
+        let root = c.setup().roots[screen].root;
+        let Some(net_active) = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|r| r.reply().ok()).map(|r| r.atom) else {
+            log::warn!("X11: no _NET_ACTIVE_WINDOW atom");
+            return false;
+        };
+        let _ = c.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        let _ = c.flush();
+        let watch = match c.stream().as_fd().try_clone_to_owned() {
+            Ok(fd) => self
+                .server
+                .events
+                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, app: &mut App| {
+                    app.keep_x11_active();
+                    Ok(PostAction::Continue)
+                })
+                .map_err(|e| log::warn!("X11 active window unwatched: {e}"))
+                .ok(),
+            Err(e) => {
+                log::warn!("X11 active window unwatched: {e}");
+                None
+            }
+        };
+        self.x11.reader = Some(Reader { c, root, net_active, watch });
+        true
+    }
+
+    fn drop_reader(&mut self) {
+        if let Some(token) = self.x11.reader.take().and_then(|r| r.watch) {
+            self.server.events.remove(token);
+        }
+    }
+
+    /// The keys gone to an X11 window (its id), or away from X11 (0): the
+    /// root's _NET_ACTIVE_WINDOW says so.
+    pub fn x11_keys_to(&mut self, window: u32) {
+        if self.x11.active == window && self.x11.reader.is_some() {
+            return;
+        }
+        self.x11.active = window;
+        if self.x11.display.is_some() && self.xwm.is_some() && self.open_reader() {
+            self.keep_x11_active();
+        }
+    }
+
+    /// The root's _NET_ACTIVE_WINDOW made the window holding the keys
+    /// again, whoever wrote it last (Smithay writes the root).
+    fn keep_x11_active(&mut self) {
+        use x11rb::{
+            connection::Connection as _,
+            protocol::{
+                Event,
+                xproto::{AtomEnum, ConnectionExt as _, PropMode},
+            },
+            wrapper::ConnectionExt as _,
+        };
+        let Some(r) = &self.x11.reader else { return };
+        let want = self.x11.active;
+        // Our own write wakes this again: it is then found as wanted.
+        for _ in 0..8 {
+            let mut touched = false;
+            loop {
+                match r.c.poll_for_event() {
+                    Ok(Some(Event::PropertyNotify(p))) if p.window == r.root && p.atom == r.net_active => touched = true,
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(e) => {
+                        log::warn!("X11 connection: {e}");
+                        return;
+                    }
                 }
             }
+            let now = r
+                .c
+                .get_property(false, r.root, r.net_active, AtomEnum::WINDOW, 0, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .and_then(|p| p.value32().and_then(|mut v| v.next()));
+            if now != Some(want) {
+                log::debug!("X11 active window {now:?} made {want}");
+                let _ = r.c.change_property32(PropMode::REPLACE, r.root, r.net_active, AtomEnum::WINDOW, &[want]);
+                let _ = r.c.flush();
+            } else if !touched {
+                return;
+            }
         }
-        let Some(c) = &self.x11.reader else { return false };
-        let atom = |name: &[u8]| c.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
-        let (Some(state), Some(full)) = (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN")) else { return false };
-        c.get_property(false, window.window_id(), state, AtomEnum::ATOM, 0, 32)
-            .ok()
-            .and_then(|r| r.reply().ok())
-            .and_then(|r| r.value32().map(|mut v| v.any(|a| a == full)))
-            .unwrap_or(false)
     }
 
     /// An X11 window gone or unmapped: as a closed window.
@@ -356,7 +487,8 @@ impl XwmHandler for App {
     fn disconnected(&mut self, _: XwmId) {
         log::warn!("Xwayland gone: X11 programs with it");
         self.xwm = None;
-        self.x11.reader = None;
+        self.drop_reader();
+        self.x11.active = 0;
         self.x11.display = None;
         let gone: Vec<WlSurface> = self.windows_x11().into_iter().map(|(_, s)| s).collect();
         for s in gone {

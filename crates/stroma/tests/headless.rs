@@ -1553,3 +1553,38 @@ fn an_x11_menu_painted_again_shows_it() {
     s.settle();
     assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
 }
+
+/// The root's _NET_ACTIVE_WINDOW is the X11 window holding the keys, and
+/// none while a Wayland window has them. Wine takes it as the foreground:
+/// Smithay wrote the root there, Wine's desktop, and a game got no raw
+/// input or controller (Crimson Desert, 2026-12-02).
+#[test]
+fn the_active_x11_window_is_the_one_with_the_keys() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ConnectionExt as _},
+    };
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let x = s.client_x11(&display, &["--colour", "c06040"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let (c, screen) = x11rb::rust_connection::RustConnection::connect(Some(&display)).expect("Xwayland's display");
+    let root = c.setup().roots[screen].root;
+    let net_active = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").unwrap().reply().unwrap().atom;
+    let active = || -> u32 {
+        std::thread::sleep(Duration::from_millis(300));
+        c.get_property(false, root, net_active, AtomEnum::WINDOW, 0, 1).unwrap().reply().unwrap().value32().and_then(|mut v| v.next()).unwrap_or(0)
+    };
+    let class = |w: u32| -> String {
+        let r = c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64).unwrap().reply().unwrap();
+        String::from_utf8_lossy(&r.value).into_owned()
+    };
+    let first = active();
+    assert!(first != root && class(first).contains("stroma-x11"), "active {first:#x}, the root {root:#x}");
+    let x11 = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window").id;
+    s.window();
+    assert_eq!(active(), 0, "a Wayland window has the keys");
+    s.act(Action::FocusWindow(x11));
+    s.settle();
+    assert_eq!(active(), first, "the X11 window has the keys again");
+}

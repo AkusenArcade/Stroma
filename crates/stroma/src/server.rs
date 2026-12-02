@@ -313,6 +313,11 @@ impl SeatHandler for App {
         let client = focused.and_then(|f| f.surface()).and_then(|s| self.server.handle.get_client(s.id()).ok());
         set_data_device_focus(&self.server.handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.server.handle, seat, client);
+        let x11 = match focused {
+            Some(crate::focus::Focus::X11(x, _)) => x.window_id(),
+            _ => 0,
+        };
+        self.x11_keys_to(x11);
     }
     fn cursor_image(&mut self, _: &Seat<App>, image: pointer::CursorImageStatus) {
         self.set_cursor(image);
