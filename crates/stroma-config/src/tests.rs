@@ -249,3 +249,18 @@ fn a_monitor_says_its_variable_refresh() {
     assert_eq!(c.monitors[0].vrr, Vrr::Fullscreen);
     assert_eq!(c.monitors[1].vrr, Vrr::Off);
 }
+
+/// Bioma's Super+T and Stroma's own Mod+T are one key in a session: the
+/// file that binds it has it, and Stroma's is left as a comment.
+#[test]
+fn super_and_mod_are_one_key_when_a_file_takes_it() {
+    let d = Dir::new("supermod");
+    let main = d.0.join("config.toml");
+    edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+T\" = \"spawn bioma-terminal\"\n").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert!(text.contains("# \"Mod+T\" = \"spawn xdg-terminal-exec\"  # the key is bioma-binds.toml's now"), "{text}");
+    let c = load(&main).unwrap().config;
+    let t: Vec<_> = c.keybinds.iter().filter(|b| b.chord.key == "T").collect();
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0].action, Action::Spawn("bioma-terminal".into()));
+}

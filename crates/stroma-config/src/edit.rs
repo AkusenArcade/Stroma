@@ -141,8 +141,12 @@ fn beside(main: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 fn same_chord(a: &str, b: &str) -> bool {
+    // Mod is Super in a session of Stroma's own: Bioma's Super+T and
+    // Stroma's Mod+T are one key there, and the file that binds it later has
+    // it.
+    let held = |m: u8| if m & crate::mods::MOD != 0 { (m & !crate::mods::MOD) | crate::mods::SUPER } else { m };
     match (a.parse::<Chord>(), b.parse::<Chord>()) {
-        (Ok(a), Ok(b)) => a.mods == b.mods && a.key.eq_ignore_ascii_case(&b.key),
+        (Ok(a), Ok(b)) => held(a.mods) == held(b.mods) && a.key.eq_ignore_ascii_case(&b.key),
         _ => a == b,
     }
 }
