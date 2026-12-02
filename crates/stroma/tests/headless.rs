@@ -2375,3 +2375,36 @@ fn a_finger_lands_on_the_window_under_it() {
     // The other client heard nothing of it.
     assert!(!c.said("touch down"), "the finger was not on it");
 }
+
+/// A file dragged, the overview opened on the way, let go over another
+/// window there: it lands in that window. The target accepts only as the
+/// drag moves over it, as GTK does: the drop waits for that.
+#[test]
+fn a_drag_let_go_in_the_overview_lands_on_the_window_under_it() {
+    let mut s = Stroma::start();
+    let target = s.client(&["--accept", "--colour", "40c060"]);
+    s.settle();
+    let t = s.windows()[0].id;
+    let source = s.client(&["--drag", "--colour", "c06040"]);
+    s.settle();
+    let d = s.windows().into_iter().find(|w| w.id != t).unwrap();
+    let (dx, dy) = (d.place[0] + 100.0, d.place[1] + 100.0);
+    s.input(Input::Motion { x: dx, y: dy });
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("dragging", Duration::from_secs(5));
+    s.input(Input::Motion { x: dx + 20.0, y: dy + 20.0 });
+    s.act(Action::ToggleOverview);
+    s.settle();
+    // The overview draws the room shown at half its size, in the middle.
+    let size = s.monitors()[0].size;
+    let tw = s.windows().into_iter().find(|w| w.id == t).unwrap().place;
+    let (x, y) = ((tw[0] + tw[2] / 2.0) * 0.5 + size[0] / 4.0, (tw[1] + tw[3] / 2.0) * 0.5 + size[1] / 4.0);
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: dx + (x - dx) * f, y: dy + (y - dy) * f });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    target.wait_for("dropped stroma", Duration::from_secs(5));
+    source.wait_for("drag finished", Duration::from_secs(5));
+    assert_eq!(s.focused(), Some(t), "the overview left onto the window let go over");
+}

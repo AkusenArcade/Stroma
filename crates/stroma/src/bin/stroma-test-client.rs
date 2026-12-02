@@ -183,10 +183,63 @@ use smithay_client_toolkit::reexports::client::protocol::{
 struct Drags;
 
 impl smithay_client_toolkit::dispatch2::Dispatch2<WlDataDevice, Client> for Drags {
-    fn event(&self, _: &mut Client, _: &WlDataDevice, _: <WlDataDevice as smithay_client_toolkit::reexports::client::Proxy>::Event, _: &Connection, _: &QueueHandle<Client>) {}
+    /// `--accept`: as GTK does, nothing accepted as a drag enters, text
+    /// accepted as it moves over the window; dropped, the text read and
+    /// said (`dropped TEXT`).
+    fn event(&self, client: &mut Client, _: &WlDataDevice, event: <WlDataDevice as smithay_client_toolkit::reexports::client::Proxy>::Event, conn: &Connection, _: &QueueHandle<Client>) {
+        use smithay_client_toolkit::reexports::client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
+        if !client.accept {
+            return;
+        }
+        match event {
+            Event::Enter { serial, id, .. } => {
+                if let Some(offer) = &id {
+                    offer.accept(serial, None);
+                    offer.set_actions(DndAction::empty(), DndAction::empty());
+                }
+                client.offer = id.map(|o| (o, serial));
+            }
+            Event::Motion { .. } => {
+                if let Some((offer, serial)) = &client.offer {
+                    offer.accept(*serial, Some("text/plain".into()));
+                    offer.set_actions(DndAction::Copy, DndAction::Copy);
+                }
+            }
+            Event::Drop => {
+                let Some((offer, _)) = client.offer.take() else { return };
+                let (read, write) = rustix::pipe::pipe().expect("a pipe");
+                offer.receive("text/plain".into(), std::os::fd::AsFd::as_fd(&write));
+                drop(write);
+                let _ = conn.flush();
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut std::fs::File::from(read), &mut text);
+                offer.finish();
+                println!("dropped {text}");
+            }
+            Event::Leave => client.offer = None,
+            _ => {}
+        }
+    }
 
     fn event_created_child(_: u16, qh: &QueueHandle<Client>) -> std::sync::Arc<dyn smithay_client_toolkit::reexports::client::backend::ObjectData> {
         qh.make_data::<WlDataOffer, _>(Ignore)
+    }
+}
+
+/// `--drag`'s source: gives "stroma" to whoever the drop lands on.
+struct Source;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, Client> for Source {
+    fn event(&self, _: &mut Client, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, event: smithay_client_toolkit::reexports::client::protocol::wl_data_source::Event, _: &Connection, _: &QueueHandle<Client>) {
+        use smithay_client_toolkit::reexports::client::protocol::wl_data_source::Event;
+        match event {
+            Event::Send { fd, .. } => {
+                let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), b"stroma");
+            }
+            Event::DndFinished => println!("drag finished"),
+            Event::Cancelled => println!("drag cancelled"),
+            _ => {}
+        }
     }
 }
 
@@ -196,6 +249,10 @@ const DRAG_ICON: u32 = 48;
 struct Client {
     /// `--drag`: a press starts a drag of text carrying a square icon.
     drag: Option<WlDataDeviceManager>,
+    /// `--accept`: drops taken (crate's `Drags`), and the offer over it.
+    accept: bool,
+    offer: Option<(WlDataOffer, u32)>,
+    device: Option<WlDataDevice>,
     registry: RegistryState,
     outputs: OutputState,
     shm: Shm,
@@ -589,7 +646,10 @@ fn main() {
         keyboard: None,
         touch: None,
         presentation: args.iter().any(|a| a == "--presentation").then(|| globals.bind(&qh, 1..=1, Ignore).expect("wp_presentation")),
-        drag: args.iter().any(|a| a == "--drag").then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
+        drag: args.iter().any(|a| a == "--drag" || a == "--accept").then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
+        accept: args.iter().any(|a| a == "--accept"),
+        offer: None,
+        device: None,
         hold: args.iter().any(|a| a == "--lock-pointer").then(|| {
             (
                 globals.bind(&qh, 1..=1, Ignore).expect("zwp_pointer_constraints_v1"),
@@ -793,7 +853,7 @@ impl Client {
     fn start_drag(&mut self, qh: &QueueHandle<Client>, serial: u32) {
         let (Some(manager), Some(seat)) = (self.drag.as_ref(), self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer))) else { return };
         let device = manager.get_data_device(&seat, qh, Drags);
-        let source = manager.create_data_source(qh, Ignore);
+        let source = manager.create_data_source(qh, Source);
         source.offer("text/plain".into());
         source.set_actions(smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction::Copy);
         let icon = self.compositor.create_surface(qh);
@@ -855,6 +915,12 @@ impl SeatHandler for Client {
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, c: Capability) {
         if c == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            if self.accept
+                && self.device.is_none()
+                && let Some(m) = &self.drag
+            {
+                self.device = Some(m.get_data_device(&seat, qh, Drags));
+            }
         }
         if c == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, Keys));
@@ -906,7 +972,7 @@ impl PointerHandler for Client {
                 && &e.surface == self.shell.wl_surface()
             {
                 println!("pressed");
-                if self.drag.is_some() {
+                if self.drag.is_some() && !self.accept {
                     self.start_drag(qh, serial);
                 }
                 if self.grab && self.popup.is_none() && self.popup_wanted.is_some() {

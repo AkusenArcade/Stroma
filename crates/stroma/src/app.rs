@@ -88,6 +88,9 @@ pub(crate) struct Win {
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
+/// How long after the overview leaves onto a window a drag let go there
+/// is dropped: the window answers the drag's entering first.
+const DROP_AFTER_MS: u64 = 150;
 /// A touchpad's scroll distance that counts as one notch of a bound wheel.
 const WHEEL_FINGER: f64 = 50.0;
 
@@ -1484,6 +1487,29 @@ impl App {
         if self.overview.open && !self.lock.is_locked() && self.layer_over(x, y).is_none() {
             if !pressed && self.overview.dragging_data {
                 self.overview_drop();
+                // The window under the pointer has just been told the drag
+                // entered it, and a client decides what it takes as the
+                // drag moves over it (GTK accepts nothing on entering): it
+                // is told a motion where the pointer is, then the drop once
+                // it has had time to accept, or the drop finds nothing
+                // accepted and is lost.
+                let moved = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(DROP_AFTER_MS / 3));
+                let _ = self.server.events.insert_source(moved, |_, _, app: &mut App| {
+                    let (x, y) = app.pointer;
+                    let time = app.start.elapsed().as_millis() as u32;
+                    app.pointer_moved(x, y, time);
+                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                });
+                let timer = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(DROP_AFTER_MS));
+                let _ = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
+                    if let Some(p) = app.server.seat.get_pointer() {
+                        let time = app.start.elapsed().as_millis() as u32;
+                        p.button(app, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: ButtonState::Released });
+                        p.frame(app);
+                    }
+                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                });
+                return;
             } else if self.overview_button(x, y, pressed) {
                 return;
             }
