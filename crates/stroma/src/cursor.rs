@@ -37,13 +37,22 @@ pub struct Cursor {
     shapes: HashMap<&'static str, Option<Shape>>,
     /// What a client's cursor surface shows.
     pub parts: Vec<Part>,
+    /// Over a client whose pointer was let go (Mod+Escape): Stroma's own
+    /// arrow shown, not the client's (a game hides it).
+    pub own: bool,
 }
 
 impl Cursor {
+    /// What the pointer looks like now: the client's wish, or Stroma's
+    /// arrow over a client let go.
+    pub fn shown(&self) -> CursorImageStatus {
+        if self.own { CursorImageStatus::default_named() } else { self.status.clone() }
+    }
+
     pub fn new(config: &stroma_config::Cursor) -> Cursor {
         let theme_name = if config.theme.is_empty() { std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()) } else { config.theme.clone() };
         let size = if config.size > 0 { config.size } else { std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24) };
-        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new() }
+        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new(), own: false }
     }
 
     /// The theme or size changed in the config: shapes read again.
@@ -127,7 +136,7 @@ impl Cursor {
     /// The pointer for a cursor plane: a theme's shape at the size it is
     /// drawn (nearest pixel), premultiplied as planes blend.
     pub fn on_plane(&mut self) -> OnPlane {
-        match self.status.clone() {
+        match self.shown() {
             CursorImageStatus::Hidden => OnPlane::Hidden,
             CursorImageStatus::Surface(_) => OnPlane::Drawn,
             CursorImageStatus::Named(icon) => {
@@ -208,7 +217,7 @@ impl App {
         let (x, y) = self.pointer_position();
         let (x, y) = self.heads[head].local(x, y);
         let (x, y) = (x as f32, y as f32);
-        match self.cursor.status.clone() {
+        match self.cursor.shown() {
             CursorImageStatus::Hidden => {}
             CursorImageStatus::Named(icon) => {
                 let Some(s) = self.cursor.shape(icon) else { return };

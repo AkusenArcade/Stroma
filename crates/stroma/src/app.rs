@@ -97,9 +97,9 @@ pub struct App {
     /// The surface the pointer is over, and its corner in the layout:
     /// what a pointer constraint holds the pointer to.
     pub pointer_focus: Option<(WlSurface, (f64, f64))>,
-    /// A surface whose pointer constraint and shortcut inhibitor were let
-    /// go (Mod+Escape), until it is pressed.
-    pub released: Option<WlSurface>,
+    /// The client whose pointer constraints and shortcut inhibitors were
+    /// let go (Mod+Escape), until one of its surfaces is pressed.
+    pub released: Option<smithay::reexports::wayland_server::backend::ClientId>,
     /// A floating window moved by hand (Mod and the left button): which,
     /// and where the pointer was.
     dragging: Option<(WindowId, (f64, f64))>,

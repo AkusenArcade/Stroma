@@ -11,7 +11,7 @@
 
 use smithay::{
     input::pointer::RelativeMotionEvent,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Point},
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
@@ -63,9 +63,10 @@ impl App {
     /// The pointer over a surface that asked for a constraint: it takes
     /// hold once the pointer is inside its region.
     pub fn constrain_pointer(&mut self) {
+        self.own_cursor();
         let Some((surface, at)) = self.pointer_focus.clone() else { return };
-        // Let go by hand: not taken again until the window is pressed.
-        if self.released.as_ref() == Some(&surface) {
+        // Let go by hand: not taken again until the client is pressed.
+        if self.is_released(&surface) {
             return;
         }
         let Some(pointer) = self.server.seat.get_pointer() else { return };
@@ -95,45 +96,72 @@ impl App {
         self.place_cursor();
     }
 
-    /// Mod+Escape (or `release-pointer`): whatever the window under the
-    /// pointer or holding the keys has taken is let go: its pointer lock or
-    /// confinement, its shortcuts inhibited. A game that holds the pointer
-    /// can always be left. Pressing the window gives them back.
+    /// Whether a surface's client was let go (Mod+Escape).
+    fn is_released(&self, surface: &WlSurface) -> bool {
+        self.released.is_some() && surface.client().map(|c| c.id()) == self.released
+    }
+
+    /// Stroma's arrow over a client let go, the client's own cursor
+    /// otherwise: a game hides the pointer, and one let go must be seen.
+    fn own_cursor(&mut self) {
+        let own = self.pointer_focus.as_ref().is_some_and(|(s, _)| self.is_released(s));
+        if self.cursor.own != own {
+            self.cursor.own = own;
+            if !self.place_cursor() {
+                self.layers_dirty = true;
+                self.backend.redraw();
+            }
+        }
+    }
+
+    /// Mod+Escape (or `release-pointer`): whatever the client under the
+    /// pointer or holding the keys has taken is let go: its pointer locks
+    /// and confinements, its shortcuts inhibited, on any of its surfaces
+    /// (a game's windows, Xwayland's for X11 games). A game that holds the
+    /// pointer can always be left, the pointer shown over it. Pressing one
+    /// of its surfaces gives them back.
     pub fn release_pointer(&mut self) {
         use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
-        if let Some((surface, _)) = self.pointer_focus.clone()
-            && let Some(pointer) = self.server.seat.get_pointer()
+        let keys = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface());
+        let pointed = self.pointer_focus.clone().map(|(s, _)| s);
+        let Some(client) = pointed.as_ref().or(keys.as_ref()).and_then(|s| s.client()) else { return };
+        let Some(pointer) = self.server.seat.get_pointer() else { return };
+        if let Some(surface) = &pointed
+            && surface.client().as_ref() == Some(&client)
         {
-            with_pointer_constraint(&surface, &pointer, |c| {
+            with_pointer_constraint(surface, &pointer, |c| {
                 if let Some(c) = c
                     && c.is_active()
                 {
                     c.deactivate();
                 }
             });
-            self.released = Some(surface);
         }
-        let keys = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface());
-        if let Some(surface) = keys
-            && let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&surface)
+        if let Some(surface) = &keys
+            && surface.client().as_ref() == Some(&client)
+            && let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(surface)
         {
             i.inactivate();
-            if self.released.is_none() {
-                self.released = Some(surface);
-            }
         }
-        log::info!("pointer and keys released");
+        self.released = Some(client.id());
+        self.own_cursor();
+        log::info!("pointer and keys released from {:?}", pointed.or(keys).map(|s| s.id()));
     }
 
-    /// A press on a window: what was released from it is its again.
+    /// A press: on the client let go, what was released is its again.
     pub fn press_takes_back(&mut self) {
         use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
-        let Some(released) = self.released.take() else { return };
-        if self.pointer_focus.as_ref().is_some_and(|(s, _)| *s != released) {
-            self.released = Some(released);
+        let Some((surface, _)) = self.pointer_focus.clone() else { return };
+        if !self.is_released(&surface) {
             return;
         }
-        if let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&released) {
+        self.released = None;
+        log::info!("pointer and keys taken back by {:?}", surface.id());
+        let keys = self.server.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.surface());
+        if let Some(keys) = keys
+            && keys.client() == surface.client()
+            && let Some(i) = self.server.seat.keyboard_shortcuts_inhibitor_for_surface(&keys)
+        {
             i.activate();
         }
         self.constrain_pointer();
