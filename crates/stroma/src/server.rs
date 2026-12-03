@@ -232,6 +232,9 @@ impl XdgShellHandler for App {
         });
         self.window_opened(crate::window::Toplevel::Xdg(surface));
     }
+    fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, _: smithay::utils::Serial) {
+        self.move_asked(surface.wl_surface());
+    }
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.window_closed(surface.wl_surface());
     }

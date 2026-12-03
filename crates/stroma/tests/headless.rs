@@ -2510,3 +2510,48 @@ fn a_room_not_shown_is_cast_at_its_pace() {
     assert!(px[0] > px[2], "the window in the middle of the room: {px:?}");
     assert!(s.log().contains("Room("), "a room's cast:\n{}", s.log());
 }
+
+#[test]
+fn a_tiled_window_moved_by_hand_lands_where_its_placeholder_stands() {
+    const LEFT_BUTTON: u32 = 272;
+    const ESCAPE: u32 = 1;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    let c = s.window();
+    let column = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.column);
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    s.act(Action::FocusWindow(b));
+    s.settle();
+    assert_eq!((column(&s, a), column(&s, b), column(&s, c)), (Some(1), Some(2), Some(3)));
+    // Mod and the left button on b, dragged past a's left edge: b first.
+    let (pb, pa) = (place(&s, b), place(&s, a));
+    let from = (pb[0] + pb[2] / 2.0, pb[1] + pb[3] / 2.0);
+    let to = (pa[0] + pa[2] * 0.2, pa[1] + pa[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 + (to.1 - from.1) * f64::from(i) / 10.0 });
+    }
+    // While moved, it is in no column; the others made room.
+    assert_eq!(column(&s, b), Some(0), "lifted:\n{}", s.log());
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!((column(&s, b), column(&s, a), column(&s, c)), (Some(1), Some(2), Some(3)), "landed:\n{}", s.log());
+    assert!(s.log().contains("moved by hand"));
+    // Moved again, Escape puts it back.
+    let pb = place(&s, b);
+    let pc = place(&s, c);
+    s.input(Input::Motion { x: pb[0] + pb[2] / 2.0, y: pb[1] + pb[3] / 2.0 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    s.input(Input::Motion { x: pc[0] + pc[2] * 0.9, y: pc[1] + pc[3] / 2.0 });
+    s.key(SUPER, false);
+    s.key(ESCAPE, true);
+    s.key(ESCAPE, false);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.settle();
+    assert_eq!(column(&s, b), Some(1), "put back:\n{}", s.log());
+}

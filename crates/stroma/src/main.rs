@@ -27,6 +27,7 @@ mod gamma;
 mod heads;
 mod layers;
 mod lock;
+mod moving;
 mod output_management;
 mod overview;
 mod popups;

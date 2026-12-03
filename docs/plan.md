@@ -486,6 +486,26 @@ Stroma instead of niri/Umbriel, and the first public test package.
   drawing at 60 Hz for it. `room:NAME` (or its id) to share it again.
   A pen moves the pointer on the touch screen's head, its tip the left
   button (not tried on a pen).
+- Progress (2026-12-03), after his session of 2026-12-02 night: a room's
+  cast is its monitor as it would be with that room shown, Bioma and all,
+  its windows drawn as the screen draws them (he saw only the wallpaper;
+  not reproduced headless, so the cast now takes the screen's own path);
+  the overview's plates move with their windows when the wheel switches
+  rooms (each head's camera is an empty node of the scene of windows on
+  the same springs). **Moving windows by hand, with a lit placeholder**:
+  Mod and the left button, a title bar (xdg_toplevel.move, X11's move),
+  or a drag in the overview lift a tiled window (stroma-space `lift`,
+  `hold_over`, `drop_lifted`, `cancel_lifted`; the placeholder is
+  `HOLDER` in a strip, so the layout makes room for it); it follows the
+  pointer at 0.6 of its size, see-through, the placeholder lit in the
+  theme's light on the windows' springs, the strip scrolling to show it;
+  let go it grows back into its place, Escape puts it back. Into and out
+  of a scratchpad too, in the overview and out of it (shown, over the
+  room). A window sent to a hidden scratchpad travels to its edge, seen.
+  Opacity follows the focus over the moving time; what is behind a
+  see-through window is frosted as the shell's glass. Left: a floating
+  window tiled by Mod+Shift, the scratchpad shrinking while a window is
+  dragged, the placeholder of a window dragged in from another program.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

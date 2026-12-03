@@ -9,7 +9,7 @@
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
 //!                      [--drag]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
-//!   stroma-test-client --consume NODE [FRAMES] [--dmabuf]
+//!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
@@ -557,7 +557,8 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--consume") {
         let node = args.get(i + 1).and_then(|n| n.parse().ok()).expect("a node");
         let frames = args.get(i + 2).and_then(|n| n.parse().ok()).unwrap_or(60);
-        consume(node, frames, args.iter().any(|a| a == "--dmabuf"));
+        let save = args.iter().position(|a| a == "--save").and_then(|i| args.get(i + 1)).cloned();
+        consume(node, frames, args.iter().any(|a| a == "--dmabuf"), save);
         return;
     }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -1040,7 +1041,7 @@ impl ProvidesRegistryState for Client {
 smithay_client_toolkit::delegate_dispatch2!(Client);
 
 /// `--consume`: a screen cast's frames taken and counted.
-fn consume(node: u32, frames: u32, dmabuf: bool) {
+fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
     use pipewire as pw;
     use pw::spa::{
         param::{
@@ -1100,6 +1101,7 @@ fn consume(node: u32, frames: u32, dmabuf: bool) {
         })
         .process({
             let seen = seen.clone();
+            let save = save.clone();
             let ml = ml.clone();
             move |s, ()| {
                 let Some(mut buffer) = s.dequeue_buffer() else { return };
@@ -1121,6 +1123,19 @@ fn consume(node: u32, frames: u32, dmabuf: bool) {
                     seen.2 = Some(Instant::now());
                 }
                 seen.0 += 1;
+                if seen.0 == frames
+                    && let Some(path) = &save
+                    && let Some(bytes) = d.data()
+                {
+                    let mut ppm = format!("P6\n{} {}\n255\n", size.0, size.1).into_bytes();
+                    for y in 0..size.1 as usize {
+                        for x in 0..size.0 as usize {
+                            let at = offset + y * stride + x * 4;
+                            ppm.extend_from_slice(&[bytes[at + 2], bytes[at + 1], bytes[at]]);
+                        }
+                    }
+                    let _ = std::fs::write(path, ppm);
+                }
                 if seen.0 == frames {
                     let ms = seen.2.map_or(0, |t| t.elapsed().as_millis());
                     println!("frames {} {ms} {} {} {}", seen.0, seen.1[0], seen.1[1], seen.1[2]);

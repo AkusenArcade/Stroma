@@ -183,7 +183,7 @@ pub struct App {
     pub released: Option<smithay::reexports::wayland_server::backend::ClientId>,
     /// A floating window moved by hand (Mod and the left button): which,
     /// and where the pointer was.
-    dragging: Option<(WindowId, (f64, f64))>,
+    pub(crate) dragging: Option<(WindowId, (f64, f64))>,
     /// The windows' frames in the order last given to the scene.
     pub(crate) stacked: Vec<NodeId>,
     /// The plate under the scratchpad's windows (crate::scratchpad), and
@@ -249,6 +249,16 @@ pub struct App {
     pub(crate) fingers: crate::touch::Fingers,
     /// A window resized by hand (crate::resize).
     pub(crate) resizing: Option<crate::resize::Resizing>,
+    /// A tiled window moved by hand (crate::moving), the placeholder
+    /// where it would land, and the window drawn see-through meanwhile.
+    pub(crate) moving: Option<crate::moving::Moving>,
+    pub(crate) holder: Option<Frame>,
+    pub(crate) faint: Option<WindowId>,
+    /// Windows on their way into a hidden scratchpad, drawn whole until
+    /// then.
+    pub(crate) pad_leaving: HashMap<WindowId, Instant>,
+    /// Windows drawn see-through: what is behind them frosted.
+    pub(crate) see_through: HashSet<WindowId>,
     /// Screen casts and the portal's sessions (crate::casting).
     pub(crate) casting: crate::casting::Casting,
     /// Stroma's portal backend, when it is served (crate::portal).
@@ -286,15 +296,15 @@ type PointerTarget = (WlSurface, (f64, f64));
 
 /// How long a transition takes. A spring has no duration: it is given the
 /// time a critically damped one takes to come within a pixel in a thousand.
-fn lasting(t: &Timing) -> Duration {
+pub(crate) fn lasting(t: &Timing) -> Duration {
     let lasts = t.spring.map_or(t.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
     Duration::from_secs_f64(lasts + t.delay)
 }
 
-fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
+pub(crate) fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) {
     let _ = s.set(n, p, Value::Number(v), t);
 }
-fn col(s: &mut Scene, n: NodeId, p: Prop, c: [f32; 4]) {
+pub(crate) fn col(s: &mut Scene, n: NodeId, p: Prop, c: [f32; 4]) {
     let _ = s.set(n, p, Value::Color(c), None);
 }
 fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
@@ -369,6 +379,11 @@ impl App {
             pointer_focus: None,
             released: None,
             dragging: None,
+            moving: None,
+            holder: None,
+            faint: None,
+            pad_leaving: HashMap::new(),
+            see_through: HashSet::new(),
             pad_jumps: false,
             stacked: Vec::new(),
             pad_plate,
@@ -543,7 +558,7 @@ impl App {
     /// A window's frame, not shown until its first picture: its pictures
     /// go in `content`, cut to the frame's corners, and its ring is drawn
     /// over them, unlit.
-    fn new_frame(&mut self) -> Frame {
+    pub(crate) fn new_frame(&mut self) -> Frame {
         let look = self.look;
         let s = &mut self.scene;
         let frame = s.create(Kind::Box, Role::None);
@@ -573,7 +588,7 @@ impl App {
     }
 
     /// A frame's size, its content's and its ring's with it.
-    fn size_frame(s: &mut Scene, f: Frame, w: f32, h: f32, g: Option<Timing>) {
+    pub(crate) fn size_frame(s: &mut Scene, f: Frame, w: f32, h: f32, g: Option<Timing>) {
         for n in [f.node, f.cut, f.content, f.ring] {
             num(s, n, Prop::Width, w, g);
             num(s, n, Prop::Height, h, g);
@@ -583,7 +598,7 @@ impl App {
     /// A window's ring as its focus and state say: lit along the look's
     /// angle when it is the focused one, the others' colour when not, gone
     /// with its corners when it is fullscreen.
-    fn ring_of(&mut self, id: WindowId) {
+    pub(crate) fn ring_of(&mut self, id: WindowId) {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
@@ -619,9 +634,20 @@ impl App {
         } else {
             c.window.opacity_unfocused
         };
-        let opacity = opacity.clamp(0.0, 1.0) as f32;
+        let faint = if self.faint == Some(id) { crate::moving::FAINT } else { 1.0 };
+        let opacity = opacity.clamp(0.0, 1.0) as f32 * faint;
+        // Focus moving from one window to another: their opacities change
+        // over the moving time, not at once.
+        let soft = Some(self.motion.moving);
+        // See-through, what is behind it frosted as the shell's glass is
+        // (STROMA_NO_GLASS: none, to measure what it costs).
+        if opacity < 1.0 {
+            self.see_through.insert(id);
+        } else {
+            self.see_through.remove(&id);
+        }
         let s = &mut self.scene;
-        num(s, f.content, Prop::Opacity, opacity, None);
+        num(s, f.content, Prop::Opacity, opacity, soft);
         col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
     }
 
@@ -850,7 +876,7 @@ impl App {
         Some(((r.x - view.x).round() + f64::from(o.0), (r.y - view.y).round() + f64::from(o.1)))
     }
 
-    fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
+    pub(crate) fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows.iter().find(|(_, w)| w.toplevel.wl_surface() == surface).map(|(id, _)| *id)
     }
 
@@ -975,7 +1001,10 @@ impl App {
         // The scratchpads over everything, a fullscreen game too, on their
         // plate.
         ids.sort_by_key(|id| self.space.in_pad(*id));
-        let mut all: Vec<NodeId> = ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node).collect();
+        // The heads' cameras first: nothing drawn, moved as the windows are.
+        let mut all: Vec<NodeId> = self.heads.iter().map(|h| h.camera).collect();
+        all.extend(self.holder.map(|f| f.node));
+        all.extend(ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         all.push(self.pad_plate);
         all.extend(ids.iter().filter(|id| self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
@@ -1083,10 +1112,17 @@ impl App {
         // Dragged by hand, a window follows the pointer at once.
         let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(self.motion.moving) };
         let resizing = self.resizing.is_some();
+        let mut holder = None;
         for p in self.space.arrange() {
             let monitor = self.space.monitor_of_room(p.room);
             let Some(&(_, view, origin, corner)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
             let room = self.space.room_rect(p.room);
+            if App::is_holder(p.window) {
+                let r = p.rect;
+                let at = (origin.0 + r.x.round() as f32 - view.x.round() as f32, origin.1 + r.y.round() as f32 - view.y.round() as f32);
+                holder = Some((at.0, at.1, r.w.round() as f32, r.h.round() as f32));
+                continue;
+            }
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             // Fullscreen: its whole room, exclusive zones and all.
             let r = match room {
@@ -1159,6 +1195,15 @@ impl App {
                 num(s, f.node, Prop::OffsetY, origin.1 + fy - view.y.round() as f32, g);
                 App::size_frame(s, f, fw, fh, g);
             }
+        }
+        self.place_holder(holder, Some(self.motion.moving));
+        self.place_lifted();
+        // Each head's camera, moved as its windows are.
+        for &(_, view, origin, _) in &views {
+            let Some(h) = self.heads.iter().find(|h| h.origin == origin) else { continue };
+            let c = h.camera;
+            num(&mut self.scene, c, Prop::OffsetX, origin.0 - view.x.round() as f32, timing);
+            num(&mut self.scene, c, Prop::OffsetY, origin.1 - view.y.round() as f32, timing);
         }
         let jumps = std::mem::take(&mut self.pad_jumps);
         self.place_pad_plate(if jumps { None } else { timing });
@@ -1298,6 +1343,10 @@ impl App {
                 return FilterResult::Intercept(Took::Bind(Action::ReleasePointer));
             }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
+            // A window moved by hand: Escape puts it back.
+            if sym == Keysym::Escape && app.moving.is_some() {
+                return FilterResult::Intercept(Took::PutBack);
+            }
             match app.bound(m, Trigger::Key(sym)) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 // A program's shortcut (the GlobalShortcuts portal).
@@ -1313,6 +1362,7 @@ impl App {
                 Took::Bind(a) => self.run(a),
                 Took::Shortcut(session, id) => self.shortcut_pressed(code, session, id, time),
                 Took::Overview(sym) => self.overview_key(sym),
+                Took::PutBack => self.move_cancel(),
                 Took::Terminal(n) => {
                     if let Backend::Tty(t) = &mut self.backend {
                         t.change_vt(n);
@@ -1360,6 +1410,12 @@ impl App {
         if (!planes && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden)) || self.drag_icon.surface().is_some() {
             self.layers_dirty = true;
             self.backend.redraw();
+        }
+        // Moving by hand: the window follows, the placeholder goes where
+        // it would land, no client hears the motion.
+        if self.moving.is_some() {
+            self.move_motion(x, y);
+            return;
         }
         // Resizing by hand: the window follows, no client hears the motion.
         if self.resizing.is_some() {
@@ -1564,6 +1620,10 @@ impl App {
                 self.arrange();
                 return;
             }
+            if !pressed && self.moving.is_some() {
+                self.move_end();
+                return;
+            }
             if pressed
                 && self.mod_held()
                 && let Some((id, _)) = self.under(x, y)
@@ -1575,6 +1635,19 @@ impl App {
                 self.focus_keyboard();
                 self.arrange();
                 return;
+            }
+            // Mod and the left button on a tiled window: moved by hand.
+            if pressed
+                && self.mod_held()
+                && !self.overview.open
+                && let Some((id, _)) = self.under(x, y)
+            {
+                self.space.focus(id);
+                self.layer_keys = None;
+                self.focus_keyboard();
+                if self.move_begin(id, x, y) {
+                    return;
+                }
             }
         }
         if pressed && !self.lock.is_locked() && self.popup_under(x, y).is_none() {
@@ -1813,7 +1886,17 @@ impl App {
             Action::ZoomOverview(by) => self.zoom_overview(by),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::SendToScratchpad => {
+                // Into a hidden scratchpad: the window travels to the edge
+                // it waits past, seen until it leaves the screen, not cut
+                // at once to a plate that is not there.
+                let going: Vec<WindowId> = self.space.targets().into_iter().filter(|w| !self.space.in_pad(*w)).collect();
                 self.space.send_to_pad();
+                if self.space.pad_shown().is_none() {
+                    let until = Instant::now() + lasting(&self.motion.moving);
+                    for w in going.into_iter().filter(|w| self.space.in_pad(*w)) {
+                        self.pad_leaving.insert(w, until);
+                    }
+                }
                 self.layer_keys = None;
             }
             Action::CycleWidth => self.space.cycle_width(&COLUMN_WIDTHS),
@@ -2021,14 +2104,20 @@ impl App {
         self.space
             .arrange()
             .into_iter()
-            .filter_map(|p| {
+            .filter_map(|mut p| {
+                // A window moved by hand is where its placeholder is, in
+                // no column.
+                let moving = App::is_holder(p.window);
+                if moving {
+                    p.window = self.space.lifted()?;
+                }
                 let w = self.windows.get(&p.window)?;
                 let surface = w.toplevel.wl_surface();
                 let (title, app_id) = w.toplevel.title_and_app();
                 let (title, app_id) = ((!title.is_empty()).then_some(title), (!app_id.is_empty()).then_some(app_id));
                 let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
                 let room = self.space.room_rect(p.room).unwrap_or_default();
-                let spot = self.space.place(p.window).map(|pl| pl.spot);
+                let spot = self.space.place(p.window).map(|pl| pl.spot).filter(|_| !moving);
                 let Rect { x, y, w: width, h } = if w.fullscreen { room } else { p.rect };
                 Some(stroma_ipc::Window {
                     id: p.window,
@@ -2162,12 +2251,18 @@ impl App {
         let o = self.heads[head].origin;
         // The scratchpads' windows drawn apart, cut to their plate: one
         // scrolled past it does not show outside it.
-        let pad_windows: std::collections::HashSet<NodeId> = self.all_pad_nodes().into_iter().filter(|n| *n != self.pad_plate).collect();
+        let now = Instant::now();
+        self.pad_leaving.retain(|_, until| *until > now);
+        let leaving: std::collections::HashSet<NodeId> = self.pad_leaving.keys().filter_map(|id| self.windows.get(id)).map(|w| w.frame.node).collect();
+        let pad_windows: std::collections::HashSet<NodeId> = self.all_pad_nodes().into_iter().filter(|n| *n != self.pad_plate && !leaving.contains(n)).collect();
         // The plate on its own head only (crate::scratchpad::pad_plate_on).
         let mut left_out = pad_windows.clone();
         if self.space.pad_home() != Some(self.heads[head].monitor) {
             left_out.insert(self.pad_plate);
         }
+        // The window moved by hand is drawn apart, smaller, over the rest.
+        let lifted = self.moving.as_ref().and_then(|m| self.windows.get(&m.window)).map(|w| w.frame.node);
+        left_out.extend(lifted);
         let scene = self.scene.draw_list_without(1.0, &left_out);
         // The scratchpad's glass over a room with nothing under it: the
         // scene frosts only what it draws itself, so Stroma frosts the
@@ -2179,6 +2274,30 @@ impl App {
             let (sigma, filter) = self.shell_glass();
             crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0bad_0000 | head as u64);
             list.split();
+        }
+        // What is behind a see-through window frosted, as the shell's glass
+        // is: the scene frosts only what it draws itself, not the
+        // wallpaper and the shell under it (STROMA_NO_GLASS: none).
+        if std::env::var_os("STROMA_NO_GLASS").is_none() {
+            let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+            let (sigma, filter) = self.shell_glass();
+            let mut any = false;
+            for id in &self.see_through {
+                let Some(win) = self.windows.get(id).filter(|w| w.mapped && !left_out.contains(&w.frame.node)) else { continue };
+                if self.head_of_window(*id) != head {
+                    continue;
+                }
+                let Some(e) = self.scene.extent(win.frame.node) else { continue };
+                let r = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
+                if r[0] >= w || r[1] >= h || r[0] + r[2] <= 0.0 || r[1] + r[3] <= 0.0 {
+                    continue;
+                }
+                crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f40_0000_0000 | id);
+                any = true;
+            }
+            if any {
+                list.split();
+            }
         }
         let crossing = self.crossing_over(head);
         if crossing.is_empty() {
@@ -2216,7 +2335,8 @@ impl App {
             }
         }
         // Its windows' popups over every window, under the top layers.
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
+        let moved = self.moving.as_ref().map(|m| m.window);
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && Some(**id) != moved && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
@@ -2224,6 +2344,7 @@ impl App {
         }
         // X11's menus and tooltips, where X11 puts them, over the windows.
         self.draw_x11_overlays(list, head);
+        self.draw_lifted(list, head);
     }
 
     /// What a test fed (crate::feed), on the first head.
@@ -2432,6 +2553,9 @@ impl App {
             self.heads[head].frames += 1;
         }
         self.scene.end_parts();
+        if self.lifted_shrinking() {
+            self.backend.redraw();
+        }
         // Stroma's own motion asked for this frame at the last: it is late
         // if it comes more than half a refresh after its time.
         if let (Some(interval), Some((prev, true))) = (self.backend.interval(), self.last_frame)
@@ -2598,6 +2722,8 @@ enum Took {
     Terminal(i32),
     /// Ctrl+Alt+Backspace on a terminal.
     End,
+    /// Escape while a window is moved by hand.
+    PutBack,
 }
 
 /// The config's word for a layout, as the space has it.

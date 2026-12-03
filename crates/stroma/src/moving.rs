@@ -1,0 +1,264 @@
+//! Moving a tiled window by hand (docs/plan.md, "Moving windows by hand,
+//! with a lit placeholder"): Mod and the left button anywhere in it, its
+//! own title bar (xdg_toplevel.move), or a drag in the overview lift it out
+//! of its strip (stroma-space's `lift`). It follows the pointer, drawn
+//! smaller and see-through, and a placeholder of its size, lit in the
+//! theme's light, stands where it would land while the others make room;
+//! let go, it takes the placeholder's place. Escape puts it back.
+//!
+//! The placeholder is a frame of the scene of windows, laid out as a window
+//! is (`HOLDER` in its strip), so it moves on the same springs, and the
+//! overview draws it through its lens as it draws the windows.
+
+use std::time::Instant;
+
+use genoma_scene::{Prop, Value};
+use stroma_space::{HOLDER, Point, WindowId};
+
+use crate::{
+    App,
+    app::{Frame, col, lasting, num},
+};
+
+/// How small a window being moved is drawn, of its size.
+pub const SMALL: f32 = 0.6;
+/// How see-through, of its opacity.
+pub const FAINT: f32 = 0.7;
+/// The placeholder's glass: the theme's light, this strong.
+const GLOW: f32 = 0.16;
+
+/// A window moved by hand, out of the overview.
+pub struct Moving {
+    pub window: WindowId,
+    /// Where it was taken, from its corner, at its full size.
+    pub grab: (f32, f32),
+    pub since: Instant,
+}
+
+impl App {
+    /// A tiled window lifted to be moved by hand from a press at (x, y),
+    /// layout coordinates. False when it cannot be (floating, or another
+    /// being moved).
+    pub(crate) fn move_begin(&mut self, id: WindowId, x: f64, y: f64) -> bool {
+        if self.moving.is_some() || self.space.is_floating(id) {
+            return false;
+        }
+        let Some(rect) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return false };
+        let head = self.head_at(x, y);
+        let view = self.view(head);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let grab = ((lx + view.x - rect.x) as f32, (ly + view.y - rect.y) as f32);
+        if !self.space.lift(id) {
+            return false;
+        }
+        log::info!("window {id}: moved by hand");
+        self.moving = Some(Moving { window: id, grab, since: Instant::now() });
+        self.lifted_look(id, true);
+        self.arrange();
+        true
+    }
+
+    /// The pointer moved while a window is moved: the placeholder where it
+    /// would land, the window where the pointer is.
+    pub(crate) fn move_motion(&mut self, x: f64, y: f64) {
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let view = self.drawn_view(head);
+        let p = Point { x: lx + view.x, y: ly + view.y };
+        let monitor = self.heads[head].monitor;
+        // Over the scratchpad shown there: into it; else the room shown.
+        let room = match (self.space.pad_shown(), self.space.pad_area(monitor, true)) {
+            (Some(m), Some(area)) if m == monitor && area.contains(p) => self.space.pad(),
+            _ => self.space.active_room(monitor),
+        };
+        if let Some(room) = room {
+            self.space.hold_over(room, p);
+        }
+        self.arrange();
+    }
+
+    /// Let go: the window where the placeholder stands, growing back to
+    /// its size from where it was drawn.
+    pub(crate) fn move_end(&mut self) {
+        let Some(m) = self.moving.take() else { return };
+        self.land(m.window, Some(&m));
+        self.space.drop_lifted();
+        self.lifted_look(m.window, false);
+        self.arrange();
+    }
+
+    /// Escape: put back where it was.
+    pub(crate) fn move_cancel(&mut self) {
+        let Some(m) = self.moving.take() else { return };
+        self.land(m.window, Some(&m));
+        self.space.cancel_lifted();
+        self.lifted_look(m.window, false);
+        self.arrange();
+    }
+
+    /// A window let go is drawn at its full scale again: its frame takes
+    /// the size and place it was drawn at, and grows from there to where
+    /// it goes.
+    fn land(&mut self, id: WindowId, m: Option<&Moving>) {
+        let Some(m) = m else { return };
+        let z = self.lifted_zoom(m);
+        let head = self.pointer_head();
+        let o = self.heads[head].origin;
+        let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
+        let Some(rect) = self.lifted_size(id) else { return };
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        win.origin = Some(o);
+        let f = win.frame;
+        let s = &mut self.scene;
+        num(s, f.node, Prop::OffsetX, o.0 + lx as f32 - m.grab.0 * z, None);
+        num(s, f.node, Prop::OffsetY, o.1 + ly as f32 - m.grab.1 * z, None);
+        App::size_frame(s, f, rect.0 * z, rect.1 * z, None);
+    }
+
+    /// The size the window had in its strip, as its frame has it now.
+    fn lifted_size(&self, id: WindowId) -> Option<(f32, f32)> {
+        let f = self.windows.get(&id)?.frame.node;
+        let w = match self.scene.value(f, Prop::Width) {
+            Some(Value::Number(n)) => n,
+            _ => return None,
+        };
+        let h = match self.scene.value(f, Prop::Height) {
+            Some(Value::Number(n)) => n,
+            _ => return None,
+        };
+        Some((w, h))
+    }
+
+    /// How small the window being moved is drawn now: shrinking to
+    /// `SMALL` over the moving time from when it was lifted.
+    pub(crate) fn lifted_zoom(&self, m: &Moving) -> f32 {
+        let t = (m.since.elapsed().as_secs_f32() / lasting(&self.motion.moving).as_secs_f32().max(1e-3)).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        1.0 + (SMALL - 1.0) * ease
+    }
+
+    /// Whether the window being moved still shrinks (frames wanted).
+    pub(crate) fn lifted_shrinking(&self) -> bool {
+        self.moving.as_ref().is_some_and(|m| m.since.elapsed() < lasting(&self.motion.moving))
+    }
+
+    /// The window being moved, out of the overview, follows the pointer:
+    /// its frame at its full size, its grab under the pointer (it is drawn
+    /// smaller around that point, `draw_lifted`).
+    pub(crate) fn place_lifted(&mut self) {
+        let Some(m) = &self.moving else { return };
+        let (id, grab) = (m.window, m.grab);
+        let head = self.pointer_head();
+        let o = self.heads[head].origin;
+        let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        win.origin = Some(o);
+        let f = win.frame.node;
+        num(&mut self.scene, f, Prop::OffsetX, o.0 + lx as f32 - grab.0, None);
+        num(&mut self.scene, f, Prop::OffsetY, o.1 + ly as f32 - grab.1, None);
+    }
+
+    /// The window being moved, drawn smaller around the pointer, over the
+    /// others, on the head the pointer is on.
+    pub(crate) fn draw_lifted(&mut self, list: &mut genoma_render::DrawList, head: usize) {
+        let Some(m) = &self.moving else { return };
+        if self.pointer_head() != head {
+            return;
+        }
+        let z = self.lifted_zoom(m);
+        let (id, grab) = (m.window, m.grab);
+        let Some(node) = self.windows.get(&id).map(|w| w.frame.node) else { return };
+        let o = self.heads[head].origin;
+        let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
+        let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != node).collect();
+        // Its frame stands with its grab under the pointer; drawn `z` times
+        // as large, that point stays there.
+        let at = (o.0 + lx as f32, o.1 + ly as f32);
+        let _ = grab;
+        let part = self.scene.draw_list_without(z, &others).shifted(at.0 * z - lx as f32, at.1 * z - ly as f32);
+        list.split();
+        list.append(part);
+    }
+
+    /// The placeholder's frame, made the first time: under every window.
+    fn holder(&mut self) -> Frame {
+        if let Some(f) = self.holder {
+            return f;
+        }
+        let f = self.new_frame();
+        self.holder = Some(f);
+        self.holder_look();
+        f
+    }
+
+    /// The placeholder in the theme's light: a lit ring round faint glass.
+    pub(crate) fn holder_look(&mut self) {
+        let Some(f) = self.holder else { return };
+        let look = self.look;
+        let s = &mut self.scene;
+        let glass = [look.ring_from[0], look.ring_from[1], look.ring_from[2], GLOW];
+        col(s, f.cut, Prop::Fill, glass);
+        num(s, f.cut, Prop::Radius, look.radius, None);
+        num(s, f.ring, Prop::Radius, look.radius, None);
+        num(s, f.ring, Prop::Stroke, look.ring_width.max(2.0), None);
+        let _ = s.set(f.ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
+        col(s, f.ring, Prop::RimTop, look.ring_from);
+        col(s, f.ring, Prop::RimBottom, look.ring_to);
+        let _ = s.set(f.ring, Prop::Present, Value::Bool(true), None);
+    }
+
+    /// The placeholder where the space lays it out (`rect`, at `at` in the
+    /// scene), moving there as windows move; or gone.
+    pub(crate) fn place_holder(&mut self, at: Option<(f32, f32, f32, f32)>, timing: Option<genoma_core::timing::Timing>) {
+        let Some((x, y, w, h)) = at else {
+            if let Some(f) = self.holder {
+                let _ = self.scene.set(f.node, Prop::Present, Value::Bool(false), None);
+            }
+            return;
+        };
+        let f = self.holder();
+        let shown = matches!(self.scene.value(f.node, Prop::Present), Some(Value::Bool(true)));
+        // Where it first appears it is at once; then it moves.
+        let g = if shown { timing } else { None };
+        let s = &mut self.scene;
+        let _ = s.set(f.node, Prop::Present, Value::Bool(true), None);
+        num(s, f.node, Prop::OffsetX, x, g);
+        num(s, f.node, Prop::OffsetY, y, g);
+        App::size_frame(s, f, w, h, g);
+    }
+
+    /// The window being moved see-through, or as it was.
+    fn lifted_look(&mut self, id: WindowId, lifted: bool) {
+        self.faint = lifted.then_some(id);
+        self.ring_of(id);
+    }
+
+    /// A window asking to be moved, its title bar pressed (xdg_toplevel's
+    /// move, X11's): tiled, it is moved by hand; floating, it follows the
+    /// pointer as Mod and the left button move it. Only while the left
+    /// button is held.
+    pub(crate) fn move_asked(&mut self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
+        let held = self.server.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+        if !held || self.lock.is_locked() || self.overview.open {
+            return;
+        }
+        let Some(id) = self.window_of(surface) else { return };
+        let (x, y) = self.pointer;
+        if self.space.is_floating(id) {
+            self.dragging = Some((id, (x, y)));
+            self.space.focus(id);
+            self.arrange();
+        } else {
+            self.move_begin(id, x, y);
+        }
+        // The window's press is over for it: what follows is Stroma's.
+        if let Some(p) = self.server.seat.get_pointer() {
+            p.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), self.start.elapsed().as_millis() as u32);
+        }
+    }
+
+    /// Whether `id` is the placeholder (never a window).
+    pub(crate) fn is_holder(id: WindowId) -> bool {
+        id == HOLDER
+    }
+}

@@ -177,6 +177,12 @@ impl App {
         let mut out: std::collections::HashSet<NodeId> =
             self.windows.iter().filter(|(id, _)| pad.is_some() && self.space.room_of(**id) == pad).map(|(_, w)| w.frame.node).collect();
         out.insert(self.pad_plate);
+        // The placeholder of a window dragged into a scratchpad is its.
+        if self.space.in_pad(stroma_space::HOLDER)
+            && let Some(f) = self.holder
+        {
+            out.insert(f.node);
+        }
         out
     }
 
@@ -184,12 +190,17 @@ impl App {
     pub(crate) fn all_pad_nodes(&self) -> std::collections::HashSet<NodeId> {
         let mut out: std::collections::HashSet<NodeId> = self.windows.iter().filter(|(id, _)| self.space.in_pad(**id)).map(|(_, w)| w.frame.node).collect();
         out.insert(self.pad_plate);
+        if self.space.in_pad(stroma_space::HOLDER)
+            && let Some(f) = self.holder
+        {
+            out.insert(f.node);
+        }
         out
     }
 
     /// Whether the scratchpad shown (or that would be) holds a window.
     pub(crate) fn pad_holds(&self) -> bool {
         let pad = self.space.pad();
-        pad.is_some() && self.windows.iter().any(|(id, w)| w.mapped && self.space.room_of(*id) == pad)
+        pad.is_some() && (self.windows.iter().any(|(id, w)| w.mapped && self.space.room_of(*id) == pad) || self.space.room_of(stroma_space::HOLDER) == pad)
     }
 }

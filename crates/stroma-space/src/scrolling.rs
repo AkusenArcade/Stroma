@@ -105,6 +105,16 @@ impl Strip {
         }
     }
 
+    /// `new` where `old` is, with its weight in the column.
+    pub fn replace(&mut self, old: WindowId, new: WindowId) -> bool {
+        let Some(s) = self.find(old) else { return false };
+        self.columns[s.column].windows[s.row] = new;
+        if let Some(h) = self.heights.remove(&old) {
+            self.heights.insert(new, h);
+        }
+        true
+    }
+
     /// `w` taken out; its column goes with it when it was alone there.
     pub fn take(&mut self, w: WindowId) -> Option<Spot> {
         let spot = self.find(w)?;

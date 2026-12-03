@@ -12,6 +12,7 @@
 
 pub mod dwindle;
 mod geometry;
+mod hold;
 mod log;
 mod pads;
 pub mod scrolling;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 
 pub use dwindle::Layout;
 pub use geometry::{Axis, Point, Rect, Size};
+pub use hold::{Beside, HOLDER};
 pub use log::{Change, Log, Place};
 use scrolling::Strip;
 
@@ -189,6 +191,8 @@ pub struct Space {
     log: Log,
     next: u64,
     pads: pads::Pads,
+    /// A window being moved by hand (hold.rs).
+    lifted: Option<hold::Lifted>,
 }
 
 impl Space {

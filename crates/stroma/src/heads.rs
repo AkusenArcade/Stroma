@@ -70,6 +70,10 @@ pub struct Head {
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
     pub origin: (f32, f32),
+    /// An empty node of the scene of windows moved as its windows are,
+    /// around its origin: where its camera is drawn now, mid-motion (what
+    /// the overview's plates follow, so they move with their windows).
+    pub camera: NodeId,
     /// Stroma's own background, until a shell's wallpaper covers it.
     pub ground: Scene,
     back: NodeId,
@@ -164,6 +168,10 @@ impl App {
         // one shown (all seen at once in the overview) stay inside the
         // scene, which leaves out what falls outside it.
         let origin = (self.heads.len() as f32 * APART + APART / 2.0, APART / 2.0);
+        let camera = self.scene.create(Kind::Box, Role::None);
+        let _ = self.scene.set(camera, Prop::Overlay, Value::Bool(true), None);
+        let _ = self.scene.set(camera, Prop::Attach, Value::Text("corner".into()), None);
+        let _ = self.scene.set(camera, Prop::Present, Value::Bool(false), None);
         let mut head = Head {
             monitor,
             output,
@@ -177,6 +185,7 @@ impl App {
             refresh: spec.refresh,
             target,
             origin,
+            camera,
             ground,
             back,
             black,
@@ -217,6 +226,7 @@ impl App {
         self.server.handle.disable_global::<App>(head.global.clone());
         self.space.remove_monitor(head.monitor);
         self.renderer.destroy_target(head.target);
+        self.scene.remove(head.camera);
         // Those right of it close the gap.
         let mut x = 0;
         for h in &mut self.heads {
@@ -337,6 +347,10 @@ impl App {
     /// The head whose monitor shows a window's room (the first, for one
     /// in none).
     pub fn head_of_window(&self, id: stroma_space::WindowId) -> usize {
+        // Moved by hand, it is on the head the pointer is on.
+        if self.space.lifted() == Some(id) {
+            return self.pointer_head();
+        }
         self.space.room_of(id).and_then(|r| self.space.monitor_of_room(r)).and_then(|m| self.head_of_monitor(m)).unwrap_or(0)
     }
 
@@ -350,6 +364,20 @@ impl App {
         let h = &self.heads[i];
         let c = self.space.camera(h.monitor).map_or(Point::default(), |c| c.centre);
         Point { x: c.x - f64::from(h.size.0) / 2.0, y: c.y - f64::from(h.size.1) / 2.0 }
+    }
+
+    /// Where a head's camera is drawn now: its view as its windows stand,
+    /// moving to `view` over the moving time.
+    pub fn drawn_view(&self, i: usize) -> Point {
+        let h = &self.heads[i];
+        let at = |prop| match self.scene.value(h.camera, prop) {
+            Some(Value::Number(n)) => Some(n),
+            _ => None,
+        };
+        match (at(Prop::OffsetX), at(Prop::OffsetY)) {
+            (Some(x), Some(y)) => Point { x: f64::from(h.origin.0 - x), y: f64::from(h.origin.1 - y) },
+            _ => self.view(i),
+        }
     }
 
     /// The layout's whole extent: from its origin to the far corner of

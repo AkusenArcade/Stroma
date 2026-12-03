@@ -435,3 +435,99 @@ fn the_scratchpad_stands_where_the_rooms_windows_do() {
     assert_eq!((p.y, p.y + p.h), (area.y + gap, area.y + area.h - gap), "its windows a gap inside it");
     assert!(p.h < room.h);
 }
+
+fn centre(s: &Space, w: WindowId) -> Point {
+    let r = s.arrange().into_iter().find(|p| p.window == w).unwrap().rect;
+    Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }
+}
+
+#[test]
+fn a_lifted_window_leaves_a_placeholder_that_moves_where_it_would_land() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.open(3);
+    let room = s.active_room(m).unwrap();
+    assert!(s.lift(1));
+    assert_eq!(order(&s, room), vec![HOLDER, 2, 3]);
+    // Over the right half of 3: a column of its own after it.
+    let c = centre(&s, 3);
+    let r = s.arrange().into_iter().find(|p| p.window == 3).unwrap().rect;
+    assert!(s.hold_over(room, Point { x: r.x + r.w * 0.8, y: c.y }));
+    assert_eq!(order(&s, room), vec![2, 3, HOLDER]);
+    // Over its lower quarter: in its column, under it.
+    let r = s.arrange().into_iter().find(|p| p.window == 3).unwrap().rect;
+    assert!(s.hold_over(room, Point { x: r.x + r.w / 2.0, y: r.y + r.h * 0.9 }));
+    assert_eq!(order(&s, room), vec![2, 3, HOLDER]);
+    assert_eq!(s.place(HOLDER).unwrap().spot.alone, false);
+    // Let go: the window there, one change in the log.
+    let to = s.drop_lifted().unwrap();
+    assert_eq!(order(&s, room), vec![2, 3, 1]);
+    assert_eq!(to.spot.row, 1);
+    assert_eq!(s.focused(), Some(1));
+    assert!(s.place(HOLDER).is_none());
+    assert!(s.undo());
+    assert_eq!(order(&s, room), vec![1, 2, 3]);
+}
+
+#[test]
+fn a_lifted_window_put_back_goes_where_it_was() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    let room = s.active_room(m).unwrap();
+    s.lift(2);
+    let c = centre(&s, 1);
+    s.hold_over(room, Point { x: c.x - 500.0, y: c.y });
+    assert_eq!(order(&s, room), vec![HOLDER, 1]);
+    s.cancel_lifted();
+    assert_eq!(order(&s, room), vec![1, 2]);
+    assert!(s.lifted().is_none());
+}
+
+#[test]
+fn a_window_dragged_into_another_room_and_out_of_a_scratchpad() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    let pad = s.pad().unwrap();
+    let room = s.active_room(m).unwrap();
+    assert_eq!(order(&s, pad), vec![2]);
+    // From the scratchpad onto the room under it.
+    s.lift(2);
+    let c = centre(&s, 1);
+    s.hold_over(room, Point { x: c.x + 100.0, y: c.y });
+    s.drop_lifted();
+    assert_eq!(order(&s, room), vec![1, 2]);
+    assert!(!s.in_pad(2));
+    // Out of the scratchpad, a column of the usual width.
+    let r1 = s.arrange().into_iter().find(|p| p.window == 1).unwrap().rect;
+    let r2 = s.arrange().into_iter().find(|p| p.window == 2).unwrap().rect;
+    assert_eq!(r1.w, r2.w);
+    // And into an empty room down the line.
+    let line = s.monitors()[0].rooms.clone();
+    let empty = *line.last().unwrap();
+    s.lift(1);
+    let r = s.room_rect(empty).unwrap();
+    s.hold_over(empty, Point { x: r.x + 10.0, y: r.y + 10.0 });
+    s.drop_lifted();
+    assert_eq!(s.room_of(1), Some(empty));
+}
+
+#[test]
+fn a_placeholder_held_past_the_screen_brings_the_strip_along() {
+    let (mut s, m) = space();
+    for w in 1..=5 {
+        s.open(w);
+    }
+    let room = s.active_room(m).unwrap();
+    s.focus(1);
+    // 5 is off the screen, right; lifted 1 held after it.
+    s.lift(1);
+    let r5 = s.arrange().into_iter().find(|p| p.window == 5).unwrap().rect;
+    assert!(r5.x + r5.w > WIDE.w);
+    s.hold_over(room, Point { x: r5.x + r5.w * 0.8, y: r5.y + r5.h / 2.0 });
+    let h = s.holder_rect().unwrap();
+    assert!(h.x >= 0.0 && h.x + h.w <= WIDE.w, "the placeholder in view: {h:?}");
+}

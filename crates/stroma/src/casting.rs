@@ -283,6 +283,18 @@ impl App {
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
         }
+        // The rooms of its monitor shared: drawn in the same frame, so
+        // Bioma moves in them as it does on the screen.
+        let monitor = self.heads[head].monitor;
+        let rooms: Vec<usize> = (0..self.casting.casts.len())
+            .filter(|&i| matches!(self.casting.casts[i].source, Source::Room(r) if self.space.monitor_of_room(r) == Some(monitor)) && self.casting.casts[i].wants_frame(now))
+            .collect();
+        for i in rooms {
+            let Source::Room(room) = self.casting.casts[i].source else { continue };
+            let Some(list) = self.room_list(room) else { continue };
+            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+        }
     }
 
     /// A window showed a new picture: its casts, and its room's, have a
@@ -310,7 +322,12 @@ impl App {
                 if !self.casting.casts[i].dirty || !self.casting.casts[i].wants_frame(now) {
                     continue;
                 }
-                let Some(list) = self.room_list(room) else { continue };
+                // Drawn apart from the heads' frames: a frame of the
+                // scene's own, as a screenshot is.
+                self.scene.begin_parts();
+                let list = self.room_list(room);
+                self.scene.end_parts();
+                let Some(list) = list else { continue };
                 let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
                 self.casting.casts[i].draw(&self.renderer, list, &events, now);
                 continue;
@@ -377,21 +394,28 @@ impl App {
         }
     }
 
-    /// A room as a cast shows it: its monitor's wallpaper, and its windows
-    /// where they are in it, whole, the floating ones over the tiles.
-    fn room_list(&self, room: stroma_space::RoomId) -> Option<DrawList> {
+    /// A room as a cast shows it: its monitor as it would be with that
+    /// room shown, Bioma and all, its windows drawn as the screen draws
+    /// them (the scene of windows without every other window).
+    fn room_list(&mut self, room: stroma_space::RoomId) -> Option<DrawList> {
         use smithay::wayland::shell::wlr_layer::Layer;
         let head = self.space.monitor_of_room(room).and_then(|m| self.heads.iter().position(|h| h.monitor == m))?;
         let at = self.space.room_rect(room)?;
-        let mut list = DrawList::default();
-        self.draw_layers(&mut list, head, &[Layer::Background]);
+        let view = self.drawn_view(head);
+        let o = self.heads[head].origin;
+        let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+        let mine: std::collections::HashSet<genoma_scene::NodeId> =
+            self.space.room(room).map(|r| r.windows().filter_map(|id| self.windows.get(&id).filter(|w| w.mapped).map(|w| w.frame.node)).collect()).unwrap_or_default();
+        let mut left_out = self.all_pad_nodes();
+        left_out.insert(self.pad_plate);
+        left_out.extend(self.stacked.iter().copied().filter(|n| !mine.contains(n)));
+        let mut list = self.heads[head].ground.draw_list(1.0);
+        self.draw_layers(&mut list, head, &[Layer::Background, Layer::Bottom]);
         list.split();
-        for p in self.space.arrange().into_iter().filter(|p| p.room == room && !p.over) {
-            let Some(w) = self.windows.get(&p.window).filter(|w| w.mapped) else { continue };
-            for part in &w.pictures {
-                crate::popups::push_part(&mut list, part, ((p.rect.x - at.x) as f32, (p.rect.y - at.y) as f32));
-            }
-        }
+        let mut scene = self.scene.draw_list_without(1.0, &left_out).shifted(o.0 + (at.x - view.x) as f32, o.1 + (at.y - view.y) as f32);
+        crate::app::cut_to(&mut scene, [0.0, 0.0, w, h]);
+        list.append(scene);
+        self.draw_layers(&mut list, head, &[Layer::Top, Layer::Overlay]);
         Some(list)
     }
 

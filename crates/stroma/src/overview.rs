@@ -130,7 +130,8 @@ impl App {
     /// A head's rooms, in its own coordinates as its camera shows them at
     /// rest: x, y, width, height.
     fn rooms_on(&self, head: usize) -> Vec<(RoomId, [f32; 4])> {
-        let view = self.view(head);
+        // Where the windows are drawn now: the plates move with them.
+        let view = self.drawn_view(head);
         let Some(m) = self.space.monitor(self.heads[head].monitor) else { return Vec::new() };
         m.rooms()
             .iter()
@@ -424,6 +425,8 @@ impl App {
         }
         // Left while choosing what to share: nothing is.
         self.cancel_pick();
+        // Left while a window is dragged: it goes back where it was.
+        self.overview_put_back();
         // Where the pointer is on the chosen window, as a share of it.
         let share = to.filter(|id| follow && self.overview.hovered == Some(*id)).and_then(|id| {
             let head = self.pointer_head();
@@ -525,13 +528,21 @@ impl App {
         let (lx, ly) = self.heads[head].local(x, y);
         let pad = self.space.pad();
         let picking = self.picking().is_some();
+        let _ = pad;
         if let Some(p) = self.overview.press.as_mut()
             && !picking
             && !p.dragged
-            && p.window.is_none_or(|id| self.space.room_of(id) != pad)
             && ((x - p.at.0).powi(2) + (y - p.at.1).powi(2)).sqrt() > DRAG
         {
             p.dragged = true;
+            // A tiled window, the scratchpad's too, lifted: a placeholder
+            // stands where it would land (crate::moving).
+            if let Some(id) = p.window
+                && self.space.lift(id)
+            {
+                self.faint = Some(id);
+                self.ring_of(id);
+            }
         }
         if let Some(Press { window: Some(id), grab, dragged: true, .. }) = self.overview.press {
             // It follows the pointer, on the head the pointer is on.
@@ -543,6 +554,20 @@ impl App {
                 let n = w.frame.node;
                 let _ = self.scene.set(n, Prop::OffsetX, Value::Number(px + o.0 - grab.0), None);
                 let _ = self.scene.set(n, Prop::OffsetY, Value::Number(py + o.1 - grab.1), None);
+            }
+            // The placeholder where it would land: on the scratchpad's
+            // plate, in it; on a room's, there.
+            if self.space.lifted() == Some(id) {
+                let view = self.drawn_view(head);
+                let target = match self.pad_lens(head) {
+                    Some((pad, plate)) if inside(plate, lx as f32, ly as f32) => self.space.pad().map(|r| (r, pad.local(lx as f32, ly as f32))),
+                    _ => self.room_at(head, lx, ly).map(|r| (r, (px, py))),
+                };
+                if let Some((room, (qx, qy))) = target
+                    && self.space.hold_over(room, stroma_space::Point { x: f64::from(qx) + view.x, y: f64::from(qy) + view.y })
+                {
+                    self.arrange();
+                }
             }
             self.backend.redraw();
             return;
@@ -584,6 +609,16 @@ impl App {
         }
         match press {
             // Dragged to a room: sent there, the overview kept.
+            // Lifted: where the placeholder stands, the overview kept.
+            Press { window: Some(id), dragged: true, .. } if self.space.lifted() == Some(id) => {
+                self.space.drop_lifted();
+                self.faint = None;
+                self.ring_of(id);
+                self.focus_keyboard();
+                self.arrange();
+                self.overview.hovered = self.window_at(head, lx, ly);
+                self.relight();
+            }
             Press { window: Some(id), dragged: true, .. } => {
                 if let Some(room) = self.room_at(head, lx, ly) {
                     self.space.send_window_to(id, room);
@@ -605,6 +640,18 @@ impl App {
         true
     }
 
+    /// A window dragged in the overview put back where it was.
+    fn overview_put_back(&mut self) {
+        if self.moving.is_some() {
+            return;
+        }
+        let Some(id) = self.space.lifted() else { return };
+        self.space.cancel_lifted();
+        self.faint = None;
+        self.ring_of(id);
+        self.arrange();
+    }
+
     /// A data drag let go in the overview: the overview leaves onto the
     /// window under the pointer, so the drop lands there.
     pub(crate) fn overview_drop(&mut self) {
@@ -616,6 +663,12 @@ impl App {
     /// leave, a number focuses its window, letters find one.
     pub(crate) fn overview_key(&mut self, sym: Keysym) {
         let hovered = self.overview.hovered;
+        // A window dragged: Escape puts it back, the overview kept.
+        if sym == Keysym::Escape && self.overview.press.as_ref().is_some_and(|p| p.dragged) && self.space.lifted().is_some() {
+            self.overview.press = None;
+            self.overview_put_back();
+            return;
+        }
         match sym {
             Keysym::Escape => self.leave_overview(hovered, true),
             Keysym::Return | Keysym::KP_Enter => {
@@ -687,6 +740,9 @@ impl App {
         // to them.
         let mut apart = self.all_pad_nodes();
         apart.extend(self.windows.iter().filter(|(id, _)| self.head_of_window(**id) != head).map(|(_, w)| w.frame.node));
+        // A window dragged goes over all, the scratchpad too: drawn last.
+        let lifted = self.space.lifted().and_then(|id| self.windows.get(&id)).map(|w| w.frame.node).filter(|_| self.moving.is_none());
+        apart.extend(lifted);
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
         list.split();
         list.append(self.scene.draw_list_without(lens.z, &apart).shifted(shift.0, shift.1));
@@ -712,6 +768,13 @@ impl App {
                 list.split();
                 list.append(part);
             }
+        }
+        if let Some(node) = lifted
+            && self.pointer_head() == head
+        {
+            let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != node).collect();
+            list.split();
+            list.append(self.scene.draw_list_without(lens.z, &others).shifted(shift.0, shift.1));
         }
         // The numbers, and the field of what is typed.
         let mut over = Scene::new(self.fonts.clone());

@@ -1,0 +1,263 @@
+//! A tiled window moved by hand: lifted out of its strip, it follows the
+//! pointer (Stroma draws it), and a placeholder, `HOLDER`, stands in a strip
+//! where it would land. The placeholder is laid out as a window is, so the
+//! others make room for it; let go, the window takes its place, and the move
+//! is one change in the log. Put back, it goes where it was.
+
+use crate::{Axis, Layout, Place, Point, Rect, RoomId, Space, WindowId, log::Change, scrolling::Spot};
+
+/// The window id the placeholder has in a strip: never a real window's.
+pub const HOLDER: WindowId = WindowId::MAX;
+
+/// Where the placeholder goes, said by the window it stands beside, so
+/// taking it out first does not move the mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Beside {
+    /// A column of its own before the window's column.
+    Before(WindowId),
+    /// A column of its own after it.
+    After(WindowId),
+    /// In the window's column, over it.
+    Above(WindowId),
+    /// In the window's column, under it.
+    Below(WindowId),
+    /// The first in an empty room.
+    Alone,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lifted {
+    window: WindowId,
+    from: Place,
+    /// The width of the column it came from: the placeholder's.
+    width: f64,
+    /// Where the placeholder was last put.
+    held: Option<(RoomId, Beside)>,
+}
+
+impl Space {
+    /// A tiled window lifted to be moved by hand: the placeholder where it
+    /// was. False for a floating window or one already lifted.
+    pub fn lift(&mut self, w: WindowId) -> bool {
+        if self.lifted.is_some() || w == HOLDER {
+            return false;
+        }
+        let Some(from) = self.place(w) else { return false };
+        let Some(r) = self.rooms.get_mut(&from.room) else { return false };
+        let strip = &mut r.zones[from.zone].strip;
+        let width = strip.width_of(w).unwrap_or(self.settings.column);
+        strip.replace(w, HOLDER);
+        self.selection.retain(|x| *x != w);
+        self.lifted = Some(Lifted { window: w, from, width, held: None });
+        true
+    }
+
+    /// The window being moved by hand.
+    pub fn lifted(&self) -> Option<WindowId> {
+        self.lifted.map(|l| l.window)
+    }
+
+    /// Where the placeholder stands now, on the plane.
+    pub fn holder_rect(&self) -> Option<Rect> {
+        self.lifted?;
+        self.arrange().into_iter().find(|p| p.window == HOLDER).map(|p| p.rect)
+    }
+
+    /// The placeholder moved to where the window would land with the
+    /// pointer at `p` (the plane) over `room`. True when it moved.
+    pub fn hold_over(&mut self, room: RoomId, p: Point) -> bool {
+        let Some(lifted) = self.lifted else { return false };
+        if !self.rooms.contains_key(&room) {
+            return false;
+        }
+        let placed: Vec<(WindowId, Rect)> = self.arrange().into_iter().filter(|x| x.room == room && !x.floating).map(|x| (x.window, x.rect)).collect();
+        // Over the placeholder itself: it stays.
+        if placed.iter().any(|(w, r)| *w == HOLDER && r.contains(p)) {
+            return false;
+        }
+        let axis = self.rooms[&room].zones[0].axis;
+        let dwindle = self.rooms[&room].zones[0].layout == Layout::Dwindle;
+        let others: Vec<&(WindowId, Rect)> = placed.iter().filter(|(w, _)| *w != HOLDER).collect();
+        // A rectangle along the strip's axis and across it: start, length.
+        let along = |r: &Rect| -> (f64, f64, f64, f64) {
+            match axis {
+                Axis::Horizontal => (r.x, r.w, r.y, r.h),
+                Axis::Vertical => (r.y, r.h, r.x, r.w),
+            }
+        };
+        let (pa, pc) = match axis {
+            Axis::Horizontal => (p.x, p.y),
+            Axis::Vertical => (p.y, p.x),
+        };
+        let beside = if let Some((w, r)) = others.iter().find(|(_, r)| r.contains(p)) {
+            let (a, len, c, wide) = along(r);
+            let (fa, fc) = ((pa - a) / len.max(1.0), (pc - c) / wide.max(1.0));
+            // Dwindle splits the window it is over: across the split as
+            // the layout would cut it, in halves.
+            if dwindle {
+                if len >= wide {
+                    if fa < 0.5 { Beside::Before(*w) } else { Beside::After(*w) }
+                } else if fc < 0.5 {
+                    Beside::Above(*w)
+                } else {
+                    Beside::Below(*w)
+                }
+            } else if fc < 0.25 {
+                Beside::Above(*w)
+            } else if fc > 0.75 {
+                Beside::Below(*w)
+            } else if fa < 0.5 {
+                Beside::Before(*w)
+            } else {
+                Beside::After(*w)
+            }
+        } else {
+            // In a gap or past the ends: beside the nearest column.
+            let nearest = others.iter().min_by(|x, y| {
+                let d = |r: &Rect| {
+                    let (a, len, ..) = along(r);
+                    if pa < a { a - pa } else if pa > a + len { pa - a - len } else { 0.0 }
+                };
+                d(&x.1).total_cmp(&d(&y.1))
+            });
+            match nearest {
+                Some((w, r)) => {
+                    let (a, len, ..) = along(r);
+                    if pa < a + len / 2.0 { Beside::Before(*w) } else { Beside::After(*w) }
+                }
+                None => Beside::Alone,
+            }
+        };
+        if lifted.held == Some((room, beside)) {
+            return false;
+        }
+        // Standing alone where it would go as a column of its own: it is
+        // there already.
+        if let Some(place) = self.place(HOLDER)
+            && place.room == room
+            && place.spot.alone
+            && let Some(r) = self.rooms.get(&room)
+        {
+            let strip = &r.zones[place.zone].strip;
+            let next_to = |w: WindowId, by: isize| strip.find(w).is_some_and(|s| s.column as isize + by == place.spot.column as isize);
+            let there = match beside {
+                Beside::Before(w) => next_to(w, -1),
+                Beside::After(w) => next_to(w, 1),
+                _ => false,
+            };
+            if there {
+                if let Some(l) = &mut self.lifted {
+                    l.held = Some((room, beside));
+                }
+                return false;
+            }
+        }
+        self.take_holder();
+        // A scratchpad's windows take its whole width; one leaving it takes
+        // a new column's.
+        let width = if self.is_pad(room) {
+            1.0
+        } else if self.is_pad(lifted.from.room) {
+            self.settings.column
+        } else {
+            lifted.width
+        };
+        let gap = self.settings.gap;
+        let area = match self.pad_monitor().filter(|_| self.is_pad(room)).and_then(|m| self.pad_area(m, true)) {
+            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
+            None => self.room_home(room).map(|(m, _)| self.monitors[m].usable),
+        };
+        let r = self.rooms.get_mut(&room).expect("checked above");
+        let zone = r.focused_zone.min(r.zones.len() - 1);
+        let length = area.map(|a| r.zones[zone].axis.along(Rect::new(0.0, 0.0, a.w * r.zones[zone].share, a.h)).0);
+        let strip = &mut r.zones[zone].strip;
+        let spot = match beside {
+            Beside::Alone => Spot { column: 0, row: 0, alone: true },
+            Beside::Before(w) | Beside::After(w) | Beside::Above(w) | Beside::Below(w) => {
+                let Some(s) = strip.find(w) else { return false };
+                match beside {
+                    Beside::Before(_) => Spot { column: s.column, row: 0, alone: true },
+                    Beside::After(_) => Spot { column: s.column + 1, row: 0, alone: true },
+                    Beside::Above(_) => Spot { column: s.column, row: s.row, alone: false },
+                    _ => Spot { column: s.column, row: s.row + 1, alone: false },
+                }
+            }
+        };
+        let focused = strip.focused();
+        strip.put(HOLDER, spot, width);
+        // The strip scrolled the least that shows the placeholder whole:
+        // held past a screen's edge, the strip comes along. Its focus
+        // stays where it was: the placeholder is not a window to look at.
+        if let Some(length) = length {
+            strip.keep_in_view(length, gap);
+        }
+        if let Some(f) = focused {
+            strip.focus(f);
+        }
+        if let Some(l) = &mut self.lifted {
+            l.held = Some((room, beside));
+        }
+        self.tidy();
+        true
+    }
+
+    /// Let go: the window where the placeholder stands, or where it was
+    /// if the placeholder stands nowhere. Its place.
+    pub fn drop_lifted(&mut self) -> Option<Place> {
+        let lifted = self.lifted.take()?;
+        let w = lifted.window;
+        let to = match self.place(HOLDER) {
+            Some(place) => {
+                let r = self.rooms.get_mut(&place.room).expect("found");
+                r.zones[place.zone].strip.replace(HOLDER, w);
+                place
+            }
+            None => {
+                self.put_with(w, lifted.from, lifted.width);
+                lifted.from
+            }
+        };
+        let to = self.place(w).unwrap_or(to);
+        if to != lifted.from {
+            self.log.record(vec![Change::Moved { window: w, from: Some(lifted.from), to: Some(to) }]);
+        }
+        self.focus(w);
+        self.tidy();
+        Some(to)
+    }
+
+    /// Put back where it was, as if never lifted.
+    pub fn cancel_lifted(&mut self) {
+        let Some(lifted) = self.lifted.take() else { return };
+        self.take_holder();
+        self.put_with(lifted.window, lifted.from, lifted.width);
+        self.focus(lifted.window);
+        self.tidy();
+    }
+
+    /// The placeholder out of whatever strip holds it.
+    fn take_holder(&mut self) {
+        if let Some(place) = self.place(HOLDER)
+            && let Some(r) = self.rooms.get_mut(&place.room)
+        {
+            r.zones[place.zone].strip.take(HOLDER);
+        }
+    }
+
+    /// `w` at `place` with its column's width; its room gone, in the room
+    /// its monitor shows.
+    fn put_with(&mut self, w: WindowId, place: Place, width: f64) {
+        let room = if self.rooms.contains_key(&place.room) {
+            place.room
+        } else {
+            match self.active.and_then(|m| self.active_room(m)) {
+                Some(r) => r,
+                None => return,
+            }
+        };
+        if let Some(r) = self.rooms.get_mut(&room) {
+            let zone = place.zone.min(r.zones.len() - 1);
+            r.zones[zone].strip.put(w, place.spot, width);
+        }
+    }
+}

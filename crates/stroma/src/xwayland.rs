@@ -468,7 +468,11 @@ impl XwmHandler for App {
     }
 
     fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}
-    fn move_request(&mut self, _: XwmId, _: X11Surface, _: u32) {}
+    fn move_request(&mut self, _: XwmId, window: X11Surface, _: u32) {
+        if let Some(surface) = self.window_of_x11(&window) {
+            self.move_asked(&surface);
+        }
+    }
 
     fn fullscreen_request(&mut self, _: XwmId, window: X11Surface) {
         if let Some(surface) = self.window_of_x11(&window) {
