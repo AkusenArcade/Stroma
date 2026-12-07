@@ -255,6 +255,21 @@ impl XdgShellHandler for App {
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.popup_gone(surface.wl_surface());
     }
+    // Stroma maximizes nothing (its layout does not): the request is
+    // answered with the window as it is. Only once its first configure
+    // has gone: asked before its first commit (GTK 4, a window remembered
+    // maximized), Smithay's own answer made it look configured, so that
+    // commit never placed it and it was never shown.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
         // On the monitor it is on: a monitor of its choice waits for
         // moving windows between monitors.

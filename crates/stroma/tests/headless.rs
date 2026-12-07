@@ -1480,6 +1480,22 @@ fn locked_every_head_hides_the_session() {
     assert_eq!(s.pixel_of("STROMA-2", 640.0, 360.0), ORANGE, "the session back");
 }
 
+/// A window asking to be maximized before its first commit (GTK 4, a
+/// window remembered maximized: Hylki) is placed and shown as any other:
+/// the request answered before that commit had made it look configured,
+/// so it was never placed, never shown, never listed.
+#[test]
+fn a_window_maximized_before_its_first_commit_is_shown() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_heads("1280x720");
+    let _w = s.client(&["--maximized", "--colour", "c06040"]);
+    s.settle();
+    let w = s.windows().into_iter().next().expect("the window listed");
+    assert!(w.rect[2] > 100.0 && w.rect[3] > 100.0, "given a size: {:?}", w.rect);
+    let (x, y) = (w.rect[0] + w.rect[2] / 2.0, w.rect[1] + w.rect[3] / 2.0);
+    assert_eq!(s.pixel_of("STROMA-1", x, y), ORANGE, "drawn");
+}
+
 /// A window asking to be fullscreen before it is shown, as a game does,
 /// covers its whole monitor, the bar over it included, and is told the
 /// monitor's size; the other monitor goes on as it was.

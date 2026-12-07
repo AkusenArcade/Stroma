@@ -770,6 +770,11 @@ fn main() {
             if args.iter().any(|a| a == "--fullscreen") {
                 window.set_fullscreen(None);
             }
+            // Maximized asked before the first commit, as GTK 4 does for a
+            // window remembered maximized (Hylki).
+            if args.iter().any(|a| a == "--maximized") {
+                window.set_maximized();
+            }
             window.commit();
             Shell::Window(window)
         }
