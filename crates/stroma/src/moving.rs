@@ -110,8 +110,10 @@ impl App {
         let monitor = self.heads[head].monitor;
         // The scratchpad shown there draws back to a strip while the
         // window is away from it, so it can land anywhere under it; the
-        // pointer on the strip brings it back, to land in it.
-        let over_pad = match (self.space.pad_shown(), self.space.pad_area(monitor, true)) {
+        // pointer on the strip brings it back, to land in it. Both reach
+        // the screen's edge, so the strip lies inside the whole and a
+        // pointer at the edge does not toggle between them.
+        let over_pad = match (self.space.pad_shown(), self.space.pad_reach(monitor)) {
             (Some(m), Some(area)) if m == monitor => area.contains(p),
             _ => false,
         };

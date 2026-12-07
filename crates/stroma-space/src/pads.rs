@@ -96,6 +96,24 @@ impl Space {
         })
     }
 
+    /// Where a pointer counts as over the scratchpad shown over a monitor,
+    /// as it stands now (whole, or drawn back to its strip): its area
+    /// reaching out to the screen's edges on every side but the inner one.
+    /// The gap between the screen's edge and the scratchpad is the
+    /// scratchpad's: the strip covers it, so if the whole did not, a
+    /// pointer held at the very edge would bring the scratchpad back and
+    /// draw it away again at every motion (Akusen, 2026-12-07).
+    pub fn pad_reach(&self, monitor: MonitorId) -> Option<Rect> {
+        let m = self.monitor(monitor)?;
+        let room = self.room_rect(m.shown()?)?;
+        let area = self.pad_area(monitor, true)?;
+        Some(if m.size.h > m.size.w {
+            Rect::new(room.x, area.y, room.w, room.y + room.h - area.y)
+        } else {
+            Rect::new(room.x, room.y, area.x + area.w - room.x, room.h)
+        })
+    }
+
     /// The scratchpad shown drawn back to a strip at its edge, or whole
     /// again. Whether that changed anything.
     pub fn set_pad_peek(&mut self, on: bool) -> bool {

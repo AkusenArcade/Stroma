@@ -637,6 +637,29 @@ fn a_scratchpad_drawn_back_leaves_a_strip_on_the_screen() {
 }
 
 #[test]
+fn a_pointer_at_the_screens_edge_stays_over_the_scratchpad() {
+    // Akusen, 2026-12-07: held at the very edge while moving a window, the
+    // pointer was on the strip but in the gap left of the whole, and the
+    // scratchpad came and went at every motion.
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    s.toggle_pad(m);
+    let screen = s.room_rect(s.active_room(m).unwrap()).unwrap();
+    let edge = Point { x: screen.x, y: screen.y + screen.h / 2.0 };
+    let whole = s.pad_area(m, true).unwrap();
+    assert!(!whole.contains(edge), "the pad stands a gap in from the edge");
+    s.set_pad_peek(true);
+    let strip = s.pad_reach(m).unwrap();
+    s.set_pad_peek(false);
+    let reach = s.pad_reach(m).unwrap();
+    assert!(strip.contains(edge) && reach.contains(edge));
+    assert!(strip.x >= reach.x && strip.x + strip.w <= reach.x + reach.w, "the strip lies inside the whole");
+    assert_eq!(reach.x + reach.w, whole.x + whole.w, "its inner edge is the pad's");
+}
+
+#[test]
 fn a_scratchpad_and_its_windows_are_a_third_of_the_screen() {
     // Akusen, 2026-12-07: half covered the left of two half-screen windows.
     let (mut s, m) = space();
