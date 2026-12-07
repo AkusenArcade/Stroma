@@ -35,6 +35,15 @@ pub fn scene_size(n: usize) -> (f32, f32) {
     (n.max(1) as f32 * APART, APART)
 }
 
+/// One mode a monitor has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeSpec {
+    pub size: (u32, u32),
+    /// mHz.
+    pub refresh: i32,
+    pub preferred: bool,
+}
+
 /// What a backend says of a screen it drives.
 #[derive(Clone, Debug)]
 pub struct HeadSpec {
@@ -47,12 +56,15 @@ pub struct HeadSpec {
     pub size: (u32, u32),
     /// mHz.
     pub refresh: i32,
+    /// Every mode the monitor has (a terminal's); none but the one it runs
+    /// at for Stroma's own screens.
+    pub modes: Vec<ModeSpec>,
 }
 
 impl HeadSpec {
     /// A screen of Stroma's own (nested, headless): STROMA-`n`.
     pub fn virtual_screen(n: usize, size: (u32, u32)) -> HeadSpec {
-        HeadSpec { name: format!("STROMA-{n}"), make: "Stroma".into(), model: "virtual".into(), physical: (0, 0), size, refresh: 60_000 }
+        HeadSpec { name: format!("STROMA-{n}"), make: "Stroma".into(), model: "virtual".into(), physical: (0, 0), size, refresh: 60_000, modes: Vec::new() }
     }
 }
 
@@ -68,6 +80,12 @@ pub struct Head {
     pub at: (i32, i32),
     pub size: (u32, u32),
     pub refresh: i32,
+    /// Every mode its monitor has: none but `size` at `refresh` where the
+    /// backend does not say.
+    pub modes: Vec<ModeSpec>,
+    /// The mode its config asked, as last told to the backend: asked
+    /// again only when the config says another.
+    pub mode_asked: Option<Option<stroma_config::ModeAsked>>,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -184,6 +202,8 @@ impl App {
             at: (0, 0),
             size: spec.size,
             refresh: spec.refresh,
+            modes: spec.modes,
+            mode_asked: None,
             target,
             origin,
             camera,
@@ -307,8 +327,47 @@ impl App {
         self.arrange();
         self.place_cursor();
         self.apply_vrr();
+        self.apply_modes();
         self.layers_dirty = true;
         self.backend.redraw();
+    }
+
+    /// Each head's mode as its monitor's config asks it, told to the
+    /// terminal when the config says another than it last did: a mode
+    /// chosen through wlr-output-management stays until then.
+    pub fn apply_modes(&mut self) {
+        let mut told = Vec::new();
+        for h in &mut self.heads {
+            let asked = self.config.config().monitors.iter().find(|m| m.name == h.name).and_then(stroma_config::MonitorConfig::mode_asked);
+            if h.mode_asked != Some(asked) {
+                h.mode_asked = Some(asked);
+                told.push((h.name.clone(), asked));
+            }
+        }
+        if let crate::backend::Backend::Tty(t) = &mut self.backend {
+            for (name, asked) in told {
+                t.want_mode(&name, asked);
+            }
+        }
+    }
+
+    /// A mode waiting on a terminal's monitor switched to, its head made
+    /// that size and refresh: before a frame, which is the one that sets it.
+    pub fn switch_modes(&mut self) {
+        loop {
+            let crate::backend::Backend::Tty(t) = &mut self.backend else { return };
+            let Some(screen) = t.switch_mode(&self.renderer) else { return };
+            let Some(i) = self.heads.iter().position(|h| h.name == screen.name) else { continue };
+            self.heads[i].refresh = screen.refresh_mhz;
+            self.heads[i].modes = screen.modes.clone();
+            self.heads[i].pending = true;
+            if self.heads[i].size == screen.size {
+                self.heads[i].set_mode();
+                self.outputs_changed();
+            } else {
+                self.resize_head(i, screen.size);
+            }
+        }
     }
 
     /// Each head's variable refresh as its monitor's config says: on, off,

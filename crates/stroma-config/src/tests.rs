@@ -94,6 +94,23 @@ fn modes_and_monitors_are_read() {
 }
 
 #[test]
+fn a_monitor_mode_is_read_and_a_wrong_one_refused() {
+    use crate::ModeAsked;
+    assert_eq!(ModeAsked::parse("2560x1440@143.912"), Some(ModeAsked { size: (2560, 1440), refresh: Some(143_912) }));
+    assert_eq!(ModeAsked::parse("1920x1080"), Some(ModeAsked { size: (1920, 1080), refresh: None }));
+    for wrong in ["1920", "1920x", "x1080", "0x1080", "1920x1080@", "1920x1080@fast", "1920x1080@0"] {
+        assert_eq!(ModeAsked::parse(wrong), None, "{wrong}");
+    }
+    let d = Dir::new("monitor-mode");
+    d.write("bioma-monitors.toml", "[[monitor]]\nname = \"DP-1\"\nmode = \"3440x1440@100\"\n");
+    let p = d.write("config.toml", "include = [\"bioma-monitors.toml\"]\n[[monitor]]\nname = \"DP-1\"\nvrr = \"on\"\n");
+    let c = load(&p).unwrap().config;
+    assert_eq!(c.monitors[0].mode_asked(), Some(ModeAsked { size: (3440, 1440), refresh: Some(100_000) }), "joined key by key");
+    let p = d.write("config.toml", "[[monitor]]\nname = \"DP-1\"\nmode = \"fast\"\n");
+    assert!(load(&p).unwrap_err().contains("monitor DP-1: mode `fast`"));
+}
+
+#[test]
 fn rooms_and_rules_read_and_match() {
     let dir = std::env::temp_dir().join(format!("stroma-config-rules-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -559,6 +559,7 @@ impl App {
         } else {
             self.arrange();
             self.apply_vrr();
+            self.apply_modes();
         }
         log::info!("config reloaded");
     }
@@ -2601,6 +2602,7 @@ impl App {
     /// frame, and the loop goes back to sleep.
     pub fn frame(&mut self) {
         let now = Instant::now();
+        self.switch_modes();
         self.sweep_closing(now);
         let mut motion = self.scene.advance(now, 1.0);
         // The overview drawing back or coming in: every head with it.

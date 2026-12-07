@@ -292,6 +292,12 @@ Progress (2026-12-01):
 - Variable refresh per monitor: `vrr = "off" | "on" | "fullscreen"` in a
   `[[monitor]]` table; on a terminal the CRTC's `VRR_ENABLED`, set between
   flips, where the connector says `vrr_capable`.
+- A monitor's mode: `mode = "WIDTHxHEIGHT[@HZ]"` in its `[[monitor]]`
+  table (Bioma's MONITORS page writes the refresh), else its preferred
+  mode; changed between flips, the head resized when the size changes.
+  wlr-output-management lists every mode a monitor has and takes a
+  configuration that changes modes alone; that choice stays until the
+  config asks another.
 - The session: `stroma --session` (a terminal's Stroma that tells systemd
   and D-Bus its WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP before its startup
   programs, and takes them back at its end); `scripts/stroma-session`

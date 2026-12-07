@@ -321,6 +321,54 @@ pub struct MonitorConfig {
     /// (Bioma's MONITORS page writes it). Without one, right of the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[i32; 2]>,
+    /// The mode it runs at, `"WIDTHxHEIGHT"` or `"WIDTHxHEIGHT@HZ"`
+    /// (`"2560x1440@143.912"`; Bioma's MONITORS page writes it): of the
+    /// monitor's own modes of that size, the one nearest that refresh, or
+    /// the fastest. Without one, or with a size it does not have, its
+    /// preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// A monitor's mode as its config asks it: a size, and a refresh in mHz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeAsked {
+    pub size: (u32, u32),
+    pub refresh: Option<i32>,
+}
+
+impl ModeAsked {
+    /// `"2560x1440"` or `"2560x1440@143.912"`.
+    pub fn parse(text: &str) -> Option<ModeAsked> {
+        let (size, hz) = match text.trim().split_once('@') {
+            Some((s, r)) => (s, Some(r)),
+            None => (text.trim(), None),
+        };
+        let (w, h) = size.split_once('x')?;
+        let size = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+        if size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let refresh = match hz {
+            Some(r) => {
+                let hz = r.trim().parse::<f64>().ok()?;
+                if !(hz > 0.0 && hz < 1000.0) {
+                    return None;
+                }
+                Some((hz * 1000.0).round() as i32)
+            }
+            None => None,
+        };
+        Some(ModeAsked { size, refresh })
+    }
+}
+
+impl MonitorConfig {
+    /// The mode asked, where one is (and is well written: `load` refuses
+    /// one that is not).
+    pub fn mode_asked(&self) -> Option<ModeAsked> {
+        self.mode.as_deref().and_then(ModeAsked::parse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -564,6 +612,13 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     // the first stood.
     config.rooms = last_by_name(std::mem::take(&mut config.rooms), |r| r.name.clone());
     config.monitors = last_by_name(std::mem::take(&mut config.monitors), |m| m.name.clone());
+    for m in &config.monitors {
+        if let Some(mode) = &m.mode
+            && ModeAsked::parse(mode).is_none()
+        {
+            return Err(format!("monitor {}: mode `{mode}`: expected \"WIDTHxHEIGHT\" or \"WIDTHxHEIGHT@HZ\"", m.name));
+        }
+    }
     // A rule that cannot match is a mistake to say now, not a rule
     // silently never taken.
     for (n, r) in config.rules.iter().enumerate() {

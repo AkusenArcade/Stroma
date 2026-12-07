@@ -166,7 +166,8 @@ fn run(o: Options) -> Result<(), String> {
     let headless = o.headless.is_some();
     let (backend, heads) = match (o.headless, seat) {
         (_, Some(seat)) => {
-            let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer)?;
+            let asked = config.config().monitors.iter().filter_map(|m| Some((m.name.clone(), m.mode_asked()?))).collect();
+            let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer, asked)?;
             let specs = tty.screens().iter().map(backend::tty::Screen::spec).collect();
             (backend::Backend::Tty(Box::new(tty)), specs)
         }

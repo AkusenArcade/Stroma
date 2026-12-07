@@ -4,8 +4,8 @@
 //! libinput reads the keyboard and the pointer.
 //!
 //! Every connected monitor is driven (or `STROMA_OUTPUT` alone, a
-//! connector's name: `DP-1`, `HDMI-A-1`), at its preferred mode, on a CRTC
-//! of its own; plugged in and out while Stroma runs, it comes and goes.
+//! connector's name: `DP-1`, `HDMI-A-1`), at the mode its config asks
+//! (`[[monitor]] mode`) or else its preferred one, on a CRTC of its own; plugged in and out while Stroma runs, it comes and goes.
 //! Frames are drawn by Genoma into each monitor's own buffers (GBM, in a
 //! format and modifier both the display engine and the renderer take) and
 //! flipped at that monitor's vertical blank; its next is drawn once its last
@@ -47,6 +47,8 @@ use smithay::{
     utils::DeviceFd,
 };
 use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
+use smithay::reexports::drm::control::Mode;
+use stroma_config::ModeAsked;
 use stroma_ipc::Input;
 
 use crate::{App, backend::Backend};
@@ -61,6 +63,10 @@ pub struct Screen {
     pub physical: (i32, i32),
     pub size: (u32, u32),
     pub refresh: Duration,
+    /// mHz, exactly (`refresh` is its period).
+    pub refresh_mhz: i32,
+    /// Every mode the monitor has.
+    pub modes: Vec<crate::heads::ModeSpec>,
 }
 
 impl Screen {
@@ -71,7 +77,8 @@ impl Screen {
             model: self.model.clone(),
             physical: self.physical,
             size: self.size,
-            refresh: (1000.0 / self.refresh.as_secs_f64()).round() as i32,
+            refresh: self.refresh_mhz,
+            modes: self.modes.clone(),
         }
     }
 }
@@ -137,6 +144,11 @@ struct Out {
     /// Powered off (`power-monitors off`): its CRTC disabled, nothing drawn
     /// until the monitors are powered on.
     dark: bool,
+    /// Its modes, the one it runs at, and one asked for it, set before its
+    /// next frame (not while a flip waits).
+    modes: Vec<Mode>,
+    mode: Mode,
+    mode_wanted: Option<Mode>,
 }
 
 impl Out {
@@ -167,6 +179,9 @@ pub struct Tty {
     cursor_size: Option<(u32, u32)>,
     /// The monitors are on (not powered off by `power-monitors off`).
     powered: bool,
+    /// Each monitor's mode as its config asks it: what a monitor plugged in
+    /// is driven at.
+    asked: HashMap<String, ModeAsked>,
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -199,7 +214,8 @@ impl Fence for FrameFence {
 }
 
 impl Tty {
-    pub fn open(events: &LoopHandle<'static, App>, mut seat: Seat, renderer: &genoma_render::Renderer) -> Result<Tty, String> {
+    /// `asked`: each monitor's mode as its config asks it.
+    pub fn open(events: &LoopHandle<'static, App>, mut seat: Seat, renderer: &genoma_render::Renderer, asked: HashMap<String, ModeAsked>) -> Result<Tty, String> {
         let fd = seat
             .session
             .open(&seat.card, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
@@ -373,6 +389,7 @@ impl Tty {
             drawn,
             cursor_size: None,
             powered: true,
+            asked,
         };
         if std::env::var_os("STROMA_SOFTWARE_CURSOR").is_none() {
             use smithay::reexports::drm::{Device as _, DriverCapability};
@@ -426,11 +443,12 @@ impl Tty {
         (added, gone)
     }
 
-    /// A connected monitor driven: a free CRTC, its preferred mode, plain
-    /// colour, buffers both the display engine and the renderer take.
+    /// A connected monitor driven: a free CRTC, the mode its config asks
+    /// (else its preferred one), plain colour, buffers both the display
+    /// engine and the renderer take.
     fn drive(&mut self, conn: &connector::Info) -> Result<Out, String> {
         let used: Vec<crtc::Handle> = self.outs.iter().map(|o| o.crtc).collect();
-        let mode = *conn.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&conn.modes()[0]);
+        let mode = chosen(conn.modes(), self.asked.get(&name_of(conn)).copied());
         let crtc = crtc_for(&self.drm, conn, &used).ok_or("no CRTC free for it")?;
         plain_colour(&self.drm, crtc, conn.handle());
         let drm_surface = self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
@@ -445,9 +463,11 @@ impl Tty {
             model: "Unknown".into(),
             physical: (pw as i32, ph as i32),
             size: (u32::from(w), u32::from(h)),
-            refresh: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
+            refresh: period(&mode),
+            refresh_mhz: mhz(&mode),
+            modes: specs(conn.modes()),
         };
-        log::info!("{}: {}x{} at {} Hz", screen.name, w, h, mode.vrefresh());
+        log::info!("{}: {}x{} at {:.3} Hz", screen.name, w, h, f64::from(mhz(&mode)) / 1000.0);
         let vrr_capable = property_value(&self.drm, conn.handle(), "vrr_capable") == Some(1);
         let vrr_on = property_value(&self.drm, crtc, "VRR_ENABLED") == Some(1);
         log::info!("{}: variable refresh {}", name_of(conn), if vrr_capable { "possible" } else { "not possible" });
@@ -466,7 +486,56 @@ impl Tty {
             vrr_on,
             vrr_wanted: false,
             dark: false,
+            modes: conn.modes().to_vec(),
+            mode,
+            mode_wanted: None,
         })
+    }
+
+    /// A monitor's mode as its config asks it (None: its preferred one);
+    /// set before its next frame, by `switch_mode`.
+    pub fn want_mode(&mut self, name: &str, asked: Option<ModeAsked>) {
+        match asked {
+            Some(a) => self.asked.insert(name.to_owned(), a),
+            None => self.asked.remove(name),
+        };
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return };
+        let mode = chosen(&o.modes, asked);
+        o.mode_wanted = (mode != o.mode).then_some(mode);
+        if o.mode_wanted.is_some() {
+            self.wanted = true;
+        }
+    }
+
+    /// The first monitor with a mode waiting and no frame in flight
+    /// switched to it, its next frame the one that sets it: the monitor as
+    /// it now is. Buffers of another size are made again, and the
+    /// renderer's copies of the old ones let go.
+    pub fn switch_mode(&mut self, renderer: &genoma_render::Renderer) -> Option<Screen> {
+        if !self.active {
+            return None;
+        }
+        let o = self.outs.iter_mut().find(|o| o.mode_wanted.is_some() && o.free() && !o.dark)?;
+        let mode = o.mode_wanted.take()?;
+        if let Err(e) = o.surface.use_mode(mode) {
+            log::warn!("{}: mode {}x{} at {:.3} Hz refused ({e})", o.screen.name, mode.size().0, mode.size().1, f64::from(mhz(&mode)) / 1000.0);
+            return None;
+        }
+        let (w, h) = mode.size();
+        let size = (u32::from(w), u32::from(h));
+        if size != o.screen.size {
+            for (_, k) in o.kept.drain() {
+                renderer.forget_target(k);
+            }
+            o.cursor_shape = None;
+        }
+        o.mode = mode;
+        o.screen.size = size;
+        o.screen.refresh = period(&mode);
+        o.screen.refresh_mhz = mhz(&mode);
+        log::info!("{}: now {}x{} at {:.3} Hz", o.screen.name, w, h, f64::from(o.screen.refresh_mhz) / 1000.0);
+        self.wanted = true;
+        Some(o.screen.clone())
     }
 
     /// Variable refresh asked on or off for a monitor; set before its
@@ -778,6 +847,44 @@ fn set_vrr(o: &mut Out) {
 
 /// A connector's name as the kernel and the other compositors say it:
 /// `DP-1`, `HDMI-A-1`, `eDP-1`.
+/// A mode's refresh in mHz, exactly (DRM's own `vrefresh` is whole Hz).
+fn mhz(mode: &Mode) -> i32 {
+    smithay::output::Mode::from(*mode).refresh
+}
+
+fn period(mode: &Mode) -> Duration {
+    Duration::from_secs_f64(1000.0 / f64::from(mhz(mode).max(1)))
+}
+
+fn specs(modes: &[Mode]) -> Vec<crate::heads::ModeSpec> {
+    modes
+        .iter()
+        .map(|m| crate::heads::ModeSpec {
+            size: (u32::from(m.size().0), u32::from(m.size().1)),
+            refresh: mhz(m),
+            preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED),
+        })
+        .collect()
+}
+
+/// The mode to drive: of those of the size asked, the one nearest the
+/// refresh asked, else the fastest (the preferred one when it is of that
+/// size and no refresh is asked); else the preferred mode.
+fn chosen(modes: &[Mode], asked: Option<ModeAsked>) -> Mode {
+    let preferred = *modes.iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&modes[0]);
+    let Some(a) = asked else { return preferred };
+    let sized: Vec<&Mode> = modes.iter().filter(|m| (u32::from(m.size().0), u32::from(m.size().1)) == a.size).collect();
+    if sized.is_empty() {
+        log::warn!("no {}x{} mode: the preferred one instead", a.size.0, a.size.1);
+        return preferred;
+    }
+    match a.refresh {
+        Some(r) => **sized.iter().min_by_key(|m| (mhz(m) - r).abs()).unwrap_or(&sized[0]),
+        None if sized.contains(&&preferred) => preferred,
+        None => **sized.iter().max_by_key(|m| mhz(m)).unwrap_or(&sized[0]),
+    }
+}
+
 fn name_of(c: &connector::Info) -> String {
     format!("{}-{}", c.interface().as_str(), c.interface_id())
 }
