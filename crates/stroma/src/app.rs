@@ -2454,7 +2454,14 @@ impl App {
         }
         let crossing = self.crossing_over(head);
         if crossing.is_empty() {
-            list.append(scene.shifted(o.0, o.1));
+            let mut shown = scene.shifted(o.0, o.1);
+            // The scratchpad's lens bends what is under it: the scene
+            // gives it only what the scene draws, so the wallpaper and the
+            // shell under it are added, from what the frame holds so far.
+            if self.config.config().scratchpad.glass == stroma_config::PadGlass::Lens && self.pad_plate_on(head).is_some() {
+                lens_reads_the_frame(&mut shown, list);
+            }
+            list.append(shown);
         } else {
             list.append(scene.clone().shifted(o.0, o.1));
             for (shift, cut) in crossing {
@@ -2933,3 +2940,31 @@ fn session_target(verb: &str) {
         Err(e) => log::warn!("stroma-session.target: {e}"),
     }
 }
+
+/// Each shader of `scene` that reads what is under it (the scratchpad's
+/// lens) given, under what the scene drew there, what `below` (the frame
+/// so far: the ground, the wallpaper, the shell's lower layers) holds in
+/// the same area: the scene sees only its own nodes, and a lens over the
+/// wallpaper alone bent nothing (Akusen, 2026-12-07). Its group is named
+/// anew by what it now holds.
+pub(crate) fn lens_reads_the_frame(scene: &mut genoma_render::DrawList, below: &genoma_render::DrawList) {
+    use std::hash::{Hash, Hasher};
+    for sh in &mut scene.shaders {
+        let Some((key, at)) = sh.backdrop else { continue };
+        let Some(g) = scene.groups.iter_mut().find(|g| g.key == key && !g.live) else { continue };
+        let b = g.bounds;
+        let (x0, y0) = (b[0].max(0.0), b[1].max(0.0));
+        let (x1, y1) = (b[2].max(x0), b[3].max(y0));
+        let mut under = below.within([x0 as u32, y0 as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32]);
+        under.split();
+        under.append(std::mem::take(&mut g.list));
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("lens under the frame", under.fingerprint(), b.map(f32::to_bits)).hash(&mut h);
+        let renamed = h.finish() | (1 << 63);
+        g.list = under;
+        g.key = renamed;
+        sh.backdrop = Some((renamed, at));
+    }
+}
+
+

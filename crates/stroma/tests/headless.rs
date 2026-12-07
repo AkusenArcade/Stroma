@@ -2138,6 +2138,47 @@ fn the_scratchpad_comes_in_from_the_left_over_the_room() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
 }
 
+/// The scratchpad's lens bends the wallpaper under it, not only the
+/// windows: over vertical stripes, near its right edge the stripes are
+/// moved, where the frost-less glass would let them through straight
+/// (Akusen, 2026-12-07: "il glass del pannello scratchpad non distorce il
+/// wallpaper").
+#[test]
+fn the_scratchpads_lens_bends_the_wallpaper() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[scratchpad]\nglass = \"lens\"\n".into()));
+    let mut s = Stroma::start();
+    let _wall = s.client(&["--wallpaper", "--stripes", "6"]);
+    s.settle();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    let id = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    let place = s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let shot = s.dir.join("lens.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let p = image::open(&shot).unwrap().to_rgb8();
+    // The band between the window's right edge and the plate's, where the
+    // lens bends most: black and white stripes bent through its colours'
+    // parting come out coloured; let through straight, only tinted, they
+    // stay grey (0 of 1950 such pixels before the fix, 1398 after).
+    let right = (place[0] + place[2]) as u32;
+    let (mut coloured, mut all) = (0, 0);
+    for y in (200..800).step_by(4) {
+        for x in right + 2..right + 15 {
+            let px = p.get_pixel(x, y).0;
+            all += 1;
+            if px.iter().max().unwrap() - px.iter().min().unwrap() > 60 {
+                coloured += 1;
+            }
+        }
+    }
+    assert!(coloured * 4 > all, "the stripes under the lens's rim not bent: {coloured} of {all} coloured");
+}
+
 /// The pointer moved into a screen's top left corner opens the overview;
 /// told again where it is there, nothing more happens; Escape leaves.
 #[test]

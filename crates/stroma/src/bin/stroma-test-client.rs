@@ -302,6 +302,9 @@ struct Client {
     seats: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
     clear: bool,
+    /// `--stripes N`: black and white stripes N pixels wide across the
+    /// picture, for what bends it to show.
+    stripes: Option<u32>,
     fixed: Option<(u32, u32)>,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
@@ -796,6 +799,7 @@ fn main() {
         seats,
         pointer: None,
         clear: args.iter().any(|a| a == "--clear"),
+        stripes: value("--stripes").and_then(|n| n.parse().ok()),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
         rooms: Vec::new(),
@@ -908,6 +912,13 @@ impl Client {
             let n = filled.min(canvas.len() - filled);
             canvas.copy_within(..n, filled);
             filled += n;
+        }
+        if let Some(n) = self.stripes.filter(|n| *n > 0) {
+            for (i, px) in canvas.chunks_exact_mut(4).enumerate() {
+                let x = i as u32 % w;
+                let v = if (x / n).is_multiple_of(2) { 0 } else { 0xff };
+                px.copy_from_slice(&[v, v, v, 0xff]);
+            }
         }
         let surface = self.shell.wl_surface();
         if let Some(effect) = &self.blur {
