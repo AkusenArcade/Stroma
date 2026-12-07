@@ -2583,7 +2583,10 @@ impl App {
         // draws its frames (Genoma's `draw_into` on a GBM buffer), so a
         // picture of what the monitor was sent can be set beside what it
         // shows.
-        let rgba = if let Some(f) = self.heads[head].into.as_mut().and_then(|i| i.last_frame()) {
+        // The terminal's last frame is the panel's, turned as it stands:
+        // a screenshot is upright, so one of a turned panel is drawn anew.
+        let upright = self.heads[head].turn() == 0;
+        let rgba = if let Some(f) = self.heads[head].into.as_mut().filter(|_| upright).and_then(|i| i.last_frame()) {
             f
         } else if std::env::var_os("STROMA_SHOT_INTO").is_some() || matches!(self.backend, Backend::Tty(_)) {
             self.shot_into(w, h, list)?
@@ -2613,7 +2616,10 @@ impl App {
         let list = self.composed(head, cursor);
         let pace = &mut self.heads[head].pace;
         pace.compose = pace.compose.max(started.elapsed());
-        let (w, h) = self.heads[head].pixels();
+        // Onto the panel as it stands: composed upright, turned there.
+        let mut list = list;
+        list.turn = self.heads[head].turn();
+        let (w, h) = self.heads[head].mode;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();
         let tell = move || {

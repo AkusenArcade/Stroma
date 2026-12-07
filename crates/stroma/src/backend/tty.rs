@@ -921,11 +921,13 @@ fn touch_slot(slot: smithay::backend::input::TouchSlot) -> u32 {
 }
 
 impl App {
-    /// A point of a touch screen (0 to 2¹⁶ either way) on its head.
+    /// A point of a touch screen (0 to 2¹⁶ either way, across the panel
+    /// as it stands) on its head: turned upright, then over its layout.
     fn on_touch_head(&self, x: f64, y: f64) -> (f64, f64) {
         let h = &self.heads[self.touch_head()];
         let (w, ht) = (f64::from(h.size.0), f64::from(h.size.1));
-        (f64::from(h.at.0) + x / 65536.0 * w, f64::from(h.at.1) + y / 65536.0 * ht)
+        let (u, v) = crate::heads::upright_point(h.turn(), (x / 65536.0, y / 65536.0));
+        (f64::from(h.at.0) + u * w, f64::from(h.at.1) + v * ht)
     }
 
     /// An event of libinput's, as Stroma's own input.

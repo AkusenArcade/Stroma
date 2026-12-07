@@ -307,6 +307,12 @@ pub struct MonitorConfig {
     /// Whether the screen stands upright: independent of `axis`.
     #[serde(default)]
     pub vertical: bool,
+    /// How the panel stands, as niri and wl_output name it: `"normal"`,
+    /// `"90"`, `"180"`, `"270"` (the picture turned counter-clockwise that
+    /// much on the panel), or `"flipped"`, `"flipped-90"` … (left for right
+    /// first). A panel turned clockwise to stand upright takes `"90"`.
+    #[serde(default, skip_serializing_if = "Transform::is_normal")]
+    pub transform: Transform,
     /// The axis its rooms scroll along.
     #[serde(default)]
     pub axis: Axis,
@@ -368,6 +374,38 @@ impl MonitorConfig {
     /// one that is not).
     pub fn mode_asked(&self) -> Option<ModeAsked> {
         self.mode.as_deref().and_then(ModeAsked::parse)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Transform {
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "90")]
+    _90,
+    #[serde(rename = "180")]
+    _180,
+    #[serde(rename = "270")]
+    _270,
+    #[serde(rename = "flipped")]
+    Flipped,
+    #[serde(rename = "flipped-90")]
+    Flipped90,
+    #[serde(rename = "flipped-180")]
+    Flipped180,
+    #[serde(rename = "flipped-270")]
+    Flipped270,
+}
+
+impl Transform {
+    pub fn is_normal(&self) -> bool {
+        *self == Transform::Normal
+    }
+
+    /// wl_output's number for it, 0 to 7.
+    pub fn number(self) -> u8 {
+        self as u8
     }
 }
 

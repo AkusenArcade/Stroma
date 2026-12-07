@@ -211,7 +211,9 @@ impl App {
             return false;
         }
         let head = self.pointer_head();
-        let shape = self.cursor.on_plane(self.heads[head].scale);
+        // On a panel standing turned, drawn with the frame: the plane's
+        // picture and place would have to be turned too.
+        let shape = if self.heads[head].transform == smithay::utils::Transform::Normal { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
         let names: Vec<(String, (i32, i32))> = self
             .heads
             .iter()

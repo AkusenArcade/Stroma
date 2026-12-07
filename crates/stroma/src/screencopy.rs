@@ -43,16 +43,24 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
         let (frame, rect, cursor, output) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
-                let (w, h) = app.heads[head].pixels();
+                // The panel's buffer, as it stands: a client turns it by
+                // the output's transform (grim does).
+                let (w, h) = app.heads[head].mode;
                 (frame, [0, 0, w, h], overlay_cursor != 0, head)
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
-                let (w, h) = app.heads[head].pixels();
-                // Asked in logical units, copied in the screen's pixels.
+                let (w, h) = app.heads[head].mode;
+                // Asked in logical units, copied in the panel's pixels:
+                // scaled, then turned as the panel stands.
                 let s = app.heads[head].scale;
-                let px = |v: i32| (f64::from(v) * s).round() as i32;
-                let (x, y, width, height) = (px(x), px(y), px(width), px(height));
+                let px = |v: i32| (f64::from(v) * s).round() as f32;
+                let (up_w, up_h) = app.heads[head].pixels();
+                let m = genoma_render::turn_matrix(app.heads[head].turn(), [up_w as f32, up_h as f32]);
+                let at = |p: [f32; 2]| [m[0][0] * p[0] + m[0][1] * p[1] + m[0][3], m[1][0] * p[0] + m[1][1] * p[1] + m[1][3]];
+                let (a, b) = (at([px(x), px(y)]), at([px(x + width), px(y + height)]));
+                let (x, y) = (a[0].min(b[0]).round() as i32, a[1].min(b[1]).round() as i32);
+                let (width, height) = ((a[0] - b[0]).abs().round() as i32, (a[1] - b[1]).abs().round() as i32);
                 // Inside the screen, whatever was asked.
                 let (x0, y0) = (x.clamp(0, w as i32) as u32, y.clamp(0, h as i32) as u32);
                 let (x1, y1) = ((x + width).clamp(0, w as i32) as u32, (y + height).clamp(0, h as i32) as u32);
@@ -105,10 +113,11 @@ impl App {
     /// XRGB (BGRX bytes).
     fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
         let head = head.min(self.heads.len() - 1);
-        let (w, h) = self.heads[head].pixels();
+        let (w, h) = self.heads[head].mode;
         self.lay_out_windows();
         self.scene.begin_parts();
-        let list = self.composed(head, cursor);
+        let mut list = self.composed(head, cursor);
+        list.turn = self.heads[head].turn();
         self.scene.end_parts();
         let _ = h;
         let rgba = self.renderer.snapshot(w, h, list)?;

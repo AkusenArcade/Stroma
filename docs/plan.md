@@ -239,7 +239,25 @@ Progress (2026-12-01):
     motion; `surfaces.rs` divides Xwayland's pictures and subsurface
     offsets by it; XSETTINGS tell 96 × scale dpi and the cursor at size
     × scale; a change re-asks every X11 window's size. Test
-    `x11_on_a_scaled_head_works_in_its_pixels`. As first scoped:
+    `x11_on_a_scaled_head_works_in_its_pixels`.
+    (6) done: `[[monitor]] transform` (niri's names: "normal", "90",
+    "180", "270", "flipped", "flipped-90" …; wl_output's meaning,
+    counter-clockwise). Genoma's `DrawList::turn` (da25f89): a list
+    composed upright drawn whole in a canvas (frost, damage as ever) and
+    turned onto the target, in every drawing path; a GPU test checks the
+    eight turns pixel for pixel. Stroma composes upright at `pixels()`,
+    turns the panel's frames and screencopy (the panel's buffer, which
+    grim turns back by the output's transform); casts and `stroma msg
+    screenshot` stay upright. Touch undone through the turn; no cursor
+    plane on a turned panel (drawn with the frame); no buffer transform
+    suggested to clients (Stroma does not turn pictures back);
+    wlr-output-management tells the transform. Tests
+    `a_turned_head_is_laid_out_and_seen_upright` (grim included),
+    `a_touch_on_a_turned_panel_lands_upright`.
+    Then: Bioma's MONITORS writes `scale` for Stroma (0120619); a rotation
+    control is on no compositor's page yet (Bioma only reads a transform):
+    a new row, his design call. `vertical` in `[[monitor]]` is read by
+    nothing. As first scoped:
     Smithay's per-client scale
     (`ClientCompositorState::set_client_scale`) on Xwayland's client, the
     largest head scale, set at start and when a scale changes; X11's

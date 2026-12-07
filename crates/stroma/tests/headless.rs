@@ -1391,6 +1391,35 @@ fn a_scaled_head_is_drawn_at_its_pixels_and_tells_its_surfaces() {
     bar.wait_for("preferred scale 2", Duration::from_secs(5));
 }
 
+/// A monitor standing on its side (`transform = "90"`): its layout is
+/// upright (1080 × 1920 for a 1920 × 1080 panel), a bar at its top is at
+/// the top of a screenshot, and grim, which turns what screencopy gives by
+/// the output's transform, sees the same.
+#[test]
+fn a_turned_head_is_laid_out_and_seen_upright() {
+    const GREEN: [u8; 3] = [0x20, 0xa0, 0x40];
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\ntransform = \"90\"\n".into()));
+    let mut s = Stroma::start();
+    assert_eq!(s.monitors()[0].size, [1080.0, 1920.0]);
+    let _bar = s.client(&["--bar", "40", "--zone", "0", "--colour", "20a040"]);
+    s.settle();
+    let shot = s.dir.join("turned.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let p = image::open(&shot).unwrap().to_rgb8();
+    assert_eq!(p.dimensions(), (1080, 1920));
+    assert_eq!(p.get_pixel(540, 20).0, GREEN);
+    assert_ne!(p.get_pixel(540, 60).0, GREEN);
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: the screencopy half skipped");
+        return;
+    }
+    let g = grim_shot(&s, false);
+    assert_eq!(g.dimensions(), (1080, 1920), "grim turned the panel's buffer upright");
+    assert_eq!(g.get_pixel(540, 20).0, GREEN);
+    assert_ne!(g.get_pixel(540, 60).0, GREEN);
+    assert_ne!(g.get_pixel(20, 540).0, GREEN, "not on its side");
+}
+
 /// A layer surface naming no output goes on the screen the pointer is on,
 /// placed by its anchors there, and the pointer finds it.
 #[test]

@@ -207,7 +207,14 @@ impl FractionalScaleHandler for App {
 /// screen alone (wl_surface's enter and leave) and the scale to draw at
 /// (wp-fractional-scale's, and wl_surface's preferred buffer scale, its
 /// whole number above). Each is sent only when it changed.
+///
+/// No transform is suggested for buffers (`transform` is not told on): a
+/// buffer drawn turned (`buffer_transform`) would be shown as it is, as
+/// Stroma does not turn pictures back. The panel's turn is Stroma's, on
+/// the whole frame.
 pub fn tell_screen(root: &WlSurface, output: &smithay::output::Output, all: &[smithay::output::Output], scale: f64, transform: smithay::utils::Transform) {
+    let _ = transform;
+    let transform = smithay::utils::Transform::Normal;
     use smithay::wayland::compositor::{TraversalAction, send_surface_state, with_surface_tree_downward};
     with_surface_tree_downward(
         root,

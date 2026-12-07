@@ -138,9 +138,16 @@ impl Head {
         (x - f64::from(self.at.0), y - f64::from(self.at.1))
     }
 
-    /// The pixels its frames are drawn at: its mode, turned as it stands.
+    /// The pixels its frames are composed at: its mode, turned as it
+    /// stands (upright). They are drawn onto the panel turned back
+    /// (`turn`), at its mode.
     pub fn pixels(&self) -> (u32, u32) {
         turned(self.mode, self.transform)
+    }
+
+    /// How its frames are turned onto its panel (Genoma's `DrawList::turn`).
+    pub fn turn(&self) -> u8 {
+        turn_of(self.transform)
     }
 
     /// Its size in the layout from its mode, scale and transform.
@@ -170,6 +177,49 @@ fn turned(size: (u32, u32), transform: Transform) -> (u32, u32) {
     match transform {
         Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => (size.1, size.0),
         _ => size,
+    }
+}
+
+/// How a monitor's panel stands, as its config says (`transform`).
+pub fn transform_of(config: &stroma_config::Config, name: &str) -> Transform {
+    use stroma_config::Transform as T;
+    match config.monitors.iter().find(|m| m.name == name).map_or(T::Normal, |m| m.transform) {
+        T::Normal => Transform::Normal,
+        T::_90 => Transform::_90,
+        T::_180 => Transform::_180,
+        T::_270 => Transform::_270,
+        T::Flipped => Transform::Flipped,
+        T::Flipped90 => Transform::Flipped90,
+        T::Flipped180 => Transform::Flipped180,
+        T::Flipped270 => Transform::Flipped270,
+    }
+}
+
+/// A point across a panel turned by `turn`, 0 to 1 either way, where it
+/// is in the upright picture, 0 to 1: the turn undone.
+pub fn upright_point(turn: u8, (u, v): (f64, f64)) -> (f64, f64) {
+    // The turn takes the unit square onto itself: x' = a x + b y + c,
+    // y' = d x + e y + f, a quarter turn or a flip, undone by its inverse.
+    let m = genoma_render::turn_matrix(turn, [1.0, 1.0]);
+    let (a, b, c) = (f64::from(m[0][0]), f64::from(m[0][1]), f64::from(m[0][3]));
+    let (d, e, f) = (f64::from(m[1][0]), f64::from(m[1][1]), f64::from(m[1][3]));
+    let det = a * e - b * d;
+    let (px, py) = (u - c, v - f);
+    ((e * px - b * py) / det, (a * py - d * px) / det)
+}
+
+/// wl_output's number for a transform, as Genoma's `DrawList::turn` takes
+/// it.
+pub fn turn_of(t: Transform) -> u8 {
+    match t {
+        Transform::Normal => 0,
+        Transform::_90 => 1,
+        Transform::_180 => 2,
+        Transform::_270 => 3,
+        Transform::Flipped => 4,
+        Transform::Flipped90 => 5,
+        Transform::Flipped180 => 6,
+        Transform::Flipped270 => 7,
     }
 }
 
@@ -212,7 +262,7 @@ impl App {
             stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
         });
         let scale = scale_of(self.config.config(), &spec.name);
-        let transform = Transform::Normal;
+        let transform = transform_of(self.config.config(), &spec.name);
         let logical = turned(spec.size, transform);
         let logical = ((f64::from(logical.0) / scale).round().max(1.0), (f64::from(logical.1) / scale).round().max(1.0));
         let monitor = self.space.add_monitor(&spec.name, Size { w: logical.0, h: logical.1 }, axis);
@@ -312,15 +362,17 @@ impl App {
         self.remeasure_head(i);
     }
 
-    /// Each head's scale as its monitor's config says: those changed made
-    /// their new size. Whether any changed.
+    /// Each head's scale and transform as its monitor's config says:
+    /// those changed made their new size. Whether any changed.
     pub fn apply_scales(&mut self) -> bool {
         let mut changed = false;
         for i in 0..self.heads.len() {
             let scale = scale_of(self.config.config(), &self.heads[i].name);
-            if self.heads[i].scale != scale {
-                log::info!("{}: scale {}", self.heads[i].name, scale);
+            let transform = transform_of(self.config.config(), &self.heads[i].name);
+            if self.heads[i].scale != scale || self.heads[i].transform != transform {
+                log::info!("{}: scale {}, {:?}", self.heads[i].name, scale, transform);
                 self.heads[i].scale = scale;
+                self.heads[i].transform = transform;
                 self.remeasure_head(i);
                 changed = true;
             }
@@ -552,5 +604,28 @@ impl App {
     /// the furthest head.
     pub fn extent(&self) -> (f64, f64) {
         self.heads.iter().fold((1.0, 1.0), |(w, h), x| (w.max(f64::from(x.at.0) + f64::from(x.size.0)), h.max(f64::from(x.at.1) + f64::from(x.size.1))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A touch at a point of a turned panel lands where that point of the
+    /// upright picture is: each of the eight turns undone exactly.
+    #[test]
+    fn a_touch_on_a_turned_panel_lands_upright() {
+        for turn in 0..8u8 {
+            let m = genoma_render::turn_matrix(turn, [1.0, 1.0]);
+            for p in [(0.0, 0.0), (1.0, 0.0), (0.25, 0.75), (0.5, 0.1)] {
+                let panel = (
+                    f64::from(m[0][0]) * p.0 + f64::from(m[0][1]) * p.1 + f64::from(m[0][3]),
+                    f64::from(m[1][0]) * p.0 + f64::from(m[1][1]) * p.1 + f64::from(m[1][3]),
+                );
+                let back = super::upright_point(turn, panel);
+                assert!((back.0 - p.0).abs() < 1e-6 && (back.1 - p.1).abs() < 1e-6, "turn {turn}: {p:?} → {panel:?} → {back:?}");
+            }
+        }
+        // A quarter turn: the panel's bottom-left corner is the picture's
+        // top-left (the picture's top along the panel's left edge).
+        assert_eq!(super::upright_point(1, (0.0, 1.0)), (0.0, 0.0));
     }
 }

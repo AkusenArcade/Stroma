@@ -34,6 +34,7 @@ struct Told {
     /// Its modes: those its monitor has, or the one it runs at alone.
     modes: Vec<ModeSpec>,
     scale: f64,
+    transform: Transform,
 }
 
 /// One client's view: its manager, and each head as told, with its
@@ -79,7 +80,7 @@ impl App {
             .iter()
             .map(|h| {
                 let modes = if h.modes.is_empty() { vec![ModeSpec { size: h.mode, refresh: h.refresh, preferred: true }] } else { h.modes.clone() };
-                (Told { name: h.name.clone(), size: h.mode, refresh: h.refresh, at: h.at, modes, scale: h.scale }, h.make.clone(), h.model.clone(), h.physical)
+                (Told { name: h.name.clone(), size: h.mode, refresh: h.refresh, at: h.at, modes, scale: h.scale, transform: h.transform.into() }, h.make.clone(), h.model.clone(), h.physical)
             })
             .collect()
     }
@@ -137,6 +138,9 @@ impl App {
                         if t.scale != n.scale {
                             head.scale(n.scale);
                         }
+                        if t.transform != n.transform {
+                            head.transform(n.transform);
+                        }
                         *t = n.clone();
                     }
                     None => {
@@ -182,7 +186,7 @@ fn announce(dh: &DisplayHandle, client: &Client, manager: &ZwlrOutputManagerV1, 
         head.current_mode(current);
     }
     head.position(t.at.0, t.at.1);
-    head.transform(Transform::Normal);
+    head.transform(t.transform);
     head.scale(t.scale);
     if v >= 2 {
         head.make(make.to_owned());
@@ -287,7 +291,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                             a.enabled
                                 && mode
                                 && a.position.is_none_or(|p| p == h.at)
-                                && a.transform.is_none_or(|t| t == Transform::Normal)
+                                && a.transform.is_none_or(|t| t == Transform::from(h.transform))
                                 && a.scale.is_none_or(|s| (s - h.scale).abs() < 1e-6)
                         })
                     });
