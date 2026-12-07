@@ -613,3 +613,25 @@ fn a_floating_window_lifted_and_put_back_floats_where_it_was() {
     assert!(s.is_floating(9));
     assert_eq!(s.arrange().into_iter().find(|p| p.window == 9).unwrap().rect, before);
 }
+
+#[test]
+fn a_scratchpad_drawn_back_leaves_a_strip_on_the_screen() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    s.toggle_pad(m);
+    let whole = s.pad_area(m, true).unwrap();
+    assert!(s.set_pad_peek(true));
+    let back = s.pad_area(m, true).unwrap();
+    assert_eq!(back.w, whole.w, "moved, not resized: its windows keep their size");
+    assert!((back.x + back.w - (whole.x + crate::pads::STRIP)).abs() < 1e-6, "a strip left: {back:?}");
+    assert_eq!(placed(&s, 2).rect.w, {
+        s.set_pad_peek(false);
+        placed(&s, 2).rect.w
+    });
+    // Hidden, it is not drawn back any more.
+    s.set_pad_peek(true);
+    s.toggle_pad(m);
+    assert!(!s.pad_peeking());
+}

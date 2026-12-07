@@ -13,6 +13,9 @@ const SHARE: f64 = 0.5;
 /// How far past the screen's edge a hidden scratchpad waits: its shadow
 /// (Stroma draws Bioma's floating one) does not reach in.
 const PAST: f64 = 260.0;
+/// Drawn back while a window is moved, how much of a scratchpad stays on
+/// the screen: a strip to bring it back by.
+pub const STRIP: f64 = 56.0;
 
 #[derive(Debug, Default)]
 pub(crate) struct Pads {
@@ -26,6 +29,9 @@ pub(crate) struct Pads {
     pub(crate) home: Option<MonitorId>,
     /// The window that had the focus before it was shown, given it back.
     back: Option<WindowId>,
+    /// Drawn back to a strip at its edge while a window is moved, so the
+    /// window can land anywhere under it (docs/plan.md, "Scratchpad").
+    pub(crate) peek: bool,
 }
 
 impl Space {
@@ -76,14 +82,31 @@ impl Space {
         let u = m.usable;
         let gap = self.settings.gap;
         let work = Rect::new(room.x + u.x + gap, room.y + u.y + gap, u.w - 2.0 * gap, u.h - 2.0 * gap);
+        let peek = shown && self.pads.peek;
         Some(if m.size.h > m.size.w {
             let h = (u.h - gap) * SHARE - gap;
-            let y = work.y + work.h - h;
+            let y = if peek { work.y + work.h - STRIP } else { work.y + work.h - h };
             Rect::new(work.x, if shown { y } else { work.y + work.h + 2.0 * gap + PAST }, work.w, h)
         } else {
             let w = (u.w - gap) * SHARE - gap;
-            Rect::new(if shown { work.x } else { work.x - w - 2.0 * gap - PAST }, work.y, w, work.h)
+            let x = if peek { work.x - w + STRIP } else { work.x };
+            Rect::new(if shown { x } else { work.x - w - 2.0 * gap - PAST }, work.y, w, work.h)
         })
+    }
+
+    /// The scratchpad shown drawn back to a strip at its edge, or whole
+    /// again. Whether that changed anything.
+    pub fn set_pad_peek(&mut self, on: bool) -> bool {
+        let on = on && self.pads.on.is_some();
+        if self.pads.peek == on {
+            return false;
+        }
+        self.pads.peek = on;
+        true
+    }
+
+    pub fn pad_peeking(&self) -> bool {
+        self.pads.peek
     }
 
     /// The scratchpad shown over a monitor, or hidden. Shown, it has the
@@ -107,6 +130,7 @@ impl Space {
 
     fn hide_pad(&mut self) {
         self.pads.on = None;
+        self.pads.peek = false;
         if self.focused.is_none_or(|w| self.in_pad(w)) {
             // Not one gone into a scratchpad since: focused, it would
             // bring the scratchpad back.

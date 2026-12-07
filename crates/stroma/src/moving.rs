@@ -90,6 +90,7 @@ impl App {
         let Some(m) = self.moving.take() else { return };
         let id = m.window;
         self.space.cancel_lifted();
+        self.space.set_pad_peek(false);
         self.lifted_look(id, false);
         if let Some(from) = m.floating_from {
             let (x, y) = self.pointer;
@@ -107,11 +108,21 @@ impl App {
         let view = self.drawn_view(head);
         let p = Point { x: lx + view.x, y: ly + view.y };
         let monitor = self.heads[head].monitor;
-        // Over the scratchpad shown there: into it; else the room shown.
-        let room = match (self.space.pad_shown(), self.space.pad_area(monitor, true)) {
-            (Some(m), Some(area)) if m == monitor && area.contains(p) => self.space.pad(),
-            _ => self.space.active_room(monitor),
+        // The scratchpad shown there draws back to a strip while the
+        // window is away from it, so it can land anywhere under it; the
+        // pointer on the strip brings it back, to land in it.
+        let over_pad = match (self.space.pad_shown(), self.space.pad_area(monitor, true)) {
+            (Some(m), Some(area)) if m == monitor => area.contains(p),
+            _ => false,
         };
+        if self.space.pad_shown() == Some(monitor) {
+            let peeking = self.space.pad_peeking();
+            if peeking == over_pad {
+                self.space.set_pad_peek(!over_pad);
+            }
+        }
+        let over_pad = over_pad && !self.space.pad_peeking();
+        let room = if over_pad { self.space.pad() } else { self.space.active_room(monitor) };
         if let Some(room) = room {
             self.space.hold_over(room, p);
         }
@@ -124,6 +135,7 @@ impl App {
         let Some(m) = self.moving.take() else { return };
         self.land(m.window, Some(&m));
         self.space.drop_lifted();
+        self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
         self.arrange();
     }
@@ -133,6 +145,7 @@ impl App {
         let Some(m) = self.moving.take() else { return };
         self.land(m.window, Some(&m));
         self.space.cancel_lifted();
+        self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
         self.arrange();
     }

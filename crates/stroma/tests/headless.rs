@@ -2656,3 +2656,34 @@ fn mod_shift_tiles_a_floating_window_where_it_is_let_go() {
     assert!(!now.floating, "Mod+Shift: tiled");
     assert_eq!(s.focused(), Some(w.id));
 }
+
+/// While a window is moved by hand, the scratchpad shown draws back to a
+/// strip at its edge, its windows their size; let go, it is whole again.
+#[test]
+fn the_scratchpad_draws_back_while_a_window_is_moved() {
+    let mut s = Stroma::start();
+    let tile = s.window();
+    let pad = s.window();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    let at = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let before = at(&s, pad);
+    let t = at(&s, tile);
+    // The tile is under the scratchpad's right: take it from its far right.
+    let (x, y) = (t[0] + t[2] - 40.0, t[1] + t[3] / 2.0);
+    s.input(Input::Motion { x, y });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Motion { x: x - 20.0, y });
+    s.input(Input::Motion { x: x - 40.0, y });
+    s.settle();
+    let during = at(&s, pad);
+    assert!(during[0] + during[2] < before[0] + before[2] - 100.0, "drawn back: {before:?} → {during:?}");
+    assert_eq!(during[2], before[2], "its windows keep their size");
+    s.input(Input::Button { button: 272, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(at(&s, pad), before, "whole again");
+}

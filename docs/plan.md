@@ -517,8 +517,10 @@ Stroma instead of niri/Umbriel, and the first public test package.
   Bioma's panels hang where the windows start; a floating window dragged
   with Mod+Shift is lifted as a tiled one, the placeholder showing where
   in the tiles it goes, tiled there when let go (Shift let go first:
-  floating again, under the pointer). Left of moving by hand: the
-  scratchpad shrinking while a window is dragged, the placeholder of a
+  floating again, under the pointer); while a window is moved by hand
+  the scratchpad shown draws back to a strip at its edge (moved, its
+  windows keeping their size), and the pointer on the strip brings it
+  back to land in it. Left of moving by hand: the placeholder of a
   window dragged in from another program.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
