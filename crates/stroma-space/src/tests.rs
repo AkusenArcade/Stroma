@@ -635,3 +635,18 @@ fn a_scratchpad_drawn_back_leaves_a_strip_on_the_screen() {
     s.toggle_pad(m);
     assert!(!s.pad_peeking());
 }
+
+#[test]
+fn a_scratchpad_and_its_windows_are_a_third_of_the_screen() {
+    // Akusen, 2026-12-07: half covered the left of two half-screen windows.
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_pad();
+    s.toggle_pad(m);
+    let usable = s.monitors()[0].usable;
+    let area = s.pad_area(m, true).unwrap();
+    assert!((area.w - (usable.w - s.settings.gap) / 3.0).abs() < s.settings.gap * 2.0, "{area:?}");
+    let w = placed(&s, 2).rect.w;
+    assert!(w <= area.w && w > area.w - 3.0 * s.settings.gap, "its window as wide as it: {w}");
+}

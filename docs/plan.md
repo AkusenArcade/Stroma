@@ -587,7 +587,8 @@ Stroma instead of niri/Umbriel, and the first public test package.
 - **Reference**: a zone of live thumbnails that grow under the pointer
   without taking focus.
 - **Scratchpad**: a layer from the left edge (the bottom on a vertical
-  screen), about half the screen, scrolling inside, several of them, the same
+  screen), a third of the screen (half until 2026-12-07; its windows a
+  third too), scrolling inside, several of them, the same
   on every monitor; over the room, never pushing it; while a window is dragged
   it shrinks to a strip or turns transparent so the window can land anywhere
   below; a game's pointer grab taken away while it is open and given back.

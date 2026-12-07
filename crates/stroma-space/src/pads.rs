@@ -1,6 +1,6 @@
 //! Scratchpads: rooms of their own, on no monitor's line, shown one at a
 //! time over the room a monitor shows, never pushing it (questions.md,
-//! round 2). A scratchpad comes in from the left edge, about half the
+//! round 2). A scratchpad comes in from the left edge, a third of the
 //! screen (from the bottom on a screen taller than wide), and scrolls its
 //! own windows; there are as many as hold windows, and one empty at the
 //! end, as rooms are. They are not a monitor's: whichever monitor shows
@@ -8,8 +8,10 @@
 
 use crate::{Axis, MonitorId, Rect, Room, RoomId, Space, WindowId};
 
-/// Of the screen, what a scratchpad covers.
-const SHARE: f64 = 0.5;
+/// Of the screen, what a scratchpad covers: a third (Akusen, 2026-12-07,
+/// was half), so beside two half-screen windows it leaves most of the
+/// left one in view, and its windows, as wide as it, are a third too.
+const SHARE: f64 = 1.0 / 3.0;
 /// How far past the screen's edge a hidden scratchpad waits: its shadow
 /// (Stroma draws Bioma's floating one) does not reach in.
 const PAST: f64 = 260.0;
