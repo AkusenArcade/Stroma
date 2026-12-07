@@ -1041,6 +1041,33 @@ fn the_pointer_is_drawn_and_follows_a_keyboard_focus() {
     assert_eq!(differing(&with, &without, (1500, 500)), 0, "and gone from where it was");
 }
 
+/// A theme's colours drawn as they are: a cursor of pure red in the file
+/// (an ARGB word) is red on the screen, not blue (XCursor's bytes are B,
+/// G, R, A; read as R, G, B, A, Bioma's coloured cursors came out wrong).
+#[test]
+fn a_cursor_theme_is_drawn_in_its_own_colours() {
+    let icons = std::env::temp_dir().join(format!("stroma-red-cursor-{}", std::process::id()));
+    let dir = icons.join("stroma-red").join("cursors");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (w, h) = (24u32, 24u32);
+    let mut file = Vec::new();
+    for v in [0x7275_6358u32, 16, 0x1_0000, 1, 0xfffd_0002, 24, 28, 36, 0xfffd_0002, 24, 1, w, h, 0, 0, 0] {
+        file.extend_from_slice(&v.to_le_bytes());
+    }
+    for _ in 0..w * h {
+        file.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+    }
+    std::fs::write(dir.join("default"), &file).unwrap();
+    std::fs::write(dir.join("left_ptr"), &file).unwrap();
+    CONFIG.with(|c| *c.borrow_mut() = Some("[input.cursor]\ntheme = \"stroma-red\"\nsize = 24\n".into()));
+    let s = Stroma::start_with(&[("XCURSOR_PATH", icons.as_os_str()), ("STROMA_SHOT_CURSOR", "1".as_ref())]);
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    s.settle();
+    let colour = s.pixel(310.0, 310.0);
+    let _ = std::fs::remove_dir_all(&icons);
+    assert_eq!(colour, [255, 0, 0], "{}", s.log());
+}
+
 /// The arrow on a head at scale 2 is the theme's 48 px picture for a
 /// 24 px cursor, covering four times the pixels it does at scale 1: sharp,
 /// not the small picture grown.

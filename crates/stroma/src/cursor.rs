@@ -114,9 +114,15 @@ impl Cursor {
         let best = images.iter().min_by_key(|i| (i.size as i64 - wanted).abs())?.size;
         let img = images.iter().find(|i| i.size == best)?;
         log::info!("cursor: {name} from its {best} px picture, for {wanted} px");
-        // XCursor's pixels come premultiplied; Genoma's pictures are straight.
+        // XCursor's pixels come premultiplied, and in the file's order:
+        // ARGB words, little-endian, so B, G, R, A bytes (the crate's
+        // `pixels_rgba` is that order, whatever its name). Genoma's pictures
+        // are straight RGBA: read as they came, red and blue swapped, a
+        // grey theme looked right and Bioma's coloured one did not
+        // (2026-12-07).
         let mut pixels = img.pixels_rgba.clone();
         for p in pixels.chunks_exact_mut(4) {
+            p.swap(0, 2);
             let a = u32::from(p[3]);
             if a > 0 && a < 255 {
                 for c in &mut p[..3] {
