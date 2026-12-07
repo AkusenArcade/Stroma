@@ -104,6 +104,8 @@ pub struct Head {
     pub into: Option<crate::into::Into>,
     /// Something changed that it has not shown yet.
     pub pending: bool,
+    /// How far it has arrived from the greeter (crate::arrival).
+    pub arrival: crate::arrival::Arrival,
     /// Frames drawn on it.
     pub frames: u64,
     /// The presentation feedback of what its last frame drew, told when
@@ -213,6 +215,7 @@ impl App {
             black_node,
             into: None,
             pending: true,
+            arrival: Default::default(),
             frames: 0,
             feedback: None,
             pace: Default::default(),

@@ -7,7 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
-//!                      [--drag]
+//!                      [--drag] [--wallpaper]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!
@@ -713,18 +713,27 @@ fn main() {
     // asked for before the surface is first drawn, so a compositor that
     // brings the pointer to it then is heard.
     let seats = SeatState::new(&globals, &qh);
-    let bar = value("--bar").and_then(|h| h.parse::<u32>().ok());
+    // `--wallpaper`: a layer surface on the background layer, over the
+    // whole screen, as a shell's wallpaper.
+    let wallpaper = args.iter().any(|a| a == "--wallpaper");
+    let bar = if wallpaper { Some(0) } else { value("--bar").and_then(|h| h.parse::<u32>().ok()) };
     let lock = args.iter().any(|a| a == "--lock").then(|| SessionLockState::new(&globals, &qh));
     let shell = match bar {
         _ if lock.is_some() => Shell::Lock(lock.as_ref().unwrap().lock(&qh).expect("ext_session_lock_manager_v1"), None),
         Some(height) => {
             let layers = LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1");
-            let l = layers.create_layer_surface(&qh, compositor.create_surface(&qh), Layer::Top, Some("stroma-test-bar"), None);
-            l.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            let (layer, name) = if wallpaper { (Layer::Background, "stroma-test-wallpaper") } else { (Layer::Top, "stroma-test-bar") };
+            let l = layers.create_layer_surface(&qh, compositor.create_surface(&qh), layer, Some(name), None);
+            if wallpaper {
+                l.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                l.set_exclusive_zone(-1);
+            } else {
+                l.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+                // `--zone N` keeps N instead of its height (0: over the windows).
+                let zone = value("--zone").and_then(|z| z.parse().ok()).unwrap_or(height as i32);
+                l.set_exclusive_zone(zone);
+            }
             l.set_size(0, height);
-            // `--zone N` keeps N instead of its height (0: over the windows).
-            let zone = value("--zone").and_then(|z| z.parse().ok()).unwrap_or(height as i32);
-            l.set_exclusive_zone(zone);
             l.commit();
             Shell::Bar(l)
         }

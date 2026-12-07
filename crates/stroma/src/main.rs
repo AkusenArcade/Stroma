@@ -10,6 +10,7 @@
 //!   stroma config …               reads and changes the configuration's files
 
 mod app;
+mod arrival;
 mod backend;
 mod config_cli;
 mod constraints;
@@ -239,6 +240,10 @@ fn run(o: Options) -> Result<(), String> {
     if o.session {
         app.session = true;
         app.tell_session(true);
+    }
+    // From the greeter: the heads arrive (crate::arrival), on the screens.
+    if (o.session && !headless) || std::env::var_os("STROMA_ARRIVAL").is_some() {
+        app.begin_arrival();
     }
     for cmd in startup {
         app.spawn(&cmd);

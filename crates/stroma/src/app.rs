@@ -2319,7 +2319,11 @@ impl App {
             self.draw_gamma(&mut list, head);
             return list;
         }
-        let mut list = self.heads[head].ground.draw_list(1.0);
+        // Arriving from the greeter (crate::arrival): black, the wallpaper
+        // fading in, then the rest.
+        let (wall, rest) = self.arrival(head, Instant::now());
+        let arriving = wall < 1.0 || rest < 1.0;
+        let mut list = if arriving { self.heads[head].black.draw_list(1.0) } else { self.heads[head].ground.draw_list(1.0) };
         // In the overview the windows are drawn back through a lens, a
         // fullscreen one too (crate::overview).
         let lens = self.lens(head);
@@ -2330,10 +2334,14 @@ impl App {
         // as the overview comes, and comes back as it leaves.
         let bare = (self.overview.bare as f32).clamp(0.0, 1.0);
         if lens.is_none() {
-            self.draw_layers(&mut list, head, &[Layer::Background]);
-            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], 1.0 - bare);
+            if arriving {
+                self.draw_layers_faded(&mut list, head, &[Layer::Background], wall);
+            } else {
+                self.draw_layers(&mut list, head, &[Layer::Background]);
+            }
+            self.draw_layers_faded(&mut list, head, &[Layer::Bottom], (1.0 - bare) * rest);
             if fullscreen {
-                self.draw_layers(&mut list, head, &[Layer::Top]);
+                self.draw_layers_faded(&mut list, head, &[Layer::Top], rest);
             }
         } else {
             // The overview comes over the wallpaper as frost, as far as it
@@ -2352,11 +2360,23 @@ impl App {
         list.split();
         if !lens.is_none() {
             self.draw_overview(&mut list, head, lens);
+        } else if arriving {
+            // Held, then softly in after the wallpaper.
+            if rest > 0.0 {
+                let mut part = genoma_render::DrawList::default();
+                self.draw_windows(&mut part, head);
+                let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+                crate::layers::faded(&mut list, part, rest, [0.0, 0.0, w, h]);
+            }
         } else {
             self.draw_windows(&mut list, head);
         }
         let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
-        self.draw_layers(&mut list, head, over);
+        if arriving {
+            self.draw_layers_faded(&mut list, head, over, rest);
+        } else {
+            self.draw_layers(&mut list, head, over);
+        }
         self.draw_fed(&mut list, head);
         self.draw_drag_icon(&mut list, head);
         if cursor {
@@ -2647,8 +2667,10 @@ impl App {
         // other); Stroma's scene of windows and what is no surface's are
         // every head's. A head showing a fullscreen window shows only it and
         // the overlay: drawn when they change, at their pace.
+        // Fading in from the greeter (crate::arrival): every frame until
+        // it has arrived.
         for (i, h) in self.heads.iter_mut().enumerate() {
-            let own = all || motion.moving || grounds[i] || touched.contains(&i);
+            let own = all || motion.moving || grounds[i] || touched.contains(&i) || matches!(h.arrival, crate::arrival::Arrival::Since(_));
             let wanted = if fullscreen[i] { own } else { own || scene };
             if wanted {
                 h.pending = true;
@@ -2692,6 +2714,11 @@ impl App {
         self.last_frame = Some((now, motion.moving));
         let names: Vec<String> = drawn.iter().map(|&i| self.heads[i].name.clone()).collect();
         self.backend.presented(now, &names);
+        // Arriving (crate::arrival): the next frame wanted, after the one
+        // just presented, which takes the last wish back.
+        if self.fading_in() {
+            self.backend.redraw();
+        }
         self.lock_drawn(&names);
         self.frames += 1;
         for s in self.scene_protocol.shown.values_mut() {

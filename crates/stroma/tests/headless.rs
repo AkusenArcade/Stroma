@@ -2479,6 +2479,41 @@ fn an_x11_windows_menu_is_in_its_cast() {
     assert_eq!(px(w - 20, h - 20), [0xc0, 0x60, 0x40], "the window round it");
 }
 
+/// Arriving from the greeter: a head is black, a window held, until the
+/// wallpaper has drawn; then the wallpaper fades in from black and the
+/// window follows it.
+#[test]
+fn a_session_arrives_from_black_with_its_wallpaper() {
+    let mut s = Stroma::start_with(&[("STROMA_ARRIVAL", "1".as_ref())]);
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let near = |p: [u8; 3], q: [u8; 3], by: u8| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= by);
+    assert!(near(s.pixel(960.0, 540.0), [0, 0, 0], 2), "the window held: {:?}", s.pixel(960.0, 540.0));
+    s.client(&["--wallpaper", "--colour", "20a040"]);
+    std::thread::sleep(Duration::from_millis(400));
+    let early = s.pixel(20.0, 1060.0);
+    assert!(early[1] > 4 && early[1] < 0x90, "the wallpaper on its way in: {early:?}");
+    let middle = s.pixel(960.0, 540.0);
+    assert!(middle[0] < 0x20, "the window not yet, the wallpaper under it: {middle:?}");
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(near(s.pixel(20.0, 1060.0), [0x20, 0xa0, 0x40], 3), "the wallpaper there: {:?}", s.pixel(20.0, 1060.0));
+    assert!(near(s.pixel(960.0, 540.0), [0xc0, 0x60, 0x40], 3), "the window there: {:?}", s.pixel(960.0, 540.0));
+    assert!(s.log().contains("wallpaper drawn, arriving"), "{}", s.log());
+}
+
+/// Without a wallpaper (no shell) a head arrives as it is after a short
+/// wait; a window held meanwhile opens then, growing as any window does.
+#[test]
+fn a_session_without_a_wallpaper_arrives_after_a_wait() {
+    let mut s = Stroma::start_with(&[("STROMA_ARRIVAL", "1".as_ref())]);
+    s.client(&["--colour", "c06040"]);
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_ne!(s.pixel(960.0, 540.0), [0xc0, 0x60, 0x40], "held while it waits");
+    std::thread::sleep(Duration::from_millis(2500));
+    let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 3);
+    assert!(near(s.pixel(960.0, 540.0), [0xc0, 0x60, 0x40]), "the window there: {:?}", s.pixel(960.0, 540.0));
+}
+
 /// A room laid out as dwindle by the config: each window halves what the
 /// one before left; focus and moves go by direction; `room-layout` turns
 /// it back to scrolling and its windows keep their order.

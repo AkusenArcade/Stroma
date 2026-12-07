@@ -561,6 +561,19 @@ Stroma instead of niri/Umbriel, and the first public test package.
   session's cursor) now; X11's scale with Stroma's own per-monitor scale,
   when outputs have one (the largest scale as Xwayland's client scale,
   Xft/DPI from it, as Umbriel).
+- Progress (2026-12-07, evening): **arriving from the greeter**
+  (`crate::arrival`): a session's heads start black and wait for the
+  shell's wallpaper (a background layer that has drawn); then it fades in
+  from black over 1.4 s, soft at both ends, and the rest (Bioma's other
+  layers, the windows, held until then) follows from 70% of it over
+  0.6 s; a window held meanwhile opens then, growing as any window does.
+  No wallpaper within 3 s (no shell): shown as it is. Bioma's surfaces
+  growing from their origins as they arrive is Bioma's part, still to do.
+  Also: `stroma-session.target` (BindsTo=graphical-session.target),
+  started by `stroma --session`, so the user's graphical-session services
+  (lan-mouse, trays) start in Stroma as under niri and Umbriel; lan-mouse
+  (layer-shell capture, wlroots emulation) and wayvnc checked headless.
+  Window casts: no stale pictures, X11 menus (Steam's drop-downs) in them.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
