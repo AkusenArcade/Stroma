@@ -26,6 +26,10 @@ DESKTOP
 # unless there is one already.
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/stroma-portals.conf"
 [ -e "$conf" ] || install -Dm644 "$here/dist/stroma-portals.conf" "$conf"
+# The session's target for systemd: the user's graphical-session services
+# (lan-mouse, trays) start with Stroma, as with niri or Umbriel.
+install -Dm644 "$here/dist/stroma-session.target" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/stroma-session.target"
+systemctl --user daemon-reload 2>/dev/null || :
 echo "Written $out. To offer it in the greeter, and Stroma's screen casts to"
 echo "xdg-desktop-portal (it finds backends only where root installs them):"
 echo "    sudo install -Dm644 $out /usr/share/wayland-sessions/stroma.desktop"

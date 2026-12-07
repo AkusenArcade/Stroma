@@ -2085,9 +2085,14 @@ impl App {
     }
 
     /// As a session (`--session`): systemd's and D-Bus's environment told
-    /// where Stroma is, waited for (the startup programs come after); at
-    /// its end, told it is gone.
+    /// where Stroma is, waited for (the startup programs come after), and
+    /// `stroma-session.target` started, which brings
+    /// `graphical-session.target` and the user's services that want it; at
+    /// its end, the target stopped and the environment told it is gone.
     pub fn tell_session(&self, on: bool) {
+        if !on {
+            session_target("stop");
+        }
         let mut vars = vec!["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", stroma_ipc::SOCKET_ENV];
         // Xwayland's, once it is ready; taken back at the end.
         if self.x11.display.is_some() || !on {
@@ -2116,6 +2121,9 @@ impl App {
             Ok(s) if s.success() => log::info!("session environment {}", if on { "told" } else { "taken back" }),
             Ok(s) => log::warn!("session environment: {s}"),
             Err(e) => log::warn!("session environment: {e}"),
+        }
+        if on {
+            session_target("start");
         }
     }
 
@@ -2848,5 +2856,22 @@ fn layout_of(l: stroma_config::RoomLayout) -> stroma_space::Layout {
     match l {
         stroma_config::RoomLayout::Scrolling => stroma_space::Layout::Scrolling,
         stroma_config::RoomLayout::Dwindle => stroma_space::Layout::Dwindle,
+    }
+}
+
+/// `systemctl --user start|stop stroma-session.target`: started without
+/// waiting (a service that wants the graphical session may wait on Stroma
+/// itself); stopped waiting, before the environment is taken back. Its
+/// unit missing (scripts/install-session puts it), said once in the log.
+fn session_target(verb: &str) {
+    let mut c = std::process::Command::new("systemctl");
+    c.args(["--user", verb]);
+    if verb == "start" {
+        c.arg("--no-block");
+    }
+    match c.arg("stroma-session.target").stderr(std::process::Stdio::piped()).output() {
+        Ok(o) if o.status.success() => log::info!("stroma-session.target: {verb}"),
+        Ok(o) => log::warn!("stroma-session.target not {verb}ed: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => log::warn!("stroma-session.target: {e}"),
     }
 }

@@ -1,0 +1,13 @@
+# Stroma's session as systemd sees it: started by `stroma --session` once
+# systemd has its environment, so the user's services that belong to a
+# graphical session (graphical-session.target: lan-mouse, trays) start in
+# Stroma too, as under niri or Umbriel; stopped when Stroma ends, which
+# lets graphical-session.target go with it. `scripts/install-session`
+# puts it in ~/.config/systemd/user.
+[Unit]
+Description=Stroma compositor session
+Documentation=man:systemd.special(7)
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Before=graphical-session.target
