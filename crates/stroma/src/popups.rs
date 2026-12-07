@@ -95,10 +95,18 @@ impl App {
         self.popups.parts.insert(surface.id(), parts);
         self.layers_dirty = true;
         self.backend.redraw();
+        // Its window's casts show it too.
+        if let Some(id) = find_popup_root_surface(&kind).ok().and_then(|r| self.window_of(&r)) {
+            self.window_drew(id);
+        }
         true
     }
 
     pub fn popup_gone(&mut self, surface: &WlSurface) {
+        let window = self.popups.manager.find_popup(surface).and_then(|k| find_popup_root_surface(&k).ok()).and_then(|r| self.window_of(&r));
+        if let Some(id) = window {
+            self.window_drew(id);
+        }
         self.popups.parts.remove(&surface.id());
         self.effects.shapes.remove(&surface.id());
         self.surfaces.forget_surface(&self.renderer, surface);
@@ -152,6 +160,19 @@ impl App {
             // Remembered where it is in the layout.
             let on = (at.0 + f64::from(corner.0), at.1 + f64::from(corner.1));
             self.popups.hits.borrow_mut().push((popup.wl_surface().clone(), on, far, head));
+        }
+    }
+
+    /// A window's popups (its menus) into a cast of it, where they are from
+    /// its corner, as the screen draws them.
+    pub fn cast_popups(&self, list: &mut DrawList, root: &WlSurface) {
+        for (popup, offset) in PopupManager::popups_for_surface(root) {
+            let geo = popup.geometry();
+            let at = ((offset.x - geo.loc.x) as f32, (offset.y - geo.loc.y) as f32);
+            let Some(parts) = self.popups.parts.get(&popup.wl_surface().id()) else { continue };
+            for p in parts {
+                push_part(list, p, at);
+            }
         }
     }
 

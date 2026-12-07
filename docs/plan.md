@@ -440,8 +440,9 @@ Stroma instead of niri/Umbriel, and the first public test package.
   monitor shows it** (asked to draw at 60 Hz). A headless test goes the
   whole way (its own bus, the session's PipeWire): a hidden window and a
   chosen monitor, 60 frames each within a second and a half. Left of
-  capture: the pointer as metadata, a window's popups in its cast,
-  RemoteDesktop, the picker drawn by Bioma.
+  capture: the pointer as metadata, RemoteDesktop, the picker drawn by
+  Bioma (a window's popups are in its cast since 2026-12-07: its menus
+  and drop-downs over it, where they are, as a person sees them).
 - Progress (2026-12-02, night), **layouts**: dwindle beside scrolling
   (`stroma-space` `dwindle.rs`): each window halves what the one before
   left, across the longer side; the windows stay the strip's, so a room

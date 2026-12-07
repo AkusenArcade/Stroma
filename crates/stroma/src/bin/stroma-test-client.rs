@@ -277,6 +277,8 @@ struct Client {
     popup: Option<(Popup, (u32, u32))>,
     /// `--grab`: the popup opens on a press and grabs with it.
     grab: bool,
+    /// `--popup-inside`: the popup over the window's top left, inside it.
+    popup_inside: bool,
     seats: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
     clear: bool,
@@ -630,6 +632,7 @@ fn main() {
         popup_wanted,
         popup: None,
         grab: args.iter().any(|a| a == "--grab"),
+        popup_inside: args.iter().any(|a| a == "--popup-inside"),
         seats,
         pointer: None,
         clear: args.iter().any(|a| a == "--clear"),
@@ -876,8 +879,13 @@ impl Client {
         let (Some((w, h)), Shell::Window(window)) = (self.popup_wanted.take(), &self.shell) else { return };
         let p = XdgPositioner::new(&self.xdg).expect("a positioner");
         p.set_size(w as i32, h as i32);
-        p.set_anchor_rect(self.size.0 as i32 - 1, 20, 1, 1);
-        p.set_anchor(A::TopRight);
+        if self.popup_inside {
+            p.set_anchor_rect(20, 20, 1, 1);
+            p.set_anchor(A::TopLeft);
+        } else {
+            p.set_anchor_rect(self.size.0 as i32 - 1, 20, 1, 1);
+            p.set_anchor(A::TopRight);
+        }
         p.set_gravity(Gravity::BottomRight);
         p.set_constraint_adjustment(C::FlipX | C::SlideY | C::SlideX);
         // The grab goes before the first commit, as the protocol wants.

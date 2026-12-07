@@ -347,6 +347,9 @@ impl App {
             for p in &w.pictures {
                 crate::popups::push_part(&mut list, p, (0.0, 0.0));
             }
+            // Its menus and drop-downs over it, as a person sees them.
+            let root = w.toplevel.wl_surface().clone();
+            self.cast_popups(&mut list, &root);
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
         }

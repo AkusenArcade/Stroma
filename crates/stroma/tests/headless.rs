@@ -2217,6 +2217,27 @@ fn the_portal_casts_a_hidden_window_and_a_chosen_monitor() {
     assert_eq!(n, 60);
     assert!(ms < 1500, "60 frames of a hidden window in {ms} ms");
     assert!(px != [0, 0, 0], "the window's picture: {px:?}");
+    // A window's menu is in its cast, where it is over it.
+    s.client(&["--colour", "c06040", "--app-id", "cast.menu", "--popup", "120", "90", "--popup-inside"]);
+    std::thread::sleep(Duration::from_millis(500));
+    {
+        let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_3/w", 2, Some("window:cast.menu"));
+        let shot = s.dir.join("menu.ppm");
+        let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client"))
+            .args(["--consume", &node.to_string(), "1", "--save", &shot.to_string_lossy()])
+            .output()
+            .expect("the consumer");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("frames "), "no frames");
+        // P6: "P6\nW H\n255\n", then RGB.
+        let bytes = std::fs::read(&shot).expect("the frame");
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(32)]).into_owned();
+        let head: Vec<&str> = text.split_whitespace().take(4).collect();
+        let (w, h): (usize, usize) = (head[1].parse().unwrap(), head[2].parse().unwrap());
+        let body = &bytes[bytes.len() - w * h * 3..];
+        let px = |x: usize, y: usize| [body[(y * w + x) * 3], body[(y * w + x) * 3 + 1], body[(y * w + x) * 3 + 2]];
+        assert_eq!(px(80, 65), [0x40, 0xc0, 0x40], "the menu in the cast");
+        assert_eq!(px(w - 20, h - 20), [0xc0, 0x60, 0x40], "the window round it");
+    }
     // A monitor, chosen by a press in the overview while a window draws.
     s.client(&["--colour", "4080c0", "--animate", "30"]);
     let address = bus.address.clone();
