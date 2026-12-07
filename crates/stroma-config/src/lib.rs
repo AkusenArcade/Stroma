@@ -26,6 +26,7 @@ pub struct Config {
     pub window: Window,
     pub scratchpad: Scratchpad,
     pub input: Input,
+    pub hot_corners: HotCorners,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -198,6 +199,43 @@ impl Default for Layout {
     fn default() -> Layout {
         Layout { gap: 12.0, column: 0.5, room_gap: 64.0, center_single_column: true, mode: RoomLayout::Scrolling, monitors: BTreeMap::new() }
     }
+}
+
+/// The corners of a screen that open the overview when the pointer is
+/// pushed into them: `corners` on every monitor, a monitor's own by its
+/// name in `monitors` (`[]`, none). A table of its own, as
+/// `[layout.monitors]`, so Bioma's Settings leave the person's
+/// `[[monitor]]` alone. A corner another screen touches is still one: a
+/// monitor below another may want its top corners off, since the pointer
+/// crosses them on its way up.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct HotCorners {
+    pub corners: Vec<Corner>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitors: BTreeMap<String, Vec<Corner>>,
+}
+
+impl Default for HotCorners {
+    fn default() -> HotCorners {
+        HotCorners { corners: vec![Corner::TopLeft], monitors: BTreeMap::new() }
+    }
+}
+
+impl HotCorners {
+    /// The corners hot on the monitor of this name.
+    pub fn on(&self, monitor: &str) -> &[Corner] {
+        self.monitors.get(monitor).unwrap_or(&self.corners)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

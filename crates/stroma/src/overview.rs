@@ -27,6 +27,7 @@ use std::time::Instant;
 use genoma_render::DrawList;
 use genoma_scene::{Kind, Prop, Role, Scene, Value};
 use smithay::input::keyboard::Keysym;
+use stroma_config::Corner;
 use stroma_space::{RoomId, WindowId};
 
 use crate::App;
@@ -602,12 +603,22 @@ impl App {
 
     // Input.
 
-    /// The pointer in the top left corner of a screen opens the overview,
-    /// or closes it, once for each time it gets there.
+    /// The pointer in a hot corner of a screen (`[hot-corners]`, the top
+    /// left one unless said otherwise, each monitor its own) opens the
+    /// overview, or closes it, once for each time it gets there.
     /// Not over a fullscreen window: a game holding the pointer in its
     /// corner would open it.
     pub(crate) fn hot_corner(&mut self, lx: f64, ly: f64) {
-        let there = lx < 1.0 && ly < 1.0 && (self.overview.open || !self.fullscreen_on(self.pointer_head()));
+        let head = &self.heads[self.pointer_head()];
+        let (w, h) = (f64::from(head.size.0), f64::from(head.size.1));
+        let (left, top, right, bottom) = (lx < 1.0, ly < 1.0, lx >= w - 1.0, ly >= h - 1.0);
+        let cornered = self.config.config().hot_corners.on(&head.name).iter().any(|c| match c {
+            Corner::TopLeft => top && left,
+            Corner::TopRight => top && right,
+            Corner::BottomLeft => bottom && left,
+            Corner::BottomRight => bottom && right,
+        });
+        let there = cornered && (self.overview.open || !self.fullscreen_on(self.pointer_head()));
         if there && !self.overview.cornered && !self.lock.is_locked() {
             self.overview.cornered = true;
             if self.overview.open {

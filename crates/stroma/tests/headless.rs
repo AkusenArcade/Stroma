@@ -1915,6 +1915,31 @@ fn the_top_left_corner_opens_the_overview() {
     assert_eq!(colour_at(&s, RED).unwrap().2, whole, "closed by the corner");
 }
 
+/// Each monitor its own hot corners: here the bottom right one on every
+/// monitor but the second, which has none.
+#[test]
+fn each_monitor_has_its_own_hot_corners() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[hot-corners]\ncorners = [\"bottom-right\"]\nmonitors = { \"STROMA-2\" = [] }\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let (_, _, whole) = colour_at(&s, RED).unwrap();
+    let push = |s: &mut Stroma, x: f64, y: f64| {
+        s.input(Input::Motion { x: 500.0, y: 500.0 });
+        s.input(Input::Motion { x, y });
+        s.settle();
+    };
+    push(&mut s, 0.0, 0.0);
+    assert_eq!(colour_at(&s, RED).unwrap().2, whole, "the top left corner is not hot");
+    push(&mut s, 1920.0 + 1279.0, 719.0);
+    assert_eq!(colour_at(&s, RED).unwrap().2, whole, "the second monitor has none");
+    push(&mut s, 1920.0, 0.0);
+    assert_eq!(colour_at(&s, RED).unwrap().2, whole, "nor that one");
+    push(&mut s, 1919.0, 1079.0);
+    let (_, _, small) = colour_at(&s, RED).unwrap();
+    assert!(small * 3 < whole, "the bottom right corner opens the overview: {small} of {whole}");
+}
+
 /// In the overview the scratchpad holding windows comes in beside the
 /// rooms, at their size; a click on its window shows it there.
 #[test]
