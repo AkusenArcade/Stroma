@@ -13,9 +13,9 @@ use crate::App;
 
 /// How much of the theme's background the scratchpad's glass holds.
 const PAD_TINT: f32 = 0.6;
-/// And the shell's tint in it (`glass_tint`, the theme's secondary), a hint
+/// And the shell's tint in it (`glass_tint`, the theme's primary), a hint
 /// that tells it from a room's glass (Akusen's wish): its hue only, the
-/// background's lightness kept, so a pastel secondary colours the glass
+/// background's lightness kept, so a pastel or bright tint colours the glass
 /// instead of only lightening it. How far the glass's colour moves to that
 /// hue, and at what chroma (OKLab), less wherever sRGB has no such colour
 /// at the background's lightness.
@@ -322,6 +322,15 @@ mod tests {
         // Bluer and redder than the teal-dark background: towards lilac.
         assert!(t[2] > bg[2] && t[0] > bg[0], "{t:?}");
         assert!(t.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn a_gold_primary_warms_the_glass() {
+        // The same palette's primary.
+        let (bg, gold) = (srgb(0x0d14_18ff), srgb(0xe7c3_61ff));
+        let t = hued(bg, gold, PAD_HINT);
+        assert!((oklab(t)[0] - oklab(bg)[0]).abs() < 0.005, "lightness kept");
+        assert!(t[0] > bg[0] && t[2] < bg[2], "{t:?}");
     }
 
     #[test]

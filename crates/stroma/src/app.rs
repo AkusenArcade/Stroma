@@ -51,15 +51,15 @@ pub struct Look {
     pub ring_width: f32,
     pub ring_angle: f32,
     pub radius: f32,
-    /// The colour Stroma's own glass takes a light hint of (`glass_tint`):
-    /// the theme's secondary.
+    /// The colour Stroma's own glass takes a hint of (`glass_tint`): the
+    /// theme's primary.
     pub tint: [f32; 4],
 }
 
 impl Default for Look {
     /// Bioma's tokens: the rim, the outline, the background.
     fn default() -> Look {
-        Look { ring_from: srgb(0x88a7_72ff), ring_to: srgb(0x4f64_3fff), ring: srgb(0x1216_0fff), ring_width: 2.0, ring_angle: 165.0, radius: 20.0, tint: srgb(0x3fbf_a0ff) }
+        Look { ring_from: srgb(0x88a7_72ff), ring_to: srgb(0x4f64_3fff), ring: srgb(0x1216_0fff), ring_width: 2.0, ring_angle: 165.0, radius: 20.0, tint: srgb(0xb9de_6bff) }
     }
 }
 
