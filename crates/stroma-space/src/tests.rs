@@ -675,6 +675,27 @@ fn a_scratchpad_and_its_windows_are_a_third_of_the_screen() {
 }
 
 #[test]
+fn a_monitor_layout_changed_reaches_rooms_with_windows() {
+    let (mut s, m) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    let room = s.active_room(m).unwrap();
+    s.set_monitor_layout(m, Layout::Dwindle);
+    assert_eq!(s.room(room).unwrap().layout(), Layout::Dwindle);
+    let (a, b, c) = (placed(&s, 1).rect, placed(&s, 2).rect, placed(&s, 3).rect);
+    assert!(b.x > a.x + a.w && c.x > b.x + b.w, "laid out as dwindle: {a:?} {b:?} {c:?}");
+    // Given its own by hand, a room keeps it through a reload that leaves
+    // the monitor's as it was.
+    s.set_room_layout(room, Layout::Scrolling);
+    s.set_monitor_layout(m, Layout::Dwindle);
+    assert_eq!(s.room(room).unwrap().layout(), Layout::Scrolling);
+    s.set_monitor_layout(m, Layout::Scrolling);
+    s.set_monitor_layout(m, Layout::Dwindle);
+    assert_eq!(s.room(room).unwrap().layout(), Layout::Dwindle, "changed again: it follows");
+}
+
+#[test]
 fn a_dwindle_cut_is_moved_by_the_edge_over_it() {
     let (mut s, m) = space();
     for w in 1..=3 {

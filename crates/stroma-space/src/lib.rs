@@ -807,20 +807,24 @@ impl Space {
         self.focused.and_then(|w| self.room_of(w)).or_else(|| self.active.and_then(|m| self.active_room(m)))
     }
 
-    /// A monitor's new rooms laid out as `layout`, and its empty ones now.
+    /// A monitor's rooms laid out as `layout`, its new ones too. Only when
+    /// it changes: a reload that leaves it as it was keeps the layout a
+    /// room was given by hand (`set_room_layout`).
     pub fn set_monitor_layout(&mut self, monitor: MonitorId, layout: Layout) {
         let Some(m) = self.monitor_mut(monitor) else { return };
+        if m.layout == layout {
+            return;
+        }
         m.layout = layout;
         let rooms = m.rooms.clone();
         for r in rooms {
-            if let Some(room) = self.rooms.get_mut(&r)
-                && room.is_empty()
-            {
+            if let Some(room) = self.rooms.get_mut(&r) {
                 for z in &mut room.zones {
                     z.layout = layout;
                 }
             }
         }
+        self.tidy();
     }
 
     /// The column `by` places away, in the focused window's zone, focused.
