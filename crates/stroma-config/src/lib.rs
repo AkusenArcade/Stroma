@@ -162,14 +162,15 @@ pub struct Scratchpad {
     pub glass: PadGlass,
 }
 
-/// What the scratchpad's plate is made of: frosted glass, as the shell's
-/// (the default); or Genoma's lens, what is under it bent at its rim and
-/// its colours parting there (Akusen, 2026-12-07, to try).
+/// What the scratchpad's plate is made of: Genoma's lens, what is under it
+/// bent at its rim and its colours parting there (the default: Akusen,
+/// 2026-12-07, so the scratchpad stands apart from the shell's surfaces);
+/// or frosted glass, as the shell's.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PadGlass {
-    #[default]
     Frost,
+    #[default]
     Lens,
 }
 
@@ -278,6 +279,10 @@ pub struct MonitorConfig {
     /// How its rooms lay out their windows, over `[layout] mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<RoomLayout>,
+    /// Its top-left corner in the layout the pointer crosses, `[x, y]`
+    /// (Bioma's MONITORS page writes it). Without one, right of the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -511,6 +516,7 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
 pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     let mut files = Vec::new();
     let mut table = read(path, 0, &mut files, reader)?;
+    same_monitors_joined(&mut table);
     if !table.contains_key("keybinds") {
         let defaults: Table = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
         table.insert("keybinds".into(), Value::Table(defaults));
@@ -535,6 +541,24 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
         }
     }
     Ok(Loaded { config, files })
+}
+
+/// The `[[monitor]]` entries of one name made one, key by key, the later
+/// winning, where the first stood: Bioma's file places a monitor and the
+/// person's own sets its refresh, and neither undoes the other. An entry
+/// without a name is left for the configuration to refuse.
+fn same_monitors_joined(table: &mut Table) {
+    let Some(Value::Array(list)) = table.get_mut("monitor") else { return };
+    let mut out: Vec<Value> = Vec::with_capacity(list.len());
+    for item in std::mem::take(list) {
+        let name = item.get("name").and_then(Value::as_str).map(str::to_owned);
+        let first = name.as_ref().and_then(|n| out.iter_mut().find(|o| o.get("name").and_then(Value::as_str) == Some(n.as_str())));
+        match (first, item) {
+            (Some(Value::Table(base)), Value::Table(over)) => merge(base, over, false),
+            (_, item) => out.push(item),
+        }
+    }
+    *list = out;
 }
 
 /// Deep enough for Bioma's file and one of the user's own; a loop stops here.

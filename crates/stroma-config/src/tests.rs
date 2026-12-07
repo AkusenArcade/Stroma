@@ -243,6 +243,21 @@ fn a_bind_taken_from_the_main_file_stays_as_a_comment() {
     assert_eq!(load(&main).unwrap().config.keybinds.len(), 2);
 }
 
+/// Bioma's file places a monitor, the person's own sets its refresh: one
+/// monitor, both said, the person's file winning where both say a thing.
+#[test]
+fn a_monitor_named_twice_is_one_monitor_with_both_said() {
+    let d = Dir::new("monitor-twice");
+    d.write("bioma-monitors.toml", "[[monitor]]\nname = \"HDMI-A-1\"\nposition = [0, 1440]\nvrr = \"on\"\n\n[[monitor]]\nname = \"DP-1\"\nposition = [0, 0]\n");
+    let p = d.write("config.toml", "include = [\"bioma-monitors.toml\"]\n\n[[monitor]]\nname = \"HDMI-A-1\"\nvrr = \"off\"\n");
+    let c = load(&p).unwrap().config;
+    assert_eq!(c.monitors.len(), 2);
+    let hdmi = c.monitors.iter().find(|m| m.name == "HDMI-A-1").unwrap();
+    assert_eq!(hdmi.position, Some([0, 1440]));
+    assert_eq!(hdmi.vrr, Vrr::Off);
+    assert_eq!(c.monitors.iter().find(|m| m.name == "DP-1").unwrap().position, Some([0, 0]));
+}
+
 #[test]
 fn a_monitor_says_its_variable_refresh() {
     let c: Config = toml::from_str("[[monitor]]\nname = \"DP-1\"\nvrr = \"fullscreen\"\n\n[[monitor]]\nname = \"HDMI-A-1\"\n").unwrap();
@@ -266,11 +281,11 @@ fn super_and_mod_are_one_key_when_a_file_takes_it() {
 }
 
 #[test]
-fn the_scratchpad_is_frosted_unless_the_lens_is_asked_for() {
+fn the_scratchpad_is_a_lens_unless_frost_is_asked_for() {
     let d = Dir::new("pad-glass");
     let c = load(&d.write("config.toml", "")).unwrap().config;
-    assert_eq!(c.scratchpad.glass, PadGlass::Frost);
-    let c = load(&d.write("config.toml", "[scratchpad]\nglass = \"lens\"\n")).unwrap().config;
     assert_eq!(c.scratchpad.glass, PadGlass::Lens);
+    let c = load(&d.write("config.toml", "[scratchpad]\nglass = \"frost\"\n")).unwrap().config;
+    assert_eq!(c.scratchpad.glass, PadGlass::Frost);
     assert!(load(&d.write("config.toml", "[scratchpad]\nglass = \"marble\"\n")).is_err());
 }
