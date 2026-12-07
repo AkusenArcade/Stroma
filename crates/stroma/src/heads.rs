@@ -4,8 +4,10 @@
 //! shows there. The space (stroma-space) has a monitor for each, whose
 //! camera says which part of the plane it shows.
 //!
-//! Heads stand side by side, left to right, in the order they came, their
-//! top edges level: the layout the pointer crosses from one to the next.
+//! Heads stand where their monitor's config places them (`position`, which
+//! Bioma's MONITORS page writes); the others side by side right of them, in
+//! the order they came, their top edges level: the layout the pointer
+//! crosses from one to the next.
 //!
 //! The windows are one scene: each head's windows are put in it around an
 //! origin of the head's own, far from every other head's, and a head's
@@ -151,7 +153,6 @@ impl App {
             PhysicalProperties { size: spec.physical.into(), subpixel: Subpixel::Unknown, make: spec.make.clone(), model: spec.model.clone() },
         );
         let global = output.create_global::<App>(&self.server.handle);
-        let x = self.heads.iter().map(|h| h.at.0 + h.size.0 as i32).max().unwrap_or(0);
         let axis = self.config.config().monitors.iter().find(|m| m.name == spec.name).or(self.config.config().monitors.first()).map_or(stroma_space::Axis::Horizontal, |m| match m.axis {
             stroma_config::Axis::Horizontal => stroma_space::Axis::Horizontal,
             stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
@@ -180,7 +181,7 @@ impl App {
             make: spec.make,
             model: spec.model,
             physical: spec.physical,
-            at: (x, 0),
+            at: (0, 0),
             size: spec.size,
             refresh: spec.refresh,
             target,
@@ -197,11 +198,13 @@ impl App {
             pace: Default::default(),
             shown: Vec::new(),
         };
-        head.set_mode();
         head.lay_out();
-        log::info!("{}: {}×{} at {},{}", head.name, head.size.0, head.size.1, head.at.0, head.at.1);
         self.heads.push(head);
         let i = self.heads.len() - 1;
+        self.place_heads();
+        self.heads[i].set_mode();
+        let head = &self.heads[i];
+        log::info!("{}: {}×{} at {},{}", head.name, head.size.0, head.size.1, head.at.0, head.at.1);
         self.declare_rooms(i);
         self.heads_changed();
         i
@@ -228,12 +231,7 @@ impl App {
         self.renderer.destroy_target(head.target);
         self.scene.remove(head.camera);
         // Those right of it close the gap.
-        let mut x = 0;
-        for h in &mut self.heads {
-            h.at.0 = x;
-            x += h.size.0 as i32;
-            h.set_mode();
-        }
+        self.place_heads();
         log::info!("{name} gone");
         self.heads_changed();
     }
@@ -251,17 +249,55 @@ impl App {
         let monitor = head.monitor;
         head.lay_out();
         self.space.set_monitor_size(monitor, Size { w: f64::from(size.0), h: f64::from(size.1) });
-        let mut x = 0;
-        for h in &mut self.heads {
-            h.at.0 = x;
-            x += h.size.0 as i32;
-            h.set_mode();
-        }
+        self.place_heads();
+        self.heads[i].set_mode();
         self.heads_changed();
     }
 
+    /// Every head's corner: where its monitor's config places it; each
+    /// other, in the order they came, at 0,0 if no screen covers it there,
+    /// else right of them all, top edges level;
+    /// then the whole moved so its top-left corner is 0,0. A head moved has
+    /// its output told. Whether any moved.
+    pub(crate) fn place_heads(&mut self) -> bool {
+        let c = self.config.config();
+        let wanted: Vec<Option<(i32, i32)>> =
+            self.heads.iter().map(|h| c.monitors.iter().find(|m| m.name == h.name).and_then(|m| m.position).map(|[x, y]| (x, y))).collect();
+        let size = |i: usize| (self.heads[i].size.0 as i32, self.heads[i].size.1 as i32);
+        // Placed: (index, corner). Those placed by the config first.
+        let mut placed: Vec<(usize, (i32, i32))> = wanted.iter().enumerate().filter_map(|(i, w)| w.map(|p| (i, p))).collect();
+        for i in (0..self.heads.len()).filter(|i| wanted[*i].is_none()) {
+            let (w, h) = size(i);
+            let free = |x: i32, y: i32| {
+                placed.iter().all(|(j, (px, py))| {
+                    let (pw, ph) = size(*j);
+                    x + w <= *px || *px + pw <= x || y + h <= *py || *py + ph <= y
+                })
+            };
+            // The corner where the first screen stands, if nothing does;
+            // else right of them all, top edges level.
+            let p = if free(0, 0) { (0, 0) } else { (placed.iter().map(|(j, (px, _))| px + size(*j).0).max().unwrap_or(0), 0) };
+            placed.push((i, p));
+        }
+        placed.sort_by_key(|(i, _)| *i);
+        let at: Vec<(i32, i32)> = placed.into_iter().map(|(_, p)| p).collect();
+        let left = at.iter().map(|p| p.0).min().unwrap_or(0);
+        let top = at.iter().map(|p| p.1).min().unwrap_or(0);
+        let mut moved = false;
+        for (h, (x, y)) in self.heads.iter_mut().zip(at) {
+            let p = (x - left, y - top);
+            if h.at != p {
+                h.at = p;
+                h.set_mode();
+                log::info!("{}: at {},{}", h.name, p.0, p.1);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// Every head placed, sized or gone: what depends on them told.
-    fn heads_changed(&mut self) {
+    pub(crate) fn heads_changed(&mut self) {
         self.resize_lock();
         self.outputs_changed();
         for h in &self.heads {

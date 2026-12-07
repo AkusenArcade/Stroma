@@ -1223,6 +1223,38 @@ fn two_heads_stand_side_by_side() {
     assert_ne!(m[0].active_room, m[1].active_room);
 }
 
+/// A screen placed by its monitor's `position` stands there (Akusen's
+/// second monitor, below the first), the pointer reaches it going down,
+/// and a configuration saved without it puts it back beside the first.
+#[test]
+fn a_head_stands_where_its_monitor_is_placed() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-2\"\nposition = [320, 1080]\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    let m = s.monitors();
+    assert_eq!((m[0].position, m[1].position), ([0.0, 0.0], [320.0, 1080.0]));
+    s.input(Input::Motion { x: 900.0, y: 1500.0 });
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let below = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    assert_eq!(s.monitor_of(below), "STROMA-2");
+    // Placed above: the whole moves so its corner is 0,0.
+    std::fs::write(s.dir.join("config.toml"), "[[monitor]]\nname = \"STROMA-2\"\nposition = [0, -720]\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.monitors()[1].position != [0.0, 0.0] {
+        assert!(Instant::now() < until, "never placed above: {:?}", s.monitors());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.monitors()[0].position, [0.0, 720.0]);
+    std::fs::write(s.dir.join("config.toml"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.monitors()[1].position != [1920.0, 0.0] {
+        assert!(Instant::now() < until, "never put back beside: {:?}", s.monitors());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.monitors()[0].position, [0.0, 0.0]);
+}
+
 /// A window opens on the screen the pointer is on, and only that screen
 /// shows it.
 #[test]

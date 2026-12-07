@@ -2,7 +2,9 @@
 //! wlr-randr, kanshi) read and change them. Every head is described as it
 //! is (name, mode, place in the layout); a configuration is applied only
 //! if it leaves them as they are. Anything else fails, said so, until
-//! Stroma changes modes and places itself (phase 2).
+//! Stroma changes modes itself (phase 2). A monitor's place is its config's
+//! `position`, which Bioma's MONITORS page writes (bioma-monitors.toml), as
+//! it does on Umbriel: read here as the heads then stand.
 
 use std::sync::{Arc, Mutex};
 

@@ -552,8 +552,13 @@ impl App {
         for i in 0..self.heads.len() {
             self.declare_rooms(i);
         }
-        self.arrange();
-        self.apply_vrr();
+        if self.place_heads() {
+            // Arranges and applies the refresh too.
+            self.heads_changed();
+        } else {
+            self.arrange();
+            self.apply_vrr();
+        }
         log::info!("config reloaded");
     }
 

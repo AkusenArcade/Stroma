@@ -539,6 +539,10 @@ Stroma instead of niri/Umbriel, and the first public test package.
   fractional scale: X11's coordinates in physical pixels and the
   programs told Xft.dpi/GDK_SCALE (KWin's way), the layout mapping
   changed for X11 windows. Each is days; his order decides.
+  His answer (Akusen, 2026-12-07): Xwayland at the first X11 client is
+  dropped if it stays this complex; for drag and drop and fractional
+  scale, read how Umbriel does Xwayland (it works well for him) and
+  follow it, copying where it fits.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
