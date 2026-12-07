@@ -2316,6 +2316,12 @@ fn cast(bus: &str, session: &str, types: u32, restore: Option<&str>) -> u32 {
 
 /// A cast's frames taken by the test client: (how many, ms, middle pixel).
 fn consume(node: u32, frames: u32, dmabuf: bool) -> (u32, u64, [u8; 3]) {
+    let (n, ms, px, _) = consume_counting(node, frames, dmabuf);
+    (n, ms, px)
+}
+
+/// As `consume`, and how many frames had a black middle.
+fn consume_counting(node: u32, frames: u32, dmabuf: bool) -> (u32, u64, [u8; 3], u32) {
     let mut args = vec!["--consume".to_owned(), node.to_string(), frames.to_string()];
     if dmabuf {
         args.push("--dmabuf".into());
@@ -2324,7 +2330,7 @@ fn consume(node: u32, frames: u32, dmabuf: bool) -> (u32, u64, [u8; 3]) {
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().find(|l| l.starts_with("frames ")).unwrap_or_else(|| panic!("no frames: {text}"));
     let n: Vec<u64> = line.split_whitespace().skip(1).map(|w| w.parse().unwrap()).collect();
-    (n[0] as u32, n[1], [n[2] as u8, n[3] as u8, n[4] as u8])
+    (n[0] as u32, n[1], [n[2] as u8, n[3] as u8, n[4] as u8], n[5] as u32)
 }
 
 /// The portal backend casts a window no monitor shows, at the pace it
@@ -2395,6 +2401,82 @@ fn the_portal_casts_a_hidden_window_and_a_chosen_monitor() {
     assert_eq!(n, 60);
     assert!(ms < 1500, "60 frames of a monitor in {ms} ms");
     assert!(s.log().contains("Monitor(\"STROMA-1\")"), "the monitor cast:\n{}", s.log());
+}
+
+/// A window that draws at every frame (as one under a moving pointer does)
+/// is cast without a black frame: the cast drew the picture before the
+/// one just committed, whose key the renderer had let go — black when no
+/// screen had drawn it. Needs PipeWire.
+#[test]
+fn a_window_drawing_all_the_time_is_cast_without_black_frames() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime)], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut s = s;
+    s.client(&["--colour", "c06040", "--animate", "30", "--app-id", "cast.busy"]);
+    std::thread::sleep(Duration::from_millis(500));
+    // Shown on no screen (another room, under OBS): no frame of a monitor
+    // has taken its pictures before the cast does.
+    s.act(Action::SendToScratchpad);
+    let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/b", 2, Some("window:cast.busy"));
+    let (n, _, _, black) = consume_counting(node, 90, false);
+    assert_eq!(n, 90);
+    assert_eq!(black, 0, "{black} of {n} frames black");
+}
+
+/// An X11 program's drop-down (an override-redirect window of its own, as
+/// Steam's) is in its window's cast, where it is over it. Needs Xwayland
+/// and PipeWire.
+#[test]
+fn an_x11_windows_menu_is_in_its_cast() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    let xwayland = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("Xwayland").is_file()));
+    if !Path::new(&runtime).join("pipewire-0").exists() || !xwayland {
+        eprintln!("no PipeWire or Xwayland: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime), ("STROMA_XWAYLAND", "1".as_ref())], "--headless");
+    let until = Instant::now() + Duration::from_secs(10);
+    let display = loop {
+        let log = s.log();
+        if log.contains("portal backend")
+            && let Some(d) = log.lines().find_map(|l| l.split("Xwayland ready: DISPLAY=").nth(1).map(str::to_owned))
+        {
+            break d.trim().to_owned();
+        }
+        assert!(Instant::now() < until, "no portal or Xwayland:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let x = s.client_x11(&display, &["--colour", "c06040", "--menu", "40", "30"]);
+    x.wait_for("x11 menu", Duration::from_secs(10));
+    s.settle();
+    let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/x", 2, Some("window:stroma-x11"));
+    let shot = s.dir.join("x11menu.ppm");
+    let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client"))
+        .args(["--consume", &node.to_string(), "1", "--save", &shot.to_string_lossy()])
+        .output()
+        .expect("the consumer");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("frames "), "no frames");
+    let bytes = std::fs::read(&shot).expect("the frame");
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(32)]).into_owned();
+    let head: Vec<&str> = text.split_whitespace().take(4).collect();
+    let (w, h): (usize, usize) = (head[1].parse().unwrap(), head[2].parse().unwrap());
+    let body = &bytes[bytes.len() - w * h * 3..];
+    let px = |x: usize, y: usize| [body[(y * w + x) * 3], body[(y * w + x) * 3 + 1], body[(y * w + x) * 3 + 2]];
+    assert_eq!(px(100, 60), [0x40, 0xc0, 0x40], "the menu in the cast");
+    assert_eq!(px(w - 20, h - 20), [0xc0, 0x60, 0x40], "the window round it");
 }
 
 /// A room laid out as dwindle by the config: each window halves what the

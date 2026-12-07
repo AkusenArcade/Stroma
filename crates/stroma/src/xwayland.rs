@@ -144,7 +144,16 @@ impl App {
     fn x11_open(&mut self, window: X11Surface, surface: WlSurface) {
         if window.is_override_redirect() {
             if !self.x11.overlays.iter().any(|(w, _)| *w == window) {
-                self.x11.overlays.push((window, Vec::new()));
+                // Its picture, if it came before its surface was known as
+                // its (Xwayland commits, then associates): else it stayed
+                // unseen until it drew again — a menu that never repaints.
+                let parts = self.surfaces.committed(&self.renderer, &surface, (0.0, 0.0));
+                self.x11.overlays.push((window.clone(), parts));
+                self.layers_dirty = true;
+                self.backend.redraw();
+                for id in self.windows_under_overlay(&window) {
+                    self.window_drew(id);
+                }
             }
             return;
         }
@@ -305,7 +314,12 @@ impl App {
     fn x11_close(&mut self, window: &X11Surface) {
         self.x11.waiting.retain(|w| w != window);
         if let Some(i) = self.x11.overlays.iter().position(|(w, _)| w == window) {
+            let over = self.windows_under_overlay(window);
             let (w, _) = self.x11.overlays.remove(i);
+            // The windows it was a menu of: cast again without it.
+            for id in over {
+                self.window_drew(id);
+            }
             if let Some(s) = w.wl_surface() {
                 self.surfaces.forget_surface(&self.renderer, &s);
             }
@@ -325,7 +339,42 @@ impl App {
         self.x11.overlays[i].1 = self.surfaces.committed(&self.renderer, root, (0.0, 0.0));
         self.layers_dirty = true;
         self.backend.redraw();
+        // A program's drop-down over its own window: in that window's casts.
+        let overlay = self.x11.overlays[i].0.clone();
+        for id in self.windows_under_overlay(&overlay) {
+            self.window_drew(id);
+        }
         true
+    }
+
+    /// The X11 windows an override-redirect window is a menu of: the same
+    /// program's (by its pid), where it is over them.
+    fn windows_under_overlay(&self, overlay: &X11Surface) -> Vec<stroma_space::WindowId> {
+        let o = overlay.last_configure();
+        self.windows
+            .iter()
+            .filter(|(_, w)| w.mapped)
+            .filter_map(|(id, w)| w.toplevel.x11().map(|x| (*id, x)))
+            .filter(|(_, x)| same_program(x, overlay) && x.last_configure().overlaps(o))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// An X11 window's drop-downs and menus (the same program's
+    /// override-redirect windows over it) on its cast's list, where they
+    /// are over it, as a person sees them.
+    pub fn cast_x11_overlays(&self, list: &mut genoma_render::DrawList, window: &X11Surface) {
+        let g = window.last_configure();
+        for (w, parts) in &self.x11.overlays {
+            let o = w.last_configure();
+            if !same_program(window, w) || !o.overlaps(g) {
+                continue;
+            }
+            let at = ((o.loc.x - g.loc.x) as f32, (o.loc.y - g.loc.y) as f32);
+            for p in parts {
+                crate::popups::push_part(list, p, at);
+            }
+        }
     }
 
     /// The override-redirect windows on a head, drawn where X11 puts them.
@@ -524,4 +573,15 @@ impl XwmHandler for App {
         self.x11.overlays.clear();
         self.x11.waiting.clear();
     }
+}
+
+/// The bits of an X11 window's id that name the client that made it: an X
+/// server gives each connection its own base under this mask (Xwayland's,
+/// as Xorg's, is 0x1fffff).
+const X_CLIENT_BITS: u32 = !0x001f_ffff;
+
+/// Whether two X11 windows are one program's: made by one connection, or
+/// saying one pid. A menu (Steam's drop-downs) seldom says its pid.
+fn same_program(a: &X11Surface, b: &X11Surface) -> bool {
+    a.window_id() & X_CLIENT_BITS == b.window_id() & X_CLIENT_BITS || a.pid().is_some_and(|p| b.pid() == Some(p))
 }

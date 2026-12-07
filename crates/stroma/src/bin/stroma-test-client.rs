@@ -54,7 +54,9 @@
 //! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
 //! It says `x11 mapped` once mapped, `x11 configured X Y W H` at each
 //! configure. With `--override X Y` it is an override-redirect window there
-//! (a menu's kind), 200 × 100.
+//! (a menu's kind), 200 × 100. With `--menu DX DY` it opens, once placed, a
+//! menu of its own (override-redirect, on the same connection, 120 × 60,
+//! 40c040) DX, DY from its corner, and says `x11 menu`.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -493,6 +495,10 @@ fn x11(args: &[String]) {
         println!("x11 copied");
     }
     let paste = args.iter().any(|a| a == "--paste");
+    // The menu waits for the window to be placed: a configure after it is
+    // mapped and away from 0, 0 (the first ones say 0, 0).
+    let mut seen_mapped = false;
+    let mut menu: Option<(i16, i16)> = args.iter().position(|a| a == "--menu").map(|i| (args[i + 1].parse().expect("an x"), args[i + 2].parse().expect("a y")));
     // `--xsettings`: what the XSETTINGS manager says, one `xsetting NAME=VALUE`
     // line each, then `xsettings read`.
     if args.iter().any(|a| a == "--xsettings") {
@@ -640,6 +646,7 @@ fn x11(args: &[String]) {
             }
             Event::SelectionNotify(_) => println!("pasted nothing"),
             Event::MapNotify(_) => {
+                seen_mapped = true;
                 println!("x11 mapped");
                 if paste {
                     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -656,7 +663,17 @@ fn x11(args: &[String]) {
                     println!("x11 repainted");
                 }
             }
-            Event::ConfigureNotify(e) if e.window == win => println!("x11 configured {} {} {} {}", e.x, e.y, e.width, e.height),
+            Event::ConfigureNotify(e) if e.window == win => {
+                println!("x11 configured {} {} {} {}", e.x, e.y, e.width, e.height);
+                if seen_mapped && (e.x, e.y) != (0, 0) && let Some((dx, dy)) = menu.take() {
+                    let m = conn.generate_id().expect("an id");
+                    let aux = CreateWindowAux::new().background_pixel(0x40_c0_40).override_redirect(1);
+                    conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, m, root, e.x + dx, e.y + dy, 120, 60, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a menu");
+                    conn.map_window(m).expect("mapped");
+                    conn.flush().expect("flushed");
+                    println!("x11 menu");
+                }
+            }
             Event::ClientMessage(e) if e.data.as_data32()[0] == delete => {
                 println!("closed");
                 return;
@@ -1192,8 +1209,9 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
         PodSerializer::serialize(Cursor::new(&mut b), &pod::Value::Object(o)).expect("a pod");
         b
     };
-    // (frames seen, the first's middle pixel, when the first came, size)
-    let seen = Rc::new(RefCell::new((0u32, [0u8; 3], None::<Instant>, (0u32, 0u32))));
+    // (frames seen, the first's middle pixel, when the first came, size,
+    // frames whose middle was black)
+    let seen = Rc::new(RefCell::new((0u32, [0u8; 3], None::<Instant>, (0u32, 0u32), 0u32)));
     let link = Rc::new(RefCell::new(None::<pw::link::Link>));
     let ml = main_loop.clone();
     let _listener = stream
@@ -1237,12 +1255,16 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
                 }
                 let stride = d.chunk().stride().max(size.0 as i32 * 4) as usize;
                 let offset = d.chunk().offset() as usize;
+                let middle = d.data().and_then(|bytes| {
+                    let at = offset + (size.1 as usize / 2) * stride + (size.0 as usize / 2) * 4;
+                    bytes.get(at..at + 4).map(|px| [px[2], px[1], px[0]])
+                });
+                if middle == Some([0, 0, 0]) {
+                    seen.4 += 1;
+                }
                 if seen.0 == 0 {
-                    if let Some(bytes) = d.data() {
-                        let at = offset + (size.1 as usize / 2) * stride + (size.0 as usize / 2) * 4;
-                        if let Some(px) = bytes.get(at..at + 4) {
-                            seen.1 = [px[2], px[1], px[0]];
-                        }
+                    if let Some(px) = middle {
+                        seen.1 = px;
                     }
                     seen.2 = Some(Instant::now());
                 }
@@ -1262,7 +1284,7 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
                 }
                 if seen.0 == frames {
                     let ms = seen.2.map_or(0, |t| t.elapsed().as_millis());
-                    println!("frames {} {ms} {} {} {}", seen.0, seen.1[0], seen.1[1], seen.1[2]);
+                    println!("frames {} {ms} {} {} {} {}", seen.0, seen.1[0], seen.1[1], seen.1[2], seen.4);
                     ml.quit();
                 }
             }

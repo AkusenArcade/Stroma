@@ -104,11 +104,13 @@ impl App {
 
     pub fn popup_gone(&mut self, surface: &WlSurface) {
         let window = self.popups.manager.find_popup(surface).and_then(|k| find_popup_root_surface(&k).ok()).and_then(|r| self.window_of(&r));
+        self.popups.parts.remove(&surface.id());
+        self.effects.shapes.remove(&surface.id());
+        // Its window's casts drawn again without it (before, with it: the
+        // menu stayed in the cast until the window drew again).
         if let Some(id) = window {
             self.window_drew(id);
         }
-        self.popups.parts.remove(&surface.id());
-        self.effects.shapes.remove(&surface.id());
         self.surfaces.forget_surface(&self.renderer, surface);
         self.popups.manager.cleanup();
         self.layers_dirty = true;

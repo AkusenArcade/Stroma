@@ -350,6 +350,9 @@ impl App {
             // Its menus and drop-downs over it, as a person sees them.
             let root = w.toplevel.wl_surface().clone();
             self.cast_popups(&mut list, &root);
+            if let Some(x) = w.toplevel.x11() {
+                self.cast_x11_overlays(&mut list, x);
+            }
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
         }

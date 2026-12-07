@@ -1068,10 +1068,6 @@ impl App {
         let off = (gx as f32, gy as f32);
         let parts = self.surfaces.committed(&self.renderer, root, off);
         self.touch(root);
-        if !parts.is_empty() {
-            // A cast of it has a new picture to send.
-            self.window_drew(id);
-        }
         log::trace!("window {id}: commit, {} parts", parts.len());
         if parts.is_empty() && self.windows[&id].mapped {
             self.window_unmapped(id, root);
@@ -1081,11 +1077,17 @@ impl App {
         if !parts.is_empty() && self.resizing.is_some() && self.windows[&id].mapped && !self.space.is_floating(id) {
             self.arrange();
         }
-        let win = self.windows.get_mut(&id).expect("found above");
         if !parts.is_empty() {
+            let win = self.windows.get_mut(&id).expect("found above");
             win.parts = parts.iter().map(|p| p.surface.clone()).collect();
             win.pictures = parts.clone();
+            // A cast of it has a new picture to send: this one. Told before
+            // `pictures` took it, the cast drew the picture before, whose
+            // key the renderer had just let go: a black frame at every
+            // commit, a flicker while the pointer moved over it.
+            self.window_drew(id);
         }
+        let win = self.windows.get_mut(&id).expect("found above");
         while win.images.len() < parts.len() {
             let n = self.scene.create(Kind::Image, Role::None);
             overlay(&mut self.scene, n);
