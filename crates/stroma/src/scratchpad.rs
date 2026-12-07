@@ -13,9 +13,14 @@ use crate::App;
 
 /// How much of the theme's background the scratchpad's glass holds.
 const PAD_TINT: f32 = 0.6;
-/// And how much of the shell's tint over that (`glass_tint`, the theme's
-/// secondary): a hint that tells it from a room's glass (Akusen's wish).
-const PAD_HINT: f32 = 0.08;
+/// And the shell's tint in it (`glass_tint`, the theme's secondary), a hint
+/// that tells it from a room's glass (Akusen's wish): its hue only, the
+/// background's lightness kept, so a pastel secondary colours the glass
+/// instead of only lightening it. How far the glass's colour moves to that
+/// hue, and at what chroma (OKLab), less wherever sRGB has no such colour
+/// at the background's lightness.
+const PAD_HINT: f32 = 0.7;
+const PAD_HINT_CHROMA: f32 = 0.15;
 /// The plate's shadow: very diffuse, so it reads as a layer over the
 /// rooms (Akusen's wish), deeper than Bioma's `--shadow-float`.
 const PAD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
@@ -36,15 +41,63 @@ const LENS_FROST: f32 = 2.0;
 const LENS_TINT: f32 = 0.35;
 const LENS_RIM: f32 = 0.2;
 
-/// `base` at `a` laid over what is under, then `hint` at `b` over that, as
-/// one colour and its amount: what the glass takes in one tint.
-fn hinted(base: [f32; 4], a: f32, hint: [f32; 4], b: f32) -> [f32; 4] {
-    let amount = 1.0 - (1.0 - a) * (1.0 - b);
-    if amount <= 0.0 {
-        return [base[0], base[1], base[2], 0.0];
+/// `base` moved `k` of the way to `hint`'s hue at `PAD_HINT_CHROMA`, its
+/// lightness and alpha kept: what the glass takes as its tint. A hint with
+/// no hue (a grey) leaves it as it is.
+fn hued(base: [f32; 4], hint: [f32; 4], k: f32) -> [f32; 4] {
+    let [l, a, b] = oklab(base);
+    let [_, ha, hb] = oklab(hint);
+    let c = ha.hypot(hb);
+    if c < 0.01 {
+        return base;
     }
-    let mix = |i: usize| (base[i] * a * (1.0 - b) + hint[i] * b) / amount;
-    [mix(0), mix(1), mix(2), amount]
+    let (a, b) = (a + (ha / c * PAD_HINT_CHROMA - a) * k, b + (hb / c * PAD_HINT_CHROMA - b) * k);
+    // Less chroma until sRGB has the colour.
+    let mut t = 1.0;
+    let mut rgb = from_oklab([l, a, b]);
+    for _ in 0..24 {
+        if rgb.iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v)) {
+            break;
+        }
+        t *= 0.9;
+        rgb = from_oklab([l, a * t, b * t]);
+    }
+    let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
+    [r, g, b, base[3]]
+}
+
+fn to_linear(v: f32) -> f32 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_linear(v: f32) -> f32 {
+    if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 }
+}
+
+/// An sRGB colour in OKLab (Björn Ottosson's).
+fn oklab(c: [f32; 4]) -> [f32; 3] {
+    let [r, g, b] = [to_linear(c[0]), to_linear(c[1]), to_linear(c[2])];
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// An OKLab colour back in sRGB, unclamped: outside 0–1 where sRGB has
+/// no such colour.
+fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
+    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    [
+        from_linear(4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_),
+        from_linear(-1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_38 * s_),
+        from_linear(-0.004_196_086_3 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_),
+    ]
 }
 
 /// The plate under the scratchpad's windows, in the scene of windows, with
@@ -165,7 +218,8 @@ impl App {
         let s = &mut self.scene;
         let first = s.value(n, Prop::Width).is_none();
         let g = if first { None } else { timing };
-        let mut fill = hinted(look.ring, PAD_TINT, look.tint, PAD_HINT);
+        let mut fill = hued(look.ring, look.tint, PAD_HINT);
+        fill[3] = PAD_TINT;
         // The lens tints and frosts what it bends itself.
         if lensed {
             fill[3] = 0.0;
@@ -188,7 +242,8 @@ impl App {
             let lens = self.pad_lens;
             let _ = s.set(lens, Prop::Present, Value::Bool(lensed), None);
             if lensed {
-                let t = hinted(look.ring, LENS_TINT, look.tint, PAD_HINT);
+                let mut t = hued(look.ring, look.tint, PAD_HINT);
+                t[3] = LENS_TINT;
                 let values = vec![look.radius, LENS_BEND, LENS_PARTING, LENS_FROST, t[0], t[1], t[2], t[3], LENS_RIM];
                 let _ = s.set(lens, Prop::Values, Value::Numbers(values), None);
                 let _ = s.set(lens, Prop::Width, Value::Number(w), g);
@@ -249,5 +304,29 @@ impl App {
     pub(crate) fn pad_holds(&self) -> bool {
         let pad = self.space.pad();
         pad.is_some() && (self.windows.iter().any(|(id, w)| w.mapped && self.space.room_of(*id) == pad) || self.space.room_of(stroma_space::HOLDER) == pad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::srgb;
+
+    #[test]
+    fn a_pastel_hint_colours_the_glass_at_its_lightness() {
+        // Akusen's matugen palette, 2026-12-07: a dark background, a pastel
+        // lilac secondary.
+        let (bg, lilac) = (srgb(0x0d14_18ff), srgb(0xcec0_e8ff));
+        let t = hued(bg, lilac, PAD_HINT);
+        assert!((oklab(t)[0] - oklab(bg)[0]).abs() < 0.005, "lightness kept");
+        // Bluer and redder than the teal-dark background: towards lilac.
+        assert!(t[2] > bg[2] && t[0] > bg[0], "{t:?}");
+        assert!(t.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn a_grey_hint_leaves_the_glass_alone() {
+        let bg = srgb(0x0d14_18ff);
+        assert_eq!(hued(bg, srgb(0x8080_80ff), PAD_HINT), bg);
     }
 }
