@@ -1041,6 +1041,42 @@ fn the_pointer_is_drawn_and_follows_a_keyboard_focus() {
     assert_eq!(differing(&with, &without, (1500, 500)), 0, "and gone from where it was");
 }
 
+/// The arrow on a head at scale 2 is the theme's 48 px picture for a
+/// 24 px cursor, covering four times the pixels it does at scale 1: sharp,
+/// not the small picture grown.
+#[test]
+fn the_pointer_on_a_scaled_head_is_the_theme_at_its_pixels() {
+    if !Path::new("/usr/share/icons/Adwaita/cursors").exists() {
+        eprintln!("no Adwaita cursors: skipped");
+        return;
+    }
+    let covered = |scale: &str| {
+        CONFIG.with(|c| *c.borrow_mut() = Some(format!("[[monitor]]\nname = \"STROMA-1\"\nscale = {scale}\n")));
+        let s = Stroma::start_with(&[("XCURSOR_THEME", "Adwaita".as_ref()), ("XCURSOR_SIZE", "24".as_ref()), ("STROMA_SHOT_CURSOR", "1".as_ref())]);
+        s.input(Input::Motion { x: 200.0, y: 200.0 });
+        s.settle();
+        let shot = s.dir.join("arrow.png");
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let p = image::open(&shot).unwrap().to_rgb8();
+        // Against the ground beside it, the same on each row.
+        let k: u32 = if scale == "2" { 2 } else { 1 };
+        let mut n = 0;
+        for y in 190 * k..260 * k {
+            for x in 190 * k..260 * k {
+                if p.get_pixel(x, y) != p.get_pixel(x + 400, y) {
+                    n += 1;
+                }
+            }
+        }
+        (n, s.log())
+    };
+    let (one, _) = covered("1");
+    let (two, log) = covered("2");
+    assert!(log.contains("from its 48 px picture, for 48 px"), "the 48 px picture: {log}");
+    let ratio = two as f64 / one.max(1) as f64;
+    assert!((3.0..5.0).contains(&ratio), "four times the pixels: {one} at 1, {two} at 2");
+}
+
 #[test]
 fn a_window_of_one_size_floats_in_the_middle() {
     let mut s = Stroma::start();
@@ -2481,6 +2517,42 @@ fn a_window_drawing_all_the_time_is_cast_without_black_frames() {
     let (n, _, _, black) = consume_counting(node, 90, false);
     assert_eq!(n, 90);
     assert_eq!(black, 0, "{black} of {n} frames black");
+}
+
+/// On a head at scale 1.5, a window's cast and the monitor's are in its
+/// pixels: the window's logical size half as large again, the monitor's
+/// mode. Needs PipeWire.
+#[test]
+fn casts_on_a_scaled_head_are_in_its_pixels() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nscale = 1.5\n".into()));
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime)], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut s = s;
+    s.client(&["--colour", "c06040", "--app-id", "cast.scaled"]);
+    s.settle();
+    let place = s.windows()[0].place;
+    let format = |node: u32| {
+        let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "5"]).output().expect("the consumer");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.lines().find(|l| l.starts_with("format ")).unwrap_or_else(|| panic!("no format: {text}")).to_owned();
+        let n: Vec<u32> = line.split_whitespace().skip(1).take(2).map(|w| w.parse().unwrap()).collect();
+        (n[0], n[1])
+    };
+    let window = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/b", 2, Some("window:cast.scaled"));
+    assert_eq!(format(window), ((place[2] * 1.5).round() as u32, (place[3] * 1.5).round() as u32), "the window at {place:?}");
+    let monitor = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/c", 1, Some("monitor:STROMA-1"));
+    assert_eq!(format(monitor), (1920, 1080));
 }
 
 /// An X11 program's drop-down (an override-redirect window of its own, as

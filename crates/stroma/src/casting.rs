@@ -216,7 +216,9 @@ impl App {
             let p = w.pictures.first()?;
             Some((p.size.0 as i32, p.size.1 as i32))
         })?;
-        Some((gw.max(1) as u32, gh.max(1) as u32))
+        // In the pixels of the screen it is on, as its buffer is drawn.
+        let k = self.heads.get(self.head_of_window(id)).map_or(1.0, |h| h.scale);
+        Some((((f64::from(gw) * k).round() as u32).max(1), ((f64::from(gh) * k).round() as u32).max(1)))
     }
 
     pub fn cast_event(&mut self, e: Event) {
@@ -315,7 +317,8 @@ impl App {
             Source::Room(room) => self.space.monitor_of_room(*room).and_then(|m| self.heads.iter().find(|h| h.monitor == m)).map(|h| on_pixels(h, px, py)),
             Source::Window(id) => self.windows.get(id).and_then(|w| self.scene.extent(w.frame.node)).map(|e| {
                 let (sx, sy) = self.to_scene(px, py);
-                ((sx - f64::from(e[0]), sy - f64::from(e[1])), (f64::from(e[2]), f64::from(e[3])))
+                let k = self.heads.get(self.head_of_window(*id)).map_or(1.0, |h| h.scale);
+                (((sx - f64::from(e[0])) * k, (sy - f64::from(e[1])) * k), (f64::from(e[2]) * k, f64::from(e[3]) * k))
             }),
         };
         let inside = place.filter(|((x, y), (w, h))| *x >= 0.0 && *y >= 0.0 && x < w && y < h);
@@ -398,6 +401,8 @@ impl App {
             if let Some(x) = w.toplevel.x11() {
                 self.cast_x11_overlays(&mut list, x);
             }
+            let k = self.heads.get(self.head_of_window(id)).map_or(1.0, |h| h.scale) as f32;
+            let list = list.scaled(k);
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
             self.point_cast(i);
             self.casting.casts[i].draw(&self.renderer, list, &events, now);

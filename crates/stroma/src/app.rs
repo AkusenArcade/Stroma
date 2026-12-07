@@ -2789,17 +2789,20 @@ impl App {
             }
             send_frames_surface_tree(&lock, &output, time, None, |_, _| Some(output.clone()));
         }
+        // The pointer's own surfaces, at the scale of the head it is on.
+        let everywhere: Vec<smithay::output::Output> = self.heads.iter().map(|h| h.output.clone()).collect();
+        let under = &self.heads[self.pointer_head()];
         if let Some(s) = self.drag_icon.surface()
             && drawn.contains(&self.pointer_head())
         {
-            let output = self.heads[self.pointer_head()].output.clone();
-            send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
+            crate::protocols::tell_screen(s, &under.output, &everywhere, under.scale, under.transform);
+            send_frames_surface_tree(s, &under.output, time, None, |_, _| Some(under.output.clone()));
         }
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor.status
             && drawn.contains(&self.pointer_head())
         {
-            let output = self.heads[self.pointer_head()].output.clone();
-            send_frames_surface_tree(s, &output, time, None, |_, _| Some(output.clone()));
+            crate::protocols::tell_screen(s, &under.output, &everywhere, under.scale, under.transform);
+            send_frames_surface_tree(s, &under.output, time, None, |_, _| Some(under.output.clone()));
         }
         // What each head drew is told when it is on screen: on a terminal at
         // its flip's vertical blank, else now (crate::presentation).

@@ -225,9 +225,14 @@ Progress (2026-12-01):
     and room casts in pixels; the cursor plane placed in pixels;
     wlr-output-management tells the scale. Test
     `a_scaled_head_is_drawn_at_its_pixels_and_tells_its_surfaces`.
-    Left for (4): the cursor theme at size × scale (drawn grown now, so
-    soft), window casts at their buffer's size, touch on a scaled head
-    checked.
+    (4) done: the theme's cursor loaded at size × the head's scale (a
+    shape per scale; the plane's picture and hotspot in pixels); a
+    client's cursor surface and a drag icon told the pointer head's
+    scale; window casts in their head's pixels (size, list, the
+    pointer's metadata). Touch needs nothing until rotation (it maps
+    onto the head's logical rectangle). Tests
+    `the_pointer_on_a_scaled_head_is_the_theme_at_its_pixels`,
+    `casts_on_a_scaled_head_are_in_its_pixels`.
 - **Done when**: he logs into Stroma from the greeter and works an hour on
   both screens with no dropped frame and nothing at rest.
 

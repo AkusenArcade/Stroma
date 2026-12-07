@@ -34,7 +34,8 @@ pub struct Cursor {
     theme: xcursor::CursorTheme,
     theme_name: String,
     size: u32,
-    shapes: HashMap<&'static str, Option<Shape>>,
+    /// By name and the scale it is drawn at (its bits).
+    shapes: HashMap<(&'static str, u64), Option<Shape>>,
     /// What a client's cursor surface shows.
     pub parts: Vec<Part>,
     /// Over a client whose pointer was let go (Mod+Escape): Stroma's own
@@ -88,26 +89,31 @@ impl Cursor {
         }
     }
 
-    fn shape(&mut self, icon: CursorIcon) -> Option<Shape> {
+    /// A shape for a head at `scale`: its picture from the theme's size
+    /// nearest the pixels it covers there, drawn at the size asked in
+    /// logical units, so grown with the frame it is sampled 1:1.
+    fn shape(&mut self, icon: CursorIcon, scale: f64) -> Option<Shape> {
         let name = icon.name();
-        if let Some(s) = self.shapes.get(name) {
+        if let Some(s) = self.shapes.get(&(name, scale.to_bits())) {
             return s.clone();
         }
         let names = std::iter::once(name).chain(icon.alt_names().iter().copied()).chain(["default", "left_ptr"]);
-        let shape = names.into_iter().find_map(|n| self.load(n));
+        let shape = names.into_iter().find_map(|n| self.load(n, scale));
         if shape.is_none() {
             log::warn!("cursor: no {name} in {}", self.theme_name);
         }
-        self.shapes.insert(name, shape.clone());
+        self.shapes.insert((name, scale.to_bits()), shape.clone());
         shape
     }
 
-    fn load(&self, name: &str) -> Option<Shape> {
+    fn load(&self, name: &str, scale: f64) -> Option<Shape> {
         let path = self.theme.load_icon(name)?;
         let images = xcursor::parser::parse_xcursor(&std::fs::read(path).ok()?)?;
-        // The nominal size nearest the one wanted, its first frame.
-        let best = images.iter().min_by_key(|i| (i.size as i64 - self.size as i64).abs())?.size;
+        // The nominal size nearest the pixels wanted, its first frame.
+        let wanted = (f64::from(self.size) * scale).round() as i64;
+        let best = images.iter().min_by_key(|i| (i.size as i64 - wanted).abs())?.size;
         let img = images.iter().find(|i| i.size == best)?;
+        log::info!("cursor: {name} from its {best} px picture, for {wanted} px");
         // XCursor's pixels come premultiplied; Genoma's pictures are straight.
         let mut pixels = img.pixels_rgba.clone();
         for p in pixels.chunks_exact_mut(4) {
@@ -154,15 +160,17 @@ pub enum OnPlane {
 }
 
 impl Cursor {
-    /// The pointer for a cursor plane: a theme's shape at the size it is
-    /// drawn (nearest pixel), premultiplied as planes blend.
-    pub fn on_plane(&mut self) -> OnPlane {
+    /// The pointer for a cursor plane on a head at `scale`: a theme's
+    /// shape at the pixels it covers there (nearest pixel), premultiplied
+    /// as planes blend.
+    pub fn on_plane(&mut self, scale: f64) -> OnPlane {
         match self.shown() {
             CursorImageStatus::Hidden => OnPlane::Hidden,
             CursorImageStatus::Surface(_) => OnPlane::Drawn,
             CursorImageStatus::Named(icon) => {
-                let Some(s) = self.shape(icon) else { return OnPlane::Hidden };
-                let (w, h) = ((s.drawn.0.round() as u32).max(1), (s.drawn.1.round() as u32).max(1));
+                let Some(s) = self.shape(icon, scale) else { return OnPlane::Hidden };
+                let k = scale as f32;
+                let (w, h) = (((s.drawn.0 * k).round() as u32).max(1), ((s.drawn.1 * k).round() as u32).max(1));
                 let (tw, th) = (s.texture.0.max(1), s.texture.1.max(1));
                 let mut bgra = vec![0u8; (w * h * 4) as usize];
                 for y in 0..h {
@@ -176,7 +184,7 @@ impl Cursor {
                         bgra[o..o + 4].copy_from_slice(&[pre(p[2]), pre(p[1]), pre(p[0]), p[3]]);
                     }
                 }
-                OnPlane::Shape(Plane { key: s.key, size: (w, h), hot: (s.hot.0.round() as i32, s.hot.1.round() as i32), bgra })
+                OnPlane::Shape(Plane { key: s.key, size: (w, h), hot: ((s.hot.0 * k).round() as i32, (s.hot.1 * k).round() as i32), bgra })
             }
         }
     }
@@ -196,8 +204,8 @@ impl App {
             }
             return false;
         }
-        let shape = self.cursor.on_plane();
         let head = self.pointer_head();
+        let shape = self.cursor.on_plane(self.heads[head].scale);
         let names: Vec<(String, (i32, i32))> = self
             .heads
             .iter()
@@ -243,7 +251,7 @@ impl App {
         match self.cursor.shown() {
             CursorImageStatus::Hidden => {}
             CursorImageStatus::Named(icon) => {
-                let Some(s) = self.cursor.shape(icon) else { return };
+                let Some(s) = self.cursor.shape(icon, self.heads[head].scale) else { return };
                 list.split();
                 list.push_image(Image {
                     key: s.key,
@@ -309,7 +317,8 @@ impl App {
         match self.cursor.shown() {
             CursorImageStatus::Hidden => None,
             CursorImageStatus::Named(icon) => {
-                let s = self.cursor.shape(icon)?;
+                let scale = self.heads.get(self.pointer_head()).map_or(1.0, |h| h.scale);
+                let s = self.cursor.shape(icon, scale)?;
                 // The hotspot in the picture's own pixels.
                 let k = (s.texture.0 as f32 / s.drawn.0.max(1.0), s.texture.1 as f32 / s.drawn.1.max(1.0));
                 Some((s.texture, ((s.hot.0 * k.0).round() as i32, (s.hot.1 * k.1).round() as i32), s.pixels.clone()))
