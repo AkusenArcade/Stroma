@@ -98,12 +98,13 @@ const WHEEL_FINGER: f64 = 50.0;
 const COLUMN_WIDTHS: [f64; 4] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0];
 
 /// What a bind is pressed with: a key, a mouse button, or a step of the
-/// wheel (-1 up, 1 down).
+/// wheel (-1 up, 1 down) or of a horizontal scroll (-1 left, 1 right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trigger {
     Key(Keysym),
     Button(u32),
     Wheel(i8),
+    Tilt(i8),
 }
 
 /// A mouse button or the wheel by the name a bind gives it, as niri names
@@ -117,6 +118,8 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
         "mouseforward" => Trigger::Button(0x114),
         "wheelscrollup" => Trigger::Wheel(-1),
         "wheelscrolldown" => Trigger::Wheel(1),
+        "wheelscrollleft" => Trigger::Tilt(-1),
+        "wheelscrollright" => Trigger::Tilt(1),
         _ => return None,
     })
 }
@@ -171,6 +174,8 @@ pub struct App {
     suppressed_buttons: HashSet<u32>,
     /// A bound wheel's scroll not yet a whole notch.
     pub(crate) wheel: f64,
+    /// The same for a bound horizontal scroll.
+    pub(crate) tilt: f64,
     pub(crate) windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
@@ -373,6 +378,7 @@ impl App {
             suppressed: HashSet::new(),
             suppressed_buttons: HashSet::new(),
             wheel: 0.0,
+            tilt: 0.0,
             windows: HashMap::new(),
             next_window: 0,
             pointer: (0.0, 0.0),
@@ -1314,6 +1320,7 @@ impl App {
             }
             Input::Key { code, pressed } => self.key(code, pressed, time),
             Input::Axis { dy, steps } => self.pointer_axis(dy, steps, time),
+            Input::HAxis { dx, steps } => self.pointer_haxis(dx, steps, time),
             Input::TouchDown { slot, x, y } => self.touch_down(slot, x, y, time),
             Input::TouchMotion { slot, x, y } => self.touch_motion(slot, x, y, time),
             Input::TouchUp { slot } => self.touch_up(slot, time),
@@ -1768,6 +1775,39 @@ impl App {
             let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
             if steps != 0 {
                 f = f.v120(InputAxis::Vertical, steps);
+            }
+            p.axis(self, f);
+            p.frame(self);
+        }
+    }
+
+    /// A horizontal scroll: a bound one (Mod+WheelScrollLeft/Right) takes
+    /// it a notch an action, as the wheel; else it goes to the surface
+    /// under the pointer.
+    pub fn pointer_haxis(&mut self, dx: f64, steps: i32, time: u32) {
+        let left = self.pointer_bound(Trigger::Tilt(-1));
+        let right = self.pointer_bound(Trigger::Tilt(1));
+        if left.is_some() || right.is_some() {
+            self.tilt += if steps != 0 { f64::from(steps) / 120.0 } else { dx / WHEEL_FINGER };
+            while self.tilt >= 1.0 {
+                self.tilt -= 1.0;
+                if let Some(a) = right.clone() {
+                    self.run(a);
+                }
+            }
+            while self.tilt <= -1.0 {
+                self.tilt += 1.0;
+                if let Some(a) = left.clone() {
+                    self.run(a);
+                }
+            }
+            return;
+        }
+        self.tilt = 0.0;
+        if let Some(p) = self.server.seat.get_pointer() {
+            let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
+            if steps != 0 {
+                f = f.v120(InputAxis::Horizontal, steps);
             }
             p.axis(self, f);
             p.frame(self);

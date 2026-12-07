@@ -226,7 +226,14 @@ impl PointerHandler for App {
                 PointerEventKind::Motion { .. } => self.input(Input::Motion { x, y }),
                 PointerEventKind::Press { button, .. } => self.input(Input::Button { button: *button, pressed: true }),
                 PointerEventKind::Release { button, .. } => self.input(Input::Button { button: *button, pressed: false }),
-                PointerEventKind::Axis { vertical, .. } => self.input(Input::Axis { dy: vertical.absolute, steps: vertical.value120 }),
+                PointerEventKind::Axis { horizontal, vertical, .. } => {
+                    if horizontal.absolute != 0.0 || horizontal.value120 != 0 {
+                        self.input(Input::HAxis { dx: horizontal.absolute, steps: horizontal.value120 });
+                    }
+                    if vertical.absolute != 0.0 || vertical.value120 != 0 {
+                        self.input(Input::Axis { dy: vertical.absolute, steps: vertical.value120 });
+                    }
+                }
                 _ => {}
             }
         }

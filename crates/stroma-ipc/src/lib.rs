@@ -336,6 +336,9 @@ pub enum Input {
     Key { code: u32, pressed: bool },
     /// A vertical scroll: its distance, and wheel steps in 120ths.
     Axis { dy: f64, steps: i32 },
+    /// A horizontal one (a touchpad's, a tilting wheel's), as the vertical:
+    /// right positive.
+    HAxis { dx: f64, steps: i32 },
     /// A finger on a touch screen at this point of the screens (logical
     /// units), moved, lifted; a frame ends what came together, a cancel
     /// takes every finger away from the clients.
@@ -355,6 +358,7 @@ impl fmt::Display for Input {
             Input::Button { button, pressed } => write!(f, "button {button} {}", state(*pressed)),
             Input::Key { code, pressed } => write!(f, "key {code} {}", state(*pressed)),
             Input::Axis { dy, steps } => write!(f, "axis {dy} {steps}"),
+            Input::HAxis { dx, steps } => write!(f, "haxis {dx} {steps}"),
             Input::TouchDown { slot, x, y } => write!(f, "touch-down {slot} {x} {y}"),
             Input::TouchMotion { slot, x, y } => write!(f, "touch-motion {slot} {x} {y}"),
             Input::TouchUp { slot } => write!(f, "touch-up {slot}"),
@@ -390,7 +394,7 @@ impl FromStr for Input {
             return Ok(Input::Relative { dx: n(1)?, dy: n(2)?, ux: n(3)?, uy: n(4)? });
         }
         if words.len() != 3 {
-            return Err(format!("`{s}`: motion x y | relative dx dy | button code press|release | key code press|release | axis dy steps"));
+            return Err(format!("`{s}`: motion x y | relative dx dy | button code press|release | key code press|release | axis dy steps | haxis dx steps"));
         }
         match words[0] {
             "motion" => Ok(Input::Motion { x: n(1)?, y: n(2)? }),
@@ -398,6 +402,7 @@ impl FromStr for Input {
             "button" => Ok(Input::Button { button: code(1)?, pressed: pressed(2)? }),
             "key" => Ok(Input::Key { code: code(1)?, pressed: pressed(2)? }),
             "axis" => Ok(Input::Axis { dy: n(1)?, steps: n(2)? as i32 }),
+            "haxis" => Ok(Input::HAxis { dx: n(1)?, steps: n(2)? as i32 }),
             w => Err(format!("no input `{w}`")),
         }
     }

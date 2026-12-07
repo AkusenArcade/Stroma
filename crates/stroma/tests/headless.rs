@@ -2687,3 +2687,35 @@ fn the_scratchpad_draws_back_while_a_window_is_moved() {
     s.settle();
     assert_eq!(at(&s, pad), before, "whole again");
 }
+
+/// Between columns by the mouse (Akusen, 2026-12-07): the wheel with
+/// Mod+Ctrl+Alt, a horizontal scroll with Mod; a horizontal scroll alone
+/// is the window's.
+#[test]
+fn the_mouse_moves_between_columns() {
+    const CTRL: u32 = 29;
+    const ALT: u32 = 56;
+    let mut s = Stroma::start();
+    let first = s.window();
+    let second = s.window();
+    assert_eq!(s.focused(), Some(second));
+    let mods = |s: &Stroma, keys: &[u32], on: bool| {
+        for k in keys {
+            s.key(*k, on);
+        }
+    };
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    mods(&s, &[SUPER, CTRL, ALT], true);
+    s.input(Input::Axis { dy: -15.0, steps: -120 });
+    mods(&s, &[SUPER, CTRL, ALT], false);
+    s.settle();
+    assert_eq!(s.focused(), Some(first), "the wheel up: the column on the left");
+    s.key(SUPER, true);
+    s.input(Input::HAxis { dx: 15.0, steps: 120 });
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(s.focused(), Some(second), "a scroll right: the column on the right");
+    s.input(Input::HAxis { dx: -15.0, steps: -120 });
+    s.settle();
+    assert_eq!(s.focused(), Some(second), "without Mod it is the window's");
+}

@@ -867,6 +867,13 @@ impl App {
             InputEvent::TouchFrame { .. } => Input::TouchFrame,
             InputEvent::TouchCancel { .. } => Input::TouchCancel,
             InputEvent::PointerAxis { event } => {
+                // Across first, then along: a touchpad scrolls both ways in
+                // one event.
+                let dx = event.amount(Axis::Horizontal).unwrap_or(0.0);
+                let hsteps = event.amount_v120(Axis::Horizontal).unwrap_or(0.0) as i32;
+                if dx != 0.0 || hsteps != 0 {
+                    self.input(Input::HAxis { dx, steps: hsteps });
+                }
                 let dy = event.amount(Axis::Vertical).unwrap_or(0.0);
                 let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0) as i32;
                 if dy == 0.0 && steps == 0 {

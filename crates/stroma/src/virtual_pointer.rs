@@ -51,7 +51,9 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for App {
                 app.input(Input::Button { button, pressed: matches!(state, WEnum::Value(wl_pointer::ButtonState::Pressed)) });
             }
             Request::Axis { axis, value, .. } if vertical(&axis) => app.input(Input::Axis { dy: value, steps: 0 }),
+            Request::Axis { value, .. } => app.input(Input::HAxis { dx: value, steps: 0 }),
             Request::AxisDiscrete { axis, value, discrete, .. } if vertical(&axis) => app.input(Input::Axis { dy: value, steps: discrete * 120 }),
+            Request::AxisDiscrete { value, discrete, .. } => app.input(Input::HAxis { dx: value, steps: discrete * 120 }),
             _ => {}
         }
     }
