@@ -57,7 +57,7 @@ pub struct SceneState {
 
 impl SceneState {
     pub fn new(display: &DisplayHandle, fonts: Fonts) -> SceneState {
-        display.create_global::<App, StromaSceneManagerV1, _>(3, ());
+        display.create_global::<App, StromaSceneManagerV1, _>(4, ());
         SceneState { fonts, decoders: HashMap::new(), pending: HashMap::new(), shown: HashMap::new() }
     }
 
@@ -163,8 +163,10 @@ impl Dispatch<StromaSceneManagerV1, ()> for App {
                     ring_width: ring_width.max(0.0) as f32,
                     ring_angle: ring_angle as f32,
                     radius: radius.max(0.0) as f32,
+                    tint: app.look.tint,
                 });
             }
+            Request::GlassTint { colour } => app.glass_tint(crate::app::srgb(colour)),
             Request::Destroy => {}
         }
     }

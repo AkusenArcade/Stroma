@@ -13,6 +13,9 @@ use crate::App;
 
 /// How much of the theme's background the scratchpad's glass holds.
 const PAD_TINT: f32 = 0.6;
+/// And how much of the shell's tint over that (`glass_tint`, the theme's
+/// secondary): a hint that tells it from a room's glass (Akusen's wish).
+const PAD_HINT: f32 = 0.08;
 /// The plate's shadow: very diffuse, so it reads as a layer over the
 /// rooms (Akusen's wish), deeper than Bioma's `--shadow-float`.
 const PAD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
@@ -32,6 +35,17 @@ const LENS_PARTING: f32 = 2.5;
 const LENS_FROST: f32 = 2.0;
 const LENS_TINT: f32 = 0.35;
 const LENS_RIM: f32 = 0.2;
+
+/// `base` at `a` laid over what is under, then `hint` at `b` over that, as
+/// one colour and its amount: what the glass takes in one tint.
+fn hinted(base: [f32; 4], a: f32, hint: [f32; 4], b: f32) -> [f32; 4] {
+    let amount = 1.0 - (1.0 - a) * (1.0 - b);
+    if amount <= 0.0 {
+        return [base[0], base[1], base[2], 0.0];
+    }
+    let mix = |i: usize| (base[i] * a * (1.0 - b) + hint[i] * b) / amount;
+    [mix(0), mix(1), mix(2), amount]
+}
 
 /// The plate under the scratchpad's windows, in the scene of windows, with
 /// the lens inside it, shown when the config asks for it.
@@ -151,9 +165,11 @@ impl App {
         let s = &mut self.scene;
         let first = s.value(n, Prop::Width).is_none();
         let g = if first { None } else { timing };
-        let mut fill = look.ring;
+        let mut fill = hinted(look.ring, PAD_TINT, look.tint, PAD_HINT);
         // The lens tints and frosts what it bends itself.
-        fill[3] = if lensed { 0.0 } else { PAD_TINT };
+        if lensed {
+            fill[3] = 0.0;
+        }
         let _ = s.set(n, Prop::Fill, Value::Color(fill), None);
         let _ = s.set(n, Prop::Radius, Value::Number(look.radius), None);
         let _ = s.set(n, Prop::BackdropBlur, Value::Number(if lensed { 0.0 } else { sigma }), None);
@@ -172,8 +188,8 @@ impl App {
             let lens = self.pad_lens;
             let _ = s.set(lens, Prop::Present, Value::Bool(lensed), None);
             if lensed {
-                let t = look.ring;
-                let values = vec![look.radius, LENS_BEND, LENS_PARTING, LENS_FROST, t[0], t[1], t[2], LENS_TINT, LENS_RIM];
+                let t = hinted(look.ring, LENS_TINT, look.tint, PAD_HINT);
+                let values = vec![look.radius, LENS_BEND, LENS_PARTING, LENS_FROST, t[0], t[1], t[2], t[3], LENS_RIM];
                 let _ = s.set(lens, Prop::Values, Value::Numbers(values), None);
                 let _ = s.set(lens, Prop::Width, Value::Number(w), g);
                 let _ = s.set(lens, Prop::Height, Value::Number(h), g);
