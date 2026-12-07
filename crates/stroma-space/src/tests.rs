@@ -583,3 +583,33 @@ fn a_fullscreen_window_sent_to_another_room_is_fullscreen_there() {
     s.set_fullscreen(2, false);
     assert_ne!(rect_in(&s, 2), room, "back to a column");
 }
+
+#[test]
+fn a_floating_window_lifted_over_the_tiles_is_tiled_where_it_is_let_go() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.open_floating(9, Size { w: 400.0, h: 300.0 });
+    let room = s.active_room(m).unwrap();
+    assert!(s.lift_floating(9));
+    assert!(s.lifted_floating() && !s.is_floating(9));
+    assert!(s.place(HOLDER).is_none(), "no placeholder until it is held over the tiles");
+    let r = s.arrange().into_iter().find(|p| p.window == 2).unwrap().rect;
+    assert!(s.hold_over(room, Point { x: r.x + r.w * 0.8, y: r.y + r.h / 2.0 }));
+    s.drop_lifted();
+    assert!(!s.is_floating(9));
+    assert_eq!(order(&s, room), vec![1, 2, 9]);
+    assert_eq!(s.focused(), Some(9));
+}
+
+#[test]
+fn a_floating_window_lifted_and_put_back_floats_where_it_was() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open_floating(9, Size { w: 400.0, h: 300.0 });
+    let before = s.arrange().into_iter().find(|p| p.window == 9).unwrap().rect;
+    assert!(s.lift_floating(9));
+    s.cancel_lifted();
+    assert!(s.is_floating(9));
+    assert_eq!(s.arrange().into_iter().find(|p| p.window == 9).unwrap().rect, before);
+}

@@ -33,6 +33,9 @@ pub(crate) struct Lifted {
     width: f64,
     /// Where the placeholder was last put.
     held: Option<(RoomId, Beside)>,
+    /// Lifted floating (Mod+Shift over the tiles): its room and place
+    /// there, where it goes back unless the placeholder stands somewhere.
+    floating: Option<(RoomId, Rect)>,
 }
 
 impl Space {
@@ -48,8 +51,34 @@ impl Space {
         let width = strip.width_of(w).unwrap_or(self.settings.column);
         strip.replace(w, HOLDER);
         self.selection.retain(|x| *x != w);
-        self.lifted = Some(Lifted { window: w, from, width, held: None });
+        self.lifted = Some(Lifted { window: w, from, width, held: None, floating: None });
         true
+    }
+
+    /// A floating window lifted to be tiled by hand (Mod+Shift while it
+    /// is dragged): out of its room's floating ones, the placeholder
+    /// nowhere until it is held over the tiles. False for a tiled window
+    /// or one already lifted.
+    pub fn lift_floating(&mut self, w: WindowId) -> bool {
+        if self.lifted.is_some() || w == HOLDER {
+            return false;
+        }
+        let Some(room) = self.floating_room(w) else { return false };
+        let r = self.rooms.get_mut(&room).expect("found above");
+        let Some(at) = r.floating.iter().position(|(x, _)| *x == w) else { return false };
+        let (_, rect) = r.floating.remove(at);
+        if r.floating_focus == Some(w) {
+            r.floating_focus = None;
+        }
+        let from = Place { room, zone: r.focused_zone, spot: Spot { column: 0, row: 0, alone: true } };
+        self.selection.retain(|x| *x != w);
+        self.lifted = Some(Lifted { window: w, from, width: self.settings.column, held: None, floating: Some((room, rect)) });
+        true
+    }
+
+    /// Whether the window being moved was floating before it was lifted.
+    pub fn lifted_floating(&self) -> bool {
+        self.lifted.is_some_and(|l| l.floating.is_some())
     }
 
     /// The window being moved by hand.
@@ -206,19 +235,30 @@ impl Space {
     pub fn drop_lifted(&mut self) -> Option<Place> {
         let lifted = self.lifted.take()?;
         let w = lifted.window;
-        let to = match self.place(HOLDER) {
-            Some(place) => {
+        let to = match (self.place(HOLDER), lifted.floating) {
+            (Some(place), _) => {
                 let r = self.rooms.get_mut(&place.room).expect("found");
                 r.zones[place.zone].strip.replace(HOLDER, w);
                 place
             }
-            None => {
+            // Floating and held over no tile: floating again, where it was.
+            (None, Some((room, rect))) => {
+                if let Some(r) = self.rooms.get_mut(&room) {
+                    r.floating.push((w, rect));
+                }
+                self.focus(w);
+                self.tidy();
+                return None;
+            }
+            (None, None) => {
                 self.put_with(w, lifted.from, lifted.width);
                 lifted.from
             }
         };
         let to = self.place(w).unwrap_or(to);
-        if to != lifted.from {
+        if lifted.floating.is_some() {
+            self.log.record(vec![Change::Moved { window: w, from: None, to: Some(to) }]);
+        } else if to != lifted.from {
             self.log.record(vec![Change::Moved { window: w, from: Some(lifted.from), to: Some(to) }]);
         }
         self.focus(w);
@@ -230,7 +270,14 @@ impl Space {
     pub fn cancel_lifted(&mut self) {
         let Some(lifted) = self.lifted.take() else { return };
         self.take_holder();
-        self.put_with(lifted.window, lifted.from, lifted.width);
+        match lifted.floating {
+            Some((room, rect)) => {
+                if let Some(r) = self.rooms.get_mut(&room) {
+                    r.floating.push((lifted.window, rect));
+                }
+            }
+            None => self.put_with(lifted.window, lifted.from, lifted.width),
+        }
         self.focus(lifted.window);
         self.tidy();
     }

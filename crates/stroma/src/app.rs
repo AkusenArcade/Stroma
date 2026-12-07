@@ -1323,10 +1323,14 @@ impl App {
     }
 
     /// Whether the modifier Stroma's binds call Mod is held.
-    fn mod_held(&self) -> bool {
+    pub(crate) fn mod_held(&self) -> bool {
         let Some(k) = self.server.seat.get_keyboard() else { return false };
         let m = k.modifier_state();
         if self.backend.mod_key() == mods::ALT { m.alt } else { m.logo }
+    }
+
+    pub(crate) fn shift_held(&self) -> bool {
+        self.server.seat.get_keyboard().is_some_and(|k| k.modifier_state().shift)
     }
 
     /// Where the pointer is on the screen.
@@ -1425,6 +1429,10 @@ impl App {
         let from = std::mem::replace(&mut self.pointer, (x, y));
         if let Some((id, _)) = self.dragging {
             self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
+            // Mod+Shift: over the tiles, to be tiled where it is let go.
+            if self.mod_held() && self.shift_held() && self.tile_by_hand(id, x, y) {
+                return;
+            }
             self.arrange();
             return;
         }
@@ -1439,6 +1447,12 @@ impl App {
         // Moving by hand: the window follows, the placeholder goes where
         // it would land, no client hears the motion.
         if self.moving.is_some() {
+            // A floating window held over the tiles without Shift any more:
+            // floating again, under the pointer.
+            if self.space.lifted_floating() && !self.shift_held() {
+                self.untile_by_hand();
+                return;
+            }
             self.move_motion(x, y);
             return;
         }

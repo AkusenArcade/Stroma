@@ -506,6 +506,20 @@ Stroma instead of niri/Umbriel, and the first public test package.
   see-through window is frosted as the shell's glass. Left: a floating
   window tiled by Mod+Shift, the scratchpad shrinking while a window is
   dragged, the placeholder of a window dragged in from another program.
+- Progress (2026-12-07), his list and what was left of moving by hand: a
+  tiled fullscreen window lives in its column as on niri (the column the
+  zone's whole length; the focus moved beside it scrolls it away, back
+  on it it covers the screen again); no window wider than its screen (a
+  column never past its zone, a floating window drawn larger asked to
+  fit, and stopped there when resized); rooms coming and going in the
+  overview grow in and shrink out on the moving spring, the others
+  sliding to their place; the layout's gap told on the event stream, so
+  Bioma's panels hang where the windows start; a floating window dragged
+  with Mod+Shift is lifted as a tiled one, the placeholder showing where
+  in the tiles it goes, tiled there when let go (Shift let go first:
+  floating again, under the pointer). Left of moving by hand: the
+  scratchpad shrinking while a window is dragged, the placeholder of a
+  window dragged in from another program.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

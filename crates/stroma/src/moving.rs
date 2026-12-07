@@ -30,6 +30,9 @@ const GLOW: f32 = 0.16;
 /// A window moved by hand, out of the overview.
 pub struct Moving {
     pub window: WindowId,
+    /// Lifted floating: where the pointer was then, for going back to
+    /// floating where it now is.
+    pub floating_from: Option<(f64, f64)>,
     /// Where it was taken, from its corner, at its full size.
     pub grab: (f32, f32),
     pub since: Instant,
@@ -52,10 +55,48 @@ impl App {
             return false;
         }
         log::info!("window {id}: moved by hand");
-        self.moving = Some(Moving { window: id, grab, since: Instant::now() });
+        self.moving = Some(Moving { window: id, floating_from: None, grab, since: Instant::now() });
         self.lifted_look(id, true);
         self.arrange();
         true
+    }
+
+    /// A floating window being dragged, Mod+Shift held: lifted as a tiled
+    /// one is, the placeholder showing where in the tiles it would go.
+    /// False when it cannot be.
+    pub(crate) fn tile_by_hand(&mut self, id: WindowId, x: f64, y: f64) -> bool {
+        if self.moving.is_some() {
+            return false;
+        }
+        let Some(rect) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return false };
+        let head = self.head_at(x, y);
+        let view = self.view(head);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let grab = ((lx + view.x - rect.x) as f32, (ly + view.y - rect.y) as f32);
+        if !self.space.lift_floating(id) {
+            return false;
+        }
+        log::info!("window {id}: floating, to be tiled by hand");
+        self.dragging = None;
+        self.moving = Some(Moving { window: id, floating_from: Some((x, y)), grab, since: Instant::now() });
+        self.lifted_look(id, true);
+        self.move_motion(x, y);
+        true
+    }
+
+    /// Shift let go while a floating window was held over the tiles: it
+    /// floats again, moved as far as the pointer went, and is dragged on.
+    pub(crate) fn untile_by_hand(&mut self) {
+        let Some(m) = self.moving.take() else { return };
+        let id = m.window;
+        self.space.cancel_lifted();
+        self.lifted_look(id, false);
+        if let Some(from) = m.floating_from {
+            let (x, y) = self.pointer;
+            self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
+        }
+        self.dragging = Some((id, self.pointer));
+        self.arrange();
     }
 
     /// The pointer moved while a window is moved: the placeholder where it

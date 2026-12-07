@@ -2614,3 +2614,45 @@ fn the_event_stream_tells_the_gap_as_the_config_changes_it() {
     std::fs::rename(&tmp, s.dir.join("config.toml")).unwrap();
     seen.until(&events, "the new gap", |s| s.gap == Some(30.0));
 }
+
+/// A floating window dragged with Mod over the tiles stays floating; with
+/// Mod+Shift it shows where in the tiles it would go and is tiled there
+/// when let go (docs/plan.md, moving windows by hand).
+#[test]
+fn mod_shift_tiles_a_floating_window_where_it_is_let_go() {
+    const SHIFT: u32 = 42;
+    let mut s = Stroma::start();
+    let tile = s.window();
+    s.client(&["--fixed", "400", "300"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.floating).expect("a floating window");
+    let t = s.windows().into_iter().find(|x| x.id == tile).unwrap();
+    let drag = |s: &Stroma, shift: bool| {
+        let at = s.windows().into_iter().find(|x| x.id == w.id).unwrap().place;
+        let (x, y) = (at[0] + 50.0, at[1] + 50.0);
+        s.input(Input::Motion { x, y });
+        s.key(SUPER, true);
+        if shift {
+            s.key(SHIFT, true);
+        }
+        s.input(Input::Button { button: 272, pressed: true });
+        // Over the right part of the tile.
+        let (tx, ty) = (t.place[0] + t.place[2] * 0.85, t.place[1] + t.place[3] / 2.0);
+        for k in 1..=6 {
+            let f = f64::from(k) / 6.0;
+            s.input(Input::Motion { x: x + (tx - x) * f, y: y + (ty - y) * f });
+        }
+        s.input(Input::Button { button: 272, pressed: false });
+        if shift {
+            s.key(SHIFT, false);
+        }
+        s.key(SUPER, false);
+        s.settle();
+    };
+    drag(&s, false);
+    assert!(s.windows().into_iter().find(|x| x.id == w.id).unwrap().floating, "Mod alone moves it, floating");
+    drag(&s, true);
+    let now = s.windows().into_iter().find(|x| x.id == w.id).unwrap();
+    assert!(!now.floating, "Mod+Shift: tiled");
+    assert_eq!(s.focused(), Some(w.id));
+}
