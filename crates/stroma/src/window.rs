@@ -116,7 +116,7 @@ impl Toplevel {
     /// Its place told without a new size (an X11 window moved).
     pub fn moved(&self, at: (i32, i32)) {
         if let Toplevel::X11(x, _) = self {
-            let mut g = x.geometry();
+            let mut g = x.last_configure();
             if (g.loc.x, g.loc.y) != at {
                 g.loc = at.into();
                 if let Err(e) = x.configure(g) {

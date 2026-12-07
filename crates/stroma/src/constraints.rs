@@ -38,8 +38,9 @@ impl App {
         // A client let go hears nothing of the mouse: a game's camera
         // stops turning while the pointer is somewhere else.
         let focus = self.pointer_focus.clone().filter(|(s, _)| !self.is_released(s));
-        let event = RelativeMotionEvent { delta: delta.into(), delta_unaccel: unaccel.into(), utime };
-        pointer.relative_motion(self, focus.clone().map(|(s, at)| (s, Point::<f64, Logical>::from(at))), &event);
+        let event = RelativeMotionEvent { delta: delta.into(), delta_unaccel: unaccel.into(), time: smithay::backend::input::InputTime::from_micros(utime) };
+        let pointed = focus.clone().map(|(s, at)| (self.pointed(s), Point::<f64, Logical>::from(at)));
+        pointer.relative_motion(self, pointed, &event);
         let Some((surface, at)) = focus else { return Some(to) };
         let held = match active(self, &surface) {
             None => return Some(to),

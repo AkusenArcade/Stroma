@@ -309,7 +309,7 @@ impl App {
         }
         // The window's press is over for it: what follows is Stroma's.
         if let Some(p) = self.server.seat.get_pointer() {
-            p.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), self.start.elapsed().as_millis() as u32);
+            p.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::from_millis(self.start.elapsed().as_millis() as u32));
         }
     }
 

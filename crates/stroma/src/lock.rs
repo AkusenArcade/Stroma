@@ -8,7 +8,6 @@
 
 use genoma_render::DrawList;
 use smithay::{
-    delegate_session_lock,
     reexports::wayland_server::{DisplayHandle, protocol::wl_output::WlOutput, protocol::wl_surface::WlSurface},
     utils::SERIAL_COUNTER,
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
@@ -150,7 +149,7 @@ impl SessionLockHandler for App {
         self.lock.drawn.clear();
         // Nothing of the session keeps a grab or the focus.
         if let Some(p) = self.server.seat.get_pointer() {
-            p.unset_grab(self, SERIAL_COUNTER.next_serial(), 0);
+            p.unset_grab(self, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
         }
         if let Some(k) = self.server.seat.get_keyboard() {
             k.unset_grab(self);
@@ -198,4 +197,3 @@ impl SessionLockHandler for App {
     }
 }
 
-delegate_session_lock!(App);

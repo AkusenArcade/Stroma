@@ -543,6 +543,18 @@ Stroma instead of niri/Umbriel, and the first public test package.
   dropped if it stays this complex; for drag and drop and fractional
   scale, read how Umbriel does Xwayland (it works well for him) and
   follow it, copying where it fits.
+- Read 2026-12-07, Umbriel's Xwayland: it is wlroots', whose window
+  manager speaks XDND one way only (a Wayland drag onto an X11 window);
+  X11 at a fractional scale is KWin's way (`xwayland_native_resolution`:
+  X11 shown each output at its physical size, the largest scale spreading
+  them, XSETTINGS telling Xft/DPI, Gdk/WindowScalingFactor and the
+  cursor). Smithay's own master (not yet released) does XDND both ways
+  and XSETTINGS, and its client scale does what Umbriel's private
+  xdg-output manager does. So Stroma follows Smithay's master at a pinned
+  revision (as niri does): XDND both ways and XSETTINGS (96 dpi and the
+  session's cursor) now; X11's scale with Stroma's own per-monitor scale,
+  when outputs have one (the largest scale as Xwayland's client scale,
+  Xft/DPI from it, as Umbriel).
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

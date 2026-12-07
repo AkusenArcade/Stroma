@@ -18,7 +18,6 @@
 
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, drm::DrmDeviceFd},
-    delegate_drm_syncobj,
     reexports::{
         calloop::Interest,
         wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
@@ -61,7 +60,6 @@ impl DrmSyncobjHandler for App {
     }
 }
 
-delegate_drm_syncobj!(App);
 
 /// Every commit of a new surface held back until its buffer is ready.
 pub fn watch(surface: &WlSurface) {

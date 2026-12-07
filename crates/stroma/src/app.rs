@@ -10,7 +10,7 @@ use genoma_core::timing::{Curve, Spring, Timing};
 use genoma_render::{Fonts, Renderer};
 use genoma_scene::{Kind, NodeId, Role, Scene, Value, schema::Prop};
 use smithay::{
-    backend::input::{Axis as InputAxis, AxisSource, ButtonState, KeyState},
+    backend::input::{Axis as InputAxis, AxisSource, ButtonState, InputTime, KeyState},
     desktop::utils::send_frames_surface_tree,
     input::{
         keyboard::{FilterResult, Keysym, ModifiersState, xkb},
@@ -545,6 +545,7 @@ impl App {
         self.bind_keys();
         self.apply_numlock();
         self.cursor.configure(&c.input.cursor);
+        self.announce_xsettings();
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in ids {
             self.shade(id);
@@ -913,7 +914,7 @@ impl App {
     pub fn surface_extent(&self, surface: &WlSurface) -> Option<(f64, f64)> {
         let win = &self.windows[&self.window_of(surface)?];
         let size = match &win.toplevel {
-            crate::window::Toplevel::X11(x, _) => Some((x.geometry().size.w, x.geometry().size.h)),
+            crate::window::Toplevel::X11(x, _) => Some((x.last_configure().size.w, x.last_configure().size.h)),
             t => t.geometry_size().or(win.asked),
         }?;
         Some((f64::from(size.0), f64::from(size.1)))
@@ -1360,17 +1361,18 @@ impl App {
     }
 
     pub fn key(&mut self, code: u32, pressed: bool, time: u32) {
+        self.keymap_back();
         let Some(k) = self.server.seat.get_keyboard() else { return };
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         if !pressed && self.suppressed.remove(&code) {
             // Its press was a bind; the release only updates the keymap
             // (and a program's shortcut is told it is let go).
             self.shortcut_released(code, time);
-            k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Intercept(()));
+            k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |_, _, _| FilterResult::Intercept(()));
             return;
         }
         let tty = matches!(self.backend, Backend::Tty(_));
-        let took = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), time, |app, m, h| {
+        let took = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |app, m, h| {
             if !pressed {
                 return FilterResult::Forward;
             }
@@ -1488,8 +1490,9 @@ impl App {
         if self.lock.is_locked() {
             self.pointer_focus = self.lock.surface_on(&self.heads[head].output).cloned().map(|s| (s, corner));
             let target = self.pointer_focus.clone().map(|(s, at)| (s, at.into()));
+            let target = target.map(|(s, at)| (self.pointed(s), at));
             if let Some(p) = self.server.seat.get_pointer() {
-                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) });
                 p.frame(self);
             }
             return;
@@ -1507,8 +1510,9 @@ impl App {
             self.overview_moved(x, y);
             self.pointer_focus = target.clone();
             let target = target.map(|(s, at)| (s, at.into()));
+            let target = target.map(|(s, at)| (self.pointed(s), at));
             if let Some(p) = self.server.seat.get_pointer() {
-                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+                p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) });
                 p.frame(self);
             }
             return;
@@ -1535,8 +1539,9 @@ impl App {
         let target = target.filter(|(s, _)| !self.is_released(s));
         let target: Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> = target.map(|(s, at)| (s, at.into()));
         log::debug!("pointer at {x:.0},{y:.0} over {:?}", target.as_ref().map(|t: &(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)| smithay::reexports::wayland_server::Resource::id(&t.0)));
+        let target = target.map(|(s, at)| (self.pointed(s), at));
         if let Some(p) = self.server.seat.get_pointer() {
-            p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+            p.motion(self, target, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) });
             p.frame(self);
         }
         self.constrain_pointer();
@@ -1644,7 +1649,7 @@ impl App {
                 let _ = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
                     if let Some(p) = app.server.seat.get_pointer() {
                         let time = app.start.elapsed().as_millis() as u32;
-                        p.button(app, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: ButtonState::Released });
+                        p.button(app, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time), button, state: ButtonState::Released });
                         p.frame(app);
                     }
                     smithay::reexports::calloop::timer::TimeoutAction::Drop
@@ -1754,7 +1759,7 @@ impl App {
         }
         if let Some(p) = self.server.seat.get_pointer() {
             let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
-            p.button(self, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state });
+            p.button(self, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time), button, state });
             p.frame(self);
         }
     }
@@ -1786,7 +1791,7 @@ impl App {
         }
         self.wheel = 0.0;
         if let Some(p) = self.server.seat.get_pointer() {
-            let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
+            let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
             if steps != 0 {
                 f = f.v120(InputAxis::Vertical, steps);
             }
@@ -1819,7 +1824,7 @@ impl App {
         }
         self.tilt = 0.0;
         if let Some(p) = self.server.seat.get_pointer() {
-            let mut f = AxisFrame::new(time).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
+            let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
             if steps != 0 {
                 f = f.v120(InputAxis::Horizontal, steps);
             }

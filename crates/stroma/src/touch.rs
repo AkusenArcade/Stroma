@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use smithay::{
+    backend::input::InputTime,
     input::touch::{DownEvent, MotionEvent, UpEvent},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
@@ -45,20 +46,22 @@ impl App {
             target
         };
         self.fingers.0.insert(slot, target.clone());
-        let event = DownEvent { slot: Some(slot).into(), location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time };
-        touch.down(self, target.map(|(s, at)| (s, at.into())), &event);
+        let event = DownEvent { slot: Some(slot).into(), location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) };
+        let target = target.map(|(s, at)| (self.pointed(s), at.into()));
+        touch.down(self, target, &event);
     }
 
     pub(crate) fn touch_motion(&mut self, slot: u32, x: f64, y: f64, time: u32) {
         let Some(touch) = self.server.seat.get_touch() else { return };
         let focus = self.fingers.0.get(&slot).cloned().flatten();
-        touch.motion(self, focus.map(|(s, at)| (s, at.into())), &MotionEvent { slot: Some(slot).into(), location: (x, y).into(), time });
+        let focus = focus.map(|(s, at)| (self.pointed(s), at.into()));
+        touch.motion(self, focus, &MotionEvent { slot: Some(slot).into(), location: (x, y).into(), time: InputTime::from_millis(time) });
     }
 
     pub(crate) fn touch_up(&mut self, slot: u32, time: u32) {
         let Some(touch) = self.server.seat.get_touch() else { return };
         self.fingers.0.remove(&slot);
-        touch.up(self, &UpEvent { slot: Some(slot).into(), serial: SERIAL_COUNTER.next_serial(), time });
+        touch.up(self, &UpEvent { slot: Some(slot).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) });
     }
 
     pub(crate) fn touch_frame(&mut self) {

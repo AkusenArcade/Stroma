@@ -13,9 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use smithay::{
-    delegate_cursor_shape, delegate_data_control, delegate_ext_data_control, delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures, delegate_primary_selection,
-    delegate_input_method_manager, delegate_relative_pointer, delegate_text_input_manager, delegate_virtual_keyboard_manager, delegate_xdg_activation,
+    backend::input::InputEvent,
     input::pointer::PointerHandle,
     reexports::{
         calloop::LoopHandle,
@@ -40,7 +38,7 @@ use smithay::{
             wlr_data_control::{DataControlHandler, DataControlState},
         },
         text_input::TextInputManagerState,
-        virtual_keyboard::VirtualKeyboardManagerState,
+        virtual_keyboard::{VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler, VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent},
         xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
     },
 };
@@ -64,6 +62,10 @@ pub struct Protocols {
     _text_input: TextInputManagerState,
     _input_method: InputMethodManagerState,
     _virtual_keyboard: VirtualKeyboardManagerState,
+    /// The program's keyboard whose keymap the seat has while it types
+    /// (crate::protocols, `VirtualKeyboardHandler`): Stroma's own comes back
+    /// at the next key of a real keyboard.
+    pub typing_with: Option<VirtualKeyboardDevice>,
     toplevels: ForeignToplevelListState,
     /// Each window's entry in the list of windows, by its surface.
     pub listed: HashMap<ObjectId, ForeignToplevelHandle>,
@@ -99,6 +101,7 @@ impl Protocols {
             _text_input: TextInputManagerState::new::<App>(dh),
             _input_method: InputMethodManagerState::new::<App, _>(dh, |_| true),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, |_| true),
+            typing_with: None,
             toplevels: ForeignToplevelListState::new::<App>(dh),
             // CLOCK_MONOTONIC: the clock the vertical blanks are told in.
             _presentation: smithay::wayland::presentation::PresentationState::new::<App>(dh, 1),
@@ -156,18 +159,18 @@ impl App {
 }
 
 impl PrimarySelectionHandler for App {
-    fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.protocols.primary
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.protocols.primary
     }
 }
 impl ExtDataControlHandler for App {
-    fn data_control_state(&self) -> &ExtDataControlState {
-        &self.protocols.ext_data_control
+    fn data_control_state(&mut self) -> &mut ExtDataControlState {
+        &mut self.protocols.ext_data_control
     }
 }
 impl DataControlHandler for App {
-    fn data_control_state(&self) -> &DataControlState {
-        &self.protocols.data_control
+    fn data_control_state(&mut self) -> &mut DataControlState {
+        &mut self.protocols.data_control
     }
 }
 
@@ -214,7 +217,7 @@ impl KeyboardShortcutsInhibitHandler for App {
 // Locked or confined, the pointer is the client's: a game's camera.
 impl PointerConstraintsHandler for App {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<App>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
+        if pointer.current_focus().and_then(|f| f.surface()).as_ref() == Some(surface) {
             self.constrain_pointer();
         }
     }
@@ -245,33 +248,16 @@ impl XdgActivationHandler for App {
 }
 
 // Cursor shapes reach tablets too; Stroma has none to set a cursor on yet.
-impl smithay::wayland::tablet_manager::TabletSeatHandler for App {}
+impl smithay::input::tablet::TabletSeatHandler for App {
+    type ToolFocus = WlSurface;
+}
 
-delegate_primary_selection!(App);
-smithay::delegate_presentation!(App);
-smithay::delegate_fifo!(App);
-smithay::delegate_commit_timing!(App);
-smithay::delegate_content_type!(App);
-smithay::delegate_xdg_foreign!(App);
-smithay::delegate_single_pixel_buffer!(App);
 
 impl smithay::wayland::xdg_foreign::XdgForeignHandler for App {
     fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
         &mut self.protocols.foreign
     }
 }
-delegate_ext_data_control!(App);
-delegate_data_control!(App);
-delegate_idle_notify!(App);
-delegate_idle_inhibit!(App);
-delegate_cursor_shape!(App);
-delegate_fractional_scale!(App);
-delegate_keyboard_shortcuts_inhibit!(App);
-delegate_pointer_gestures!(App);
-delegate_relative_pointer!(App);
-delegate_pointer_constraints!(App);
-delegate_text_input_manager!(App);
-delegate_input_method_manager!(App);
 
 impl InputMethodHandler for App {
     fn new_popup(&mut self, surface: ImePopup) {
@@ -299,6 +285,59 @@ impl InputMethodHandler for App {
         .unwrap_or_default()
     }
 }
-delegate_virtual_keyboard_manager!(App);
-delegate_foreign_toplevel_list!(App);
-delegate_xdg_activation!(App);
+
+// Fields that ask for text: nothing more to do as they come and go.
+impl smithay::wayland::text_input::TextInputActivation for App {}
+
+/// A program's keyboard (wtype, an on-screen keyboard) types as it always
+/// did: its keymap the seat's while it types, its keys straight to the
+/// focused window and never Stroma's binds. Stroma's own keymap comes back
+/// at the next key of a real keyboard (`App::key`).
+impl VirtualKeyboardHandler for App {
+    fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        use smithay::backend::input::{Event, KeyboardKeyEvent};
+        let Some(k) = self.server.seat.get_keyboard() else { return };
+        match event {
+            InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { device }) if self.protocols.typing_with.as_ref() == Some(&device) => {
+                // Taken again at its next key.
+                self.protocols.typing_with = None;
+            }
+            InputEvent::Keyboard { event } => {
+                let device = event.device();
+                if self.protocols.typing_with.as_ref() != Some(&device) {
+                    if let Some(keymap) = device.keymap()
+                        && let Err(e) = k.set_keymap_from_keymap_file(self, keymap)
+                    {
+                        log::warn!("a program's keyboard: its keymap refused: {e:?}");
+                        return;
+                    }
+                    self.protocols.typing_with = Some(device.clone());
+                }
+                let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+                k.input_from_source::<(), _>(device.source(), self, event.key_code(), event.state(), serial, event.time(), |_, _, _| {
+                    smithay::input::keyboard::FilterResult::Forward
+                });
+            }
+            InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers { device, mods_depressed, mods_latched, mods_locked, group })
+                if self.protocols.typing_with.as_ref() == Some(&device) =>
+            {
+                k.with_xkb_state(self, |mut c| c.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    /// A real keyboard's key: Stroma's keymap back if a program's typed last.
+    pub fn keymap_back(&mut self) {
+        if self.protocols.typing_with.take().is_none() {
+            return;
+        }
+        let Some(k) = self.server.seat.get_keyboard() else { return };
+        let keyboard = self.config.config().input.keyboard.clone();
+        if let Err(e) = k.set_xkb_config(self, crate::server::xkb(&keyboard)) {
+            log::warn!("the keymap not given back: {e:?}");
+        }
+    }
+}

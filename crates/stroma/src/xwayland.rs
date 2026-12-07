@@ -70,7 +70,7 @@ impl App {
         if std::env::var_os("STROMA_NO_XWAYLAND").is_some() {
             return;
         }
-        let spawned = XWayland::spawn(&self.server.handle, None, std::iter::empty::<(String, String)>(), true, std::process::Stdio::null(), std::process::Stdio::null(), |_| ());
+        let spawned = XWayland::spawn(&self.server.handle, None, std::iter::empty::<(String, String)>(), std::iter::empty::<String>(), true, std::process::Stdio::null(), std::process::Stdio::null(), |_| ());
         let (xwayland, client) = match spawned {
             Ok(x) => x,
             Err(e) => {
@@ -86,9 +86,10 @@ impl App {
         log::info!("Xwayland starting: DISPLAY=:{}", xwayland.display_number());
         let events = self.server.events.clone();
         let started = events.insert_source(xwayland, move |event, _, app: &mut App| match event {
-            XWaylandEvent::Ready { x11_socket, display_number } => match X11Wm::start_wm(app.server.events.clone(), x11_socket, client.clone()) {
+            XWaylandEvent::Ready { x11_socket, display_number } => match X11Wm::start_wm(app.server.events.clone(), &app.server.handle.clone(), x11_socket, client.clone()) {
                 Ok(wm) => {
                     app.xwm = Some(wm);
+                    app.announce_xsettings();
                     app.x11.display = Some(display_number);
                     log::info!("Xwayland ready: DISPLAY=:{display_number}");
                 }
@@ -117,6 +118,28 @@ impl App {
         self.windows_x11().into_iter().find(|(w, _)| w == x).map(|(_, s)| s)
     }
 
+    /// What X11 programs that read XSETTINGS (GTK, Chromium and Electron,
+    /// Steam) draw by, as Umbriel tells them: the scale (1: Stroma's
+    /// screens have no scale of their own yet, so 96 dpi) and the cursor's
+    /// theme and size, so their cursor is the session's.
+    pub fn announce_xsettings(&mut self) {
+        use smithay::xwayland::xwm::settings::Value;
+        const DPI: i32 = 96 * 1024;
+        let (theme, size) = self.cursor.theme();
+        let (theme, size) = (theme.to_owned(), size as i32);
+        let Some(xwm) = self.xwm.as_mut() else { return };
+        let settings = [
+            ("Xft/DPI", Value::Integer(DPI)),
+            ("Gdk/WindowScalingFactor", Value::Integer(1)),
+            ("Gdk/UnscaledDPI", Value::Integer(DPI)),
+            ("Gtk/CursorThemeSize", Value::Integer(size)),
+            ("Gtk/CursorThemeName", Value::String(theme)),
+        ];
+        if let Err(e) = xwm.set_xsettings(settings.into_iter().map(|(k, v)| (k.to_owned(), v))) {
+            log::warn!("XSETTINGS not told: {e:?}");
+        }
+    }
+
     /// An X11 window shown: one of Stroma's windows, placed by its rules.
     fn x11_open(&mut self, window: X11Surface, surface: WlSurface) {
         if window.is_override_redirect() {
@@ -133,7 +156,7 @@ impl App {
         // set on the window, no request; Wine's way, Chrono CCG's), or a
         // window with no decorations the size of a monitor (X11's older
         // fullscreen, as Mutter takes it too).
-        let g = window.geometry();
+        let g = window.last_configure();
         let monitor_sized = self.heads.iter().any(|h| (g.size.w, g.size.h) == (h.size.0 as i32, h.size.1 as i32));
         // Smithay's `is_decorated`: the window asked (Motif hints) for no
         // decorations of the window manager's.
@@ -309,7 +332,7 @@ impl App {
     pub fn draw_x11_overlays(&self, list: &mut genoma_render::DrawList, head: usize) {
         let h = &self.heads[head];
         for (w, parts) in &self.x11.overlays {
-            let g = w.geometry();
+            let g = w.last_configure();
             let at = ((g.loc.x - h.at.0) as f32, (g.loc.y - h.at.1) as f32);
             if at.0 >= h.size.0 as f32 || at.1 >= h.size.1 as f32 || at.0 + g.size.w as f32 <= 0.0 || at.1 + g.size.h as f32 <= 0.0 {
                 continue;
@@ -327,7 +350,7 @@ impl App {
             .overlays
             .iter()
             .filter(|(w, _)| {
-                let g = w.geometry();
+                let g = w.last_configure();
                 let at = (g.loc.x - h.at.0, g.loc.y - h.at.1);
                 at.0 < h.size.0 as i32 && at.1 < h.size.1 as i32 && at.0 + g.size.w > 0 && at.1 + g.size.h > 0
             })
@@ -339,7 +362,7 @@ impl App {
     /// topmost, and its corner.
     pub fn x11_overlay_under(&self, x: f64, y: f64) -> Option<(WlSurface, (f64, f64))> {
         self.x11.overlays.iter().rev().find_map(|(w, _)| {
-            let g = w.geometry();
+            let g = w.last_configure();
             let inside = x >= f64::from(g.loc.x) && y >= f64::from(g.loc.y) && x < f64::from(g.loc.x + g.size.w) && y < f64::from(g.loc.y + g.size.h);
             inside.then(|| w.wl_surface().map(|s| (s, (f64::from(g.loc.x), f64::from(g.loc.y)))))?
         })
@@ -400,7 +423,7 @@ impl XwmHandler for App {
     }
 
     fn configure_request(&mut self, _: XwmId, window: X11Surface, x: Option<i32>, y: Option<i32>, w: Option<u32>, h: Option<u32>, _: Option<Reorder>) {
-        let g = window.geometry();
+        let g = window.last_configure();
         let asked: Rectangle<i32, Logical> = Rectangle::new(
             (x.unwrap_or(g.loc.x), y.unwrap_or(g.loc.y)).into(),
             (w.map_or(g.size.w, |v| v as i32), h.map_or(g.size.h, |v| v as i32)).into(),

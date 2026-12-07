@@ -108,7 +108,7 @@ impl Stroma {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &dir)
             .env("XDG_RUNTIME_DIR", &dir)
-            .env("RUST_LOG", "warn,stroma=debug")
+            .env("RUST_LOG", std::env::var("STROMA_TEST_LOG").unwrap_or_else(|_| "warn,stroma=debug".into()))
             .stdout(Stdio::null())
             .stderr(log);
         if let Some(gpu) = std::env::var_os("STROMA_GPU") {
@@ -1503,6 +1503,89 @@ fn an_x11_window_is_laid_out_drawn_and_closed() {
     assert_eq!(s.pixel(w.place[0] + 50.0, w.place[1] + 50.0), ORANGE);
     s.act(Action::CloseWindow(None));
     x.wait_for("closed", Duration::from_secs(5));
+}
+
+/// Text dragged from a Wayland window lands on an X11 window by XDND (a
+/// file dragged onto Steam or a game's launcher); the Wayland source hears
+/// the drop finished.
+#[test]
+fn a_wayland_drag_lands_on_an_x11_window() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let target = s.client_x11(&display, &["--xdnd-target", "--colour", "40c060"]);
+    target.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let source = s.client(&["--drag", "--colour", "c06040"]);
+    s.settle();
+    let windows = s.windows();
+    let x = windows.iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window").place;
+    let d = windows.iter().find(|w| w.app_id.as_deref() != Some("stroma-x11")).expect("the Wayland window").place;
+    let (dx, dy) = (d[0] + 100.0, d[1] + 100.0);
+    s.input(Input::Motion { x: dx, y: dy });
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("dragging", Duration::from_secs(5));
+    let (tx, ty) = (x[0] + x[2] / 2.0, x[1] + x[3] / 2.0);
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: dx + (tx - dx) * f, y: dy + (ty - dy) * f });
+    }
+    target.wait_for("xdnd entered", Duration::from_secs(5));
+    s.input(Input::Motion { x: tx + 5.0, y: ty + 5.0 });
+    s.settle();
+    s.input(Input::Button { button: 272, pressed: false });
+    target.wait_for("x11 dropped stroma", Duration::from_secs(5));
+    source.wait_for("drag finished", Duration::from_secs(5));
+}
+
+/// Text dragged from an X11 window lands on a Wayland window: the X11
+/// program speaks XDND to Smithay's proxy, the Wayland window is offered
+/// text/plain, and the X11 program hears its drop taken.
+#[test]
+fn an_x11_drag_lands_on_a_wayland_window() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let source = s.client_x11(&display, &["--xdnd-source", "fromx11", "--colour", "c06040"]);
+    source.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let target = s.client(&["--accept", "--colour", "40c060"]);
+    s.settle();
+    let windows = s.windows();
+    let x = windows.iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window").place;
+    let t = windows.iter().find(|w| w.app_id.as_deref() != Some("stroma-x11")).expect("the Wayland window").place;
+    let (sx, sy) = (x[0] + 100.0, x[1] + 100.0);
+    s.input(Input::Motion { x: sx, y: sy });
+    s.settle();
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("x11 dragging", Duration::from_secs(5));
+    s.settle();
+    let (tx, ty) = (t[0] + t[2] / 2.0, t[1] + t[3] / 2.0);
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: sx + (tx - sx) * f, y: sy + (ty - sy) * f });
+        s.settle();
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    target.wait_for("dropped fromx11", Duration::from_secs(5));
+    source.wait_for("x11 drag finished", Duration::from_secs(5));
+}
+
+/// X11 programs are told the session's scale and cursor by XSETTINGS, as
+/// Umbriel tells them: 96 dpi at scale 1, the cursor theme and size of
+/// `[input.cursor]`.
+#[test]
+fn x11_programs_are_told_the_cursor_and_dpi() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[input.cursor]\ntheme = \"Adwaita\"\nsize = 32\n".into()));
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let x = s.client_x11(&display, &["--xsettings"]);
+    let mut said = Vec::new();
+    loop {
+        let line = x.wait_for("xsetting", Duration::from_secs(10));
+        if line == "xsettings read" {
+            break;
+        }
+        said.push(line);
+    }
+    for want in ["xsetting Xft/DPI=98304", "xsetting Gtk/CursorThemeName=Adwaita", "xsetting Gtk/CursorThemeSize=32"] {
+        assert!(said.iter().any(|l| l == want), "{want} not in {said:?}");
+    }
 }
 
 /// An override-redirect window (a menu, a tooltip) is drawn where X11 puts

@@ -460,7 +460,7 @@ fn x11(args: &[String]) {
     let aux = CreateWindowAux::new()
         .background_pixel(pixel)
         .override_redirect(u32::from(at.is_some()))
-        .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE);
+        .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION);
     conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a window");
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-x11\0stroma-x11\0").expect("its class");
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Stroma X11 test client").expect("its name");
@@ -493,8 +493,124 @@ fn x11(args: &[String]) {
         println!("x11 copied");
     }
     let paste = args.iter().any(|a| a == "--paste");
+    // `--xsettings`: what the XSETTINGS manager says, one `xsetting NAME=VALUE`
+    // line each, then `xsettings read`.
+    if args.iter().any(|a| a == "--xsettings") {
+        let owner = conn.get_selection_owner(atom(format!("_XSETTINGS_S{n}").as_bytes())).expect("asked").reply().expect("an owner").owner;
+        let got = conn.get_property(false, owner, atom(b"_XSETTINGS_SETTINGS"), AtomEnum::ANY, 0, 1 << 16).expect("asked").reply().expect("the settings");
+        let b = got.value;
+        let word = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let pad = |n: usize| n.div_ceil(4) * 4;
+        let mut at = 12;
+        for _ in 0..word(8) {
+            let kind = b[at];
+            let len = usize::from(u16::from_le_bytes([b[at + 2], b[at + 3]]));
+            let name = String::from_utf8_lossy(&b[at + 4..at + 4 + len]).into_owned();
+            at += 4 + pad(len) + 4;
+            match kind {
+                0 => {
+                    println!("xsetting {name}={}", word(at) as i32);
+                    at += 4;
+                }
+                1 => {
+                    let l = word(at) as usize;
+                    println!("xsetting {name}={}", String::from_utf8_lossy(&b[at + 4..at + 4 + l]));
+                    at += 4 + pad(l);
+                }
+                _ => at += 8,
+            }
+        }
+        println!("xsettings read");
+    }
+    // `--xdnd-target`: XdndAware, any drag accepted as a copy; dropped, its
+    // text/plain read and printed (`x11 dropped TEXT`), and the source told.
+    let xdnd = args.iter().any(|a| a == "--xdnd-target");
+    let [aware, enter, position, status, drop, finished, selection, copy_action, plain, dropped_into, leave] =
+        [&b"XdndAware"[..], b"XdndEnter", b"XdndPosition", b"XdndStatus", b"XdndDrop", b"XdndFinished", b"XdndSelection", b"XdndActionCopy", b"text/plain", b"STROMA_DROP", b"XdndLeave"]
+            .map(atom);
+    // `--xdnd-source TEXT`: a press on the window drags TEXT (text/plain) by
+    // XDND, as an X11 toolkit does: the window under the pointer told where
+    // it is, the drop told on release; `x11 drag finished` when it is taken.
+    let dragged = value("--xdnd-source");
+    let text = atom(b"TEXT");
+    let mut dragging = false;
+    let mut over: u32 = 0;
+    if xdnd {
+        conn.change_property32(PropMode::REPLACE, win, aware, AtomEnum::ATOM, &[5]).expect("aware");
+        conn.flush().expect("flushed");
+    }
+    let mut dropping_from = 0;
+    let tell = |to: u32, kind: u32, data: [u32; 5]| {
+        conn.send_event(false, to, EventMask::NO_EVENT, ClientMessageEvent::new(32, to, kind, data)).expect("told");
+        conn.flush().expect("flushed");
+    };
     loop {
         match conn.wait_for_event().expect("an event") {
+            Event::ButtonPress(_) if dragged.is_some() => {
+                conn.set_selection_owner(win, selection, x11rb::CURRENT_TIME).expect("owned");
+                conn.flush().expect("flushed");
+                dragging = true;
+                println!("x11 dragging");
+            }
+            Event::MotionNotify(m) if dragging => {
+                let under = conn.query_pointer(root).expect("asked").reply().expect("the pointer").child;
+                if under != over {
+                    if over != 0 {
+                        tell(over, leave, [win, 0, 0, 0, 0]);
+                    }
+                    over = 0;
+                    let is_aware = under != 0
+                        && conn.get_property(false, under, aware, AtomEnum::ATOM, 0, 1).expect("asked").reply().is_ok_and(|p| p.value32().and_then(|mut v| v.next()).is_some());
+                    if is_aware {
+                        over = under;
+                        tell(over, enter, [win, 5 << 24, plain, 0, 0]);
+                    }
+                }
+                if over != 0 {
+                    tell(over, position, [win, 0, ((m.root_x as u32) << 16) | (m.root_y as u16 as u32), m.time, copy_action]);
+                }
+            }
+            Event::ButtonRelease(r) if dragging => {
+                dragging = false;
+                if over != 0 {
+                    tell(over, drop, [win, 0, r.time, 0, 0]);
+                }
+            }
+            Event::SelectionRequest(r) if r.selection == selection && dragged.is_some() => {
+                // Smithay asks text/plain by X's own name for it, TEXT, as
+                // X11 toolkits offer it.
+                let ok = r.target == plain || r.target == text;
+                if ok {
+                    conn.change_property8(PropMode::REPLACE, r.requestor, r.property, r.target, dragged.as_deref().unwrap_or_default().as_bytes()).expect("given");
+                }
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: r.time,
+                    requestor: r.requestor,
+                    selection: r.selection,
+                    target: r.target,
+                    property: if ok { r.property } else { x11rb::NONE },
+                };
+                conn.send_event(false, r.requestor, EventMask::NO_EVENT, notify).expect("notified");
+                conn.flush().expect("flushed");
+            }
+            Event::ClientMessage(e) if dragged.is_some() && e.type_ == finished => println!("x11 drag finished"),
+            Event::ClientMessage(e) if xdnd && e.type_ == enter => println!("xdnd entered"),
+            Event::ClientMessage(e) if xdnd && e.type_ == position => {
+                tell(e.data.as_data32()[0], status, [win, 1, 0, 0, copy_action]);
+            }
+            Event::ClientMessage(e) if xdnd && e.type_ == drop => {
+                let d = e.data.as_data32();
+                dropping_from = d[0];
+                conn.convert_selection(win, selection, plain, dropped_into, d[2]).expect("asked");
+                conn.flush().expect("flushed");
+            }
+            Event::SelectionNotify(n) if xdnd && n.selection == selection => {
+                let got = conn.get_property(true, win, dropped_into, AtomEnum::ANY, 0, 1 << 20).expect("asked").reply().expect("the text");
+                println!("x11 dropped {}", String::from_utf8_lossy(&got.value));
+                tell(dropping_from, finished, [win, 1, copy_action, 0, 0]);
+            }
             Event::SelectionRequest(r) => {
                 let text = copy.clone().unwrap_or_default();
                 let ok = if r.target == targets {

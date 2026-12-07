@@ -50,7 +50,7 @@ pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSur
             let Some(geo) = map.layer_geometry(layer) else { continue };
             // The size Stroma configured it at: the layer map's own is the
             // buffer's as Smithay's renderer state records it, 0×0 here.
-            let size = layer.layer_surface().current_state().size.unwrap_or(geo.size);
+            let size = layer.layer_surface().with_committed_state(|s| s.and_then(|s| s.size)).unwrap_or(geo.size);
             let local = (x - f64::from(geo.loc.x), y - f64::from(geo.loc.y));
             if local.0 < 0.0 || local.1 < 0.0 || local.0 >= f64::from(size.w) || local.1 >= f64::from(size.h) {
                 continue;

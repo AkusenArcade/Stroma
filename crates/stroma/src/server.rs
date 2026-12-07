@@ -3,10 +3,13 @@ use std::{os::fd::OwnedFd, sync::Arc};
 
 use smithay::{
     backend::allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
-    delegate_xdg_shell,
     desktop::{LayerSurface as MappedLayer, WindowSurfaceType, layer_map_for_output},
-    input::{Seat, SeatHandler, SeatState, keyboard::XkbConfig, pointer},
+    input::{
+        Seat, SeatHandler, SeatState,
+        dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
+        keyboard::XkbConfig,
+        pointer::{self, Focus as PointerFocusKeep},
+    },
     reexports::{
         calloop::{Interest, LoopHandle, Mode as Poll, PostAction, generic::Generic},
         wayland_protocols::xdg::{decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration, shell::server::xdg_toplevel},
@@ -16,7 +19,7 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface},
@@ -24,7 +27,7 @@ use smithay::{
         output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
-            data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus},
+            data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus},
         },
         shell::{
             wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
@@ -281,6 +284,8 @@ impl XdgDecorationHandler for App {
         }
     }
     fn unset_mode(&mut self, _: ToplevelSurface) {}
+    // Stroma's frame stays Bioma's glass whatever the client says.
+    fn decoration_destroyed(&mut self, _: ToplevelSurface) {}
 }
 
 impl ShmHandler for App {
@@ -308,8 +313,8 @@ impl DmabufHandler for App {
 
 impl SeatHandler for App {
     type KeyboardFocus = crate::focus::Focus;
-    type PointerFocus = WlSurface;
-    type TouchFocus = WlSurface;
+    type PointerFocus = crate::focus::Focus;
+    type TouchFocus = crate::focus::Focus;
     fn seat_state(&mut self) -> &mut SeatState<App> {
         &mut self.server.seats
     }
@@ -344,31 +349,50 @@ impl SelectionHandler for App {
 
     fn send_selection(&mut self, ty: smithay::wayland::selection::SelectionTarget, mime_type: String, fd: OwnedFd, _: Seat<App>, _: &()) {
         if let Some(xwm) = self.xwm.as_mut()
-            && let Err(e) = xwm.send_selection(ty, mime_type, fd, self.server.events.clone())
+            && let Err(e) = xwm.send_selection(ty, mime_type, fd)
         {
             log::warn!("selection not read from X11: {e}");
         }
     }
 }
 impl DataDeviceHandler for App {
-    fn data_device_state(&self) -> &DataDeviceState {
-        &self.server.data
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.server.data
     }
 }
-impl ClientDndGrabHandler for App {
+impl WaylandDndGrabHandler for App {
     // A drag of data under way: the overview lets it drop where it is
     // released (crate::overview); its picture at the pointer (crate::dnd).
-    fn started(&mut self, _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _: Seat<App>) {
-        self.overview.dragging_data = true;
-        self.drag_began(icon);
+    // Smithay's grab carries it to Wayland surfaces and X11 windows alike.
+    fn dnd_requested<S: Source>(&mut self, source: S, icon: Option<WlSurface>, seat: Seat<App>, serial: Serial, type_: GrabType) {
+        let dh = self.server.handle.clone();
+        match type_ {
+            GrabType::Pointer => {
+                let Some(pointer) = seat.get_pointer() else { return source.cancel() };
+                let Some(start) = pointer.grab_start_data() else { return source.cancel() };
+                self.overview.dragging_data = true;
+                self.drag_began(icon);
+                pointer.set_grab(self, DnDGrab::new_pointer(&dh, start, source, seat.clone()), serial, PointerFocusKeep::Keep);
+            }
+            GrabType::Touch => {
+                let Some(touch) = seat.get_touch() else { return source.cancel() };
+                let Some(start) = touch.grab_start_data() else { return source.cancel() };
+                self.overview.dragging_data = true;
+                self.drag_began(icon);
+                touch.set_grab(self, DnDGrab::new_touch(&dh, start, source, seat.clone()), serial);
+            }
+        }
     }
-    fn dropped(&mut self, _: Option<WlSurface>, _: bool, _: Seat<App>) {
+}
+impl DndGrabHandler for App {
+    fn dropped(&mut self, _: Option<DndTarget<'_, App>>, _: bool, _: Seat<App>, _: Point<f64, Logical>) {
         self.overview.dragging_data = false;
         self.drag_ended();
     }
-}
-impl ServerDndGrabHandler for App {
-    fn send(&mut self, _: String, _: OwnedFd, _: Seat<App>) {}
+    fn cancelled(&mut self, _: Seat<App>, _: Point<f64, Logical>) {
+        self.overview.dragging_data = false;
+        self.drag_ended();
+    }
 }
 impl OutputHandler for App {}
 
@@ -410,14 +434,4 @@ fn initial_sent(layer: &MappedLayer) -> bool {
     })
 }
 
-delegate_layer_shell!(App);
-smithay::delegate_xwayland_shell!(App);
-delegate_viewporter!(App);
-delegate_compositor!(App);
-delegate_data_device!(App);
-delegate_dmabuf!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_shm!(App);
-delegate_xdg_decoration!(App);
-delegate_xdg_shell!(App);
+smithay::delegate_dispatch2!(App);

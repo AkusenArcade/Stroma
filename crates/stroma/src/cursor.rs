@@ -58,6 +58,11 @@ impl Cursor {
         }
     }
 
+    /// The theme's name and its size in logical units.
+    pub fn theme(&self) -> (&str, u32) {
+        (&self.theme_name, self.size)
+    }
+
     pub fn new(config: &stroma_config::Cursor) -> Cursor {
         let theme_name = if config.theme.is_empty() { std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()) } else { config.theme.clone() };
         let size = if config.size > 0 { config.size } else { std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24) };

@@ -150,7 +150,7 @@ impl App {
     pub fn add_head(&mut self, spec: HeadSpec) -> usize {
         let output = Output::new(
             spec.name.clone(),
-            PhysicalProperties { size: spec.physical.into(), subpixel: Subpixel::Unknown, make: spec.make.clone(), model: spec.model.clone() },
+            PhysicalProperties { size: spec.physical.into(), subpixel: Subpixel::Unknown, make: spec.make.clone(), model: spec.model.clone(), serial_number: String::new() },
         );
         let global = output.create_global::<App>(&self.server.handle);
         let axis = self.config.config().monitors.iter().find(|m| m.name == spec.name).or(self.config.config().monitors.first()).map_or(stroma_space::Axis::Horizontal, |m| match m.axis {

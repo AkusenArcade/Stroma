@@ -15,7 +15,7 @@ publish = false
 genoma-core = { path = "../Genoma/crates/genoma-core" }
 genoma-scene = { path = "../Genoma/crates/genoma-scene" }
 genoma-render = { path = "../Genoma/crates/genoma-render" }
-smithay = { version = "0.7", default-features = false, features = [
+smithay = { git = "https://github.com/Smithay/smithay", rev = "1eb03be", default-features = false, features = [
     "wayland_frontend",
     "desktop",
     # The screens themselves (phase 2): a seat, KMS, GBM buffers, libinput.
