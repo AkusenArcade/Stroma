@@ -527,6 +527,17 @@ Stroma instead of niri/Umbriel, and the first public test package.
   off the screen at rest, crossing it on the windows' spring as the room
   changes, so a switch between empty rooms over a still wallpaper is
   seen; phase 7's zones are divided by the same line.
+- Found 2026-12-07, what is left of X11 is bigger than it looked:
+  starting Xwayland at the first X11 client cannot be done with Smithay
+  0.7 as it is (`XWayland::spawn` makes the lock and the sockets itself,
+  its helpers are private, and `xwayland_shell` knows Xwayland only by
+  `XWaylandClientData`, whose fields are private): it needs a patched
+  Smithay or a change upstream, for the memory of an idle Xwayland.
+  Drag and drop between X11 and Wayland: Smithay's X11Wm has no XDND at
+  all; Stroma would speak it both ways itself. Sharp X11 programs at a
+  fractional scale: X11's coordinates in physical pixels and the
+  programs told Xft.dpi/GDK_SCALE (KWin's way), the layout mapping
+  changed for X11 windows. Each is days; his order decides.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
