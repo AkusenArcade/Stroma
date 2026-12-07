@@ -172,6 +172,10 @@ pub struct Cast {
     pub session: String,
     pub source: Source,
     pub cursor: bool,
+    /// The pointer sent beside the picture (cursor mode 4), and where it
+    /// is now.
+    pub meta_cursor: bool,
+    pub pointer: Option<CursorMeta>,
     // The listener goes before the stream.
     _listener: StreamListener<()>,
     stream: StreamRc,
@@ -227,8 +231,25 @@ fn pods(bytes: &[Vec<u8>]) -> Vec<&Pod> {
     bytes.iter().map(|b| Pod::from_bytes(b).expect("a pod")).collect()
 }
 
-/// The buffers and the header the stream wants, for this way.
-fn buffer_params(way: Way, size: (u32, u32)) -> Vec<Vec<u8>> {
+/// The largest pointer picture sent as metadata, a side.
+pub const CURSOR_MAX: u32 = 128;
+/// The cursor metadata's room: where it is, then its picture.
+const CURSOR_META: usize = std::mem::size_of::<spa_meta_cursor>() + std::mem::size_of::<spa_meta_bitmap>() + (CURSOR_MAX * CURSOR_MAX * 4) as usize;
+
+/// The pointer as a cast's metadata (the portal's cursor mode 4): where
+/// it is from the source's corner, its hotspot and its picture (straight
+/// RGBA, at most CURSOR_MAX a side); None when it is not over the source.
+#[derive(Clone)]
+pub struct CursorMeta {
+    pub at: (i32, i32),
+    pub hot: (i32, i32),
+    pub size: (u32, u32),
+    pub pixels: std::sync::Arc<Vec<u8>>,
+}
+
+/// The buffers and the header the stream wants, for this way; the
+/// pointer's room when it goes as metadata.
+fn buffer_params(way: Way, size: (u32, u32), meta_cursor: bool) -> Vec<Vec<u8>> {
     let stride = size.0 as i32 * 4;
     let data = match way {
         Way::Dmabuf => 1 << DataType::DmaBuf.as_raw(),
@@ -249,7 +270,16 @@ fn buffer_params(way: Way, size: (u32, u32)) -> Vec<Vec<u8>> {
         Property::new(SPA_PARAM_META_type, pod::Value::Id(spa::utils::Id(SPA_META_Header))),
         Property::new(SPA_PARAM_META_size, pod::Value::Int(std::mem::size_of::<spa_meta_header>() as i32)),
     );
-    vec![serialize(buffers), serialize(header)]
+    let mut params = vec![serialize(buffers), serialize(header)];
+    if meta_cursor {
+        params.push(serialize(pod::object!(
+            SpaTypes::ObjectParamMeta,
+            ParamType::Meta,
+            Property::new(SPA_PARAM_META_type, pod::Value::Id(spa::utils::Id(SPA_META_Cursor))),
+            Property::new(SPA_PARAM_META_size, pod::Value::Int(CURSOR_META as i32)),
+        )));
+    }
+    params
 }
 
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -257,7 +287,7 @@ static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 impl Cast {
     /// A stream of `size`, connected and waiting for its consumer.
     #[allow(clippy::too_many_arguments)]
-    pub fn start(pw: &PipeWire, renderer: &genoma_render::Renderer, id: u64, session: String, source: Source, cursor: bool, size: (u32, u32), max_hz: u32) -> Result<Cast, String> {
+    pub fn start(pw: &PipeWire, renderer: &genoma_render::Renderer, id: u64, session: String, source: Source, cursor: bool, meta_cursor: bool, size: (u32, u32), max_hz: u32) -> Result<Cast, String> {
         let allocator = crate::into::allocator(renderer)?;
         let mut props = PropertiesBox::new();
         props.insert("media.class", "Video/Source");
@@ -328,7 +358,7 @@ impl Cast {
                     inner.way = Some(way);
                     let size = (format.size().width, format.size().height);
                     log::info!("cast {id}: {}×{} as {way:?}, at most {}/{} a second", size.0, size.1, max.num, max.denom);
-                    let params = buffer_params(way, inner.size);
+                    let params = buffer_params(way, inner.size, meta_cursor);
                     let mut params = pods(&params);
                     if let Err(e) = stream.update_params(&mut params) {
                         log::warn!("cast {id}: buffers not asked: {e}");
@@ -418,7 +448,7 @@ impl Cast {
         stream
             .connect(Direction::Output, None, StreamFlags::DRIVER | StreamFlags::ALLOC_BUFFERS, &mut params)
             .map_err(|e| format!("the stream not connected: {e}"))?;
-        Ok(Cast { id, session, source, cursor, _listener: listener, stream, inner, last: None, sequence: 0, in_flight: 0, dirty: true })
+        Ok(Cast { id, session, source, cursor, meta_cursor, pointer: None, _listener: listener, stream, inner, last: None, sequence: 0, in_flight: 0, dirty: true })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -536,6 +566,9 @@ impl Cast {
                 (*header).seq = self.sequence;
                 (*header).dts_offset = 0;
             }
+            if self.meta_cursor {
+                write_cursor(spa, self.pointer.as_ref());
+            }
         }
         drop(inner);
         // SAFETY: as above.
@@ -584,5 +617,48 @@ pub fn after_fence(handle: &LoopHandle<'static, App>, fence: OwnedFd, cast: u64,
     });
     if let Err(e) = r {
         log::warn!("cast {cast}: the fence not waited for: {e}");
+    }
+}
+
+/// The pointer written into a buffer's cursor metadata: where it is and
+/// its picture each time (a consumer may have missed the last), or no
+/// picture when it is not over the source.
+///
+/// # Safety
+/// `spa` is a buffer of the stream's, held while it is written.
+unsafe fn write_cursor(spa: *mut spa_buffer, pointer: Option<&CursorMeta>) {
+    // SAFETY: the caller's; the metadata found is CURSOR_META long at least.
+    unsafe {
+        let m = spa_buffer_find_meta_data(spa, SPA_META_Cursor, CURSOR_META).cast::<spa_meta_cursor>();
+        if m.is_null() {
+            return;
+        }
+        let head = std::mem::size_of::<spa_meta_cursor>();
+        let bitmap = m.cast::<u8>().add(head).cast::<spa_meta_bitmap>();
+        (*m).id = 1;
+        (*m).flags = 0;
+        (*m).bitmap_offset = head as u32;
+        match pointer {
+            Some(p) if p.size.0 > 0 && p.size.1 > 0 && p.size.0 <= CURSOR_MAX && p.size.1 <= CURSOR_MAX && p.pixels.len() >= (p.size.0 * p.size.1 * 4) as usize => {
+                (*m).position = spa_point { x: p.at.0, y: p.at.1 };
+                (*m).hotspot = spa_point { x: p.hot.0, y: p.hot.1 };
+                let offset = std::mem::size_of::<spa_meta_bitmap>();
+                (*bitmap).format = SPA_VIDEO_FORMAT_RGBA;
+                (*bitmap).size = spa_rectangle { width: p.size.0, height: p.size.1 };
+                (*bitmap).stride = (p.size.0 * 4) as i32;
+                (*bitmap).offset = offset as u32;
+                let len = (p.size.0 * p.size.1 * 4) as usize;
+                std::ptr::copy_nonoverlapping(p.pixels.as_ptr(), bitmap.cast::<u8>().add(offset), len);
+            }
+            _ => {
+                // Not over the source: a picture of none.
+                (*m).position = spa_point { x: 0, y: 0 };
+                (*m).hotspot = spa_point { x: 0, y: 0 };
+                (*bitmap).format = SPA_VIDEO_FORMAT_RGBA;
+                (*bitmap).size = spa_rectangle { width: 0, height: 0 };
+                (*bitmap).stride = 0;
+                (*bitmap).offset = 0;
+            }
+        }
     }
 }

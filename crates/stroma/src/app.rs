@@ -1467,6 +1467,7 @@ impl App {
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
         let from = std::mem::replace(&mut self.pointer, (x, y));
+        self.casts_follow_pointer();
         if let Some((id, _)) = self.dragging {
             self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
             // Mod+Shift: over the tiles, to be tiled where it is let go.

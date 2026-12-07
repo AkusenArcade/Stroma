@@ -43,7 +43,14 @@ pub struct Cursor {
     /// A shape of Stroma's own over everything a client asks: a window's
     /// edge, to resize it (crate::resize).
     pub forced: Option<CursorIcon>,
+    /// A client's cursor read back for casts' metadata, by the pictures
+    /// it was read from.
+    meta: Option<(Vec<u64>, CursorPicture)>,
 }
+
+/// The pointer's picture as a cast's metadata: its size, its hotspot,
+/// straight RGBA.
+pub type CursorPicture = ((u32, u32), (i32, i32), Arc<Vec<u8>>);
 
 impl Cursor {
     /// What the pointer looks like now: the client's wish, or Stroma's
@@ -66,7 +73,7 @@ impl Cursor {
     pub fn new(config: &stroma_config::Cursor) -> Cursor {
         let theme_name = if config.theme.is_empty() { std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()) } else { config.theme.clone() };
         let size = if config.size > 0 { config.size } else { std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24) };
-        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new(), own: false, forced: None }
+        Cursor { status: CursorImageStatus::default_named(), theme: xcursor::CursorTheme::load(&theme_name), theme_name, size, shapes: HashMap::new(), parts: Vec::new(), own: false, forced: None, meta: None }
     }
 
     /// The theme or size changed in the config: shapes read again.
@@ -288,6 +295,45 @@ impl App {
         if !self.place_cursor() {
             self.layers_dirty = true;
             self.backend.redraw();
+        }
+    }
+}
+
+impl App {
+    /// The pointer's picture for casts that send it as metadata: a theme's
+    /// shape as it is, a client's cursor surface read back once each time
+    /// it changes. None when it is hidden or too big to send.
+    pub(crate) fn cursor_picture(&mut self) -> Option<CursorPicture> {
+        match self.cursor.shown() {
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Named(icon) => {
+                let s = self.cursor.shape(icon)?;
+                // The hotspot in the picture's own pixels.
+                let k = (s.texture.0 as f32 / s.drawn.0.max(1.0), s.texture.1 as f32 / s.drawn.1.max(1.0));
+                Some((s.texture, ((s.hot.0 * k.0).round() as i32, (s.hot.1 * k.1).round() as i32), s.pixels.clone()))
+            }
+            CursorImageStatus::Surface(surface) => {
+                let keys: Vec<u64> = self.cursor.parts.iter().map(|p| p.key).collect();
+                if let Some((k, pic)) = &self.cursor.meta
+                    && *k == keys
+                {
+                    return Some(pic.clone());
+                }
+                let hot = with_states(&surface, |st| st.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot)).unwrap_or_default();
+                let (w, h) = self.cursor.parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1)));
+                let (w, h) = (w.ceil() as u32, h.ceil() as u32);
+                if w == 0 || h == 0 || w > crate::cast::CURSOR_MAX || h > crate::cast::CURSOR_MAX {
+                    return None;
+                }
+                let mut list = DrawList::default();
+                for p in &self.cursor.parts {
+                    crate::popups::push_part(&mut list, p, (0.0, 0.0));
+                }
+                let pixels = self.renderer.snapshot(w, h, list).map_err(|e| log::warn!("cursor for a cast: {e}")).ok()?;
+                let pic = ((w, h), (hot.x, hot.y), Arc::new(pixels));
+                self.cursor.meta = Some((keys, pic.clone()));
+                Some(pic)
+            }
         }
     }
 }

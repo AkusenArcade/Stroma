@@ -2289,6 +2289,12 @@ impl Drop for Bus {
 /// Stroma's ScreenCast backend asked as xdg-desktop-portal asks it:
 /// a session, its sources, its start; the stream's node.
 fn cast(bus: &str, session: &str, types: u32, restore: Option<&str>) -> u32 {
+    cast_with(bus, session, types, restore, 2)
+}
+
+/// As `cast`, the pointer asked for in this cursor mode (2 in the
+/// picture, 4 as metadata).
+fn cast_with(bus: &str, session: &str, types: u32, restore: Option<&str>, cursor_mode: u32) -> u32 {
     use std::collections::HashMap;
     use zbus::{OwnedVariant, Variant};
     let (bus, session, restore) = (bus.to_owned(), session.to_owned(), restore.map(str::to_owned));
@@ -2301,7 +2307,7 @@ fn cast(bus: &str, session: &str, types: u32, restore: Option<&str>) -> u32 {
         conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, "test", &none)).await.unwrap();
         let mut options: HashMap<&str, Variant> = HashMap::new();
         options.insert("types", Variant::from(types));
-        options.insert("cursor_mode", Variant::from(2u32));
+        options.insert("cursor_mode", Variant::from(cursor_mode));
         if let Some(r) = &restore {
             options.insert("restore_data", Variant::from(("stroma", 1u32, Variant::from(r.as_str()))));
         }
@@ -2512,6 +2518,36 @@ fn a_session_without_a_wallpaper_arrives_after_a_wait() {
     std::thread::sleep(Duration::from_millis(2500));
     let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 3);
     assert!(near(s.pixel(960.0, 540.0), [0xc0, 0x60, 0x40]), "the window there: {:?}", s.pixel(960.0, 540.0));
+}
+
+/// The pointer sent as a cast's metadata (cursor mode 4): where it is from
+/// the window's corner, with its picture; not drawn in the frames.
+#[test]
+fn a_window_cast_sends_the_pointer_as_metadata() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime)], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.client(&["--colour", "c06040", "--animate", "30", "--app-id", "cast.pointer"]);
+    std::thread::sleep(Duration::from_millis(800));
+    let place = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("cast.pointer")).unwrap().place;
+    s.input(Input::Motion { x: place[0] + 100.0, y: place[1] + 70.0 });
+    let node = cast_with(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/p", 2, Some("window:cast.pointer"), 4);
+    let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "20", "--cursor-meta"]).output().expect("the consumer");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.starts_with("cursor ")).unwrap_or_else(|| panic!("no cursor metadata: {text}\n{}", s.log()));
+    let n: Vec<i64> = line.split_whitespace().skip(1).map(|w| w.parse().unwrap()).collect();
+    assert!((n[0] - 100).abs() <= 1 && (n[1] - 70).abs() <= 1, "where the pointer is in the window: {line}");
+    assert!(n[2] > 0 && n[3] > 0, "its picture: {line}");
 }
 
 /// A room laid out as dwindle by the config: each window halves what the

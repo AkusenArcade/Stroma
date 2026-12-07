@@ -161,6 +161,7 @@ impl App {
             }
         }
         let cursor = self.casting.sessions.get(&pending.session).is_some_and(|s| s.selection.cursor == portal::CURSOR_EMBEDDED);
+        let meta_cursor = self.casting.sessions.get(&pending.session).is_some_and(|s| s.selection.cursor == portal::CURSOR_METADATA);
         let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
         let (size, position, restore, kind, hz) = match &source {
             Source::Monitor(name) => {
@@ -190,7 +191,7 @@ impl App {
         self.casting.next += 1;
         let id = self.casting.next;
         let pw = self.casting.pipewire.as_ref().expect("connected above");
-        match Cast::start(pw, &self.renderer, id, pending.session.clone(), source.clone(), cursor, size, hz) {
+        match Cast::start(pw, &self.renderer, id, pending.session.clone(), source.clone(), cursor, meta_cursor, size, hz) {
             Ok(cast) => {
                 let app = self.casting.sessions.get(&pending.session).map(|s| s.app_id.clone()).unwrap_or_default();
                 log::info!("cast {id}: {source:?}, {}×{}, for {app:?}", size.0, size.1);
@@ -281,6 +282,7 @@ impl App {
             let cursor = self.casting.casts[i].cursor;
             let list = self.composed(head, cursor);
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.point_cast(i);
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
         }
         // The rooms of its monitor shared: drawn in the same frame, so
@@ -293,7 +295,52 @@ impl App {
             let Source::Room(room) = self.casting.casts[i].source else { continue };
             let Some(list) = self.room_list(room) else { continue };
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.point_cast(i);
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
+        }
+    }
+
+    /// Where the pointer is for a cast that sends it as metadata: from its
+    /// source's corner (a monitor's, a room's monitor's, a window's), with
+    /// its picture; none when it is not over the source.
+    fn point_cast(&mut self, i: usize) {
+        if !self.casting.casts[i].meta_cursor {
+            return;
+        }
+        let (px, py) = self.pointer_position();
+        let source = self.casting.casts[i].source.clone();
+        let place = match &source {
+            Source::Monitor(name) => self.heads.iter().find(|h| &h.name == name).map(|h| (h.local(px, py), (h.size.0 as f64, h.size.1 as f64))),
+            Source::Room(room) => self
+                .space
+                .monitor_of_room(*room)
+                .and_then(|m| self.heads.iter().find(|h| h.monitor == m))
+                .map(|h| (h.local(px, py), (h.size.0 as f64, h.size.1 as f64))),
+            Source::Window(id) => self.windows.get(id).and_then(|w| self.scene.extent(w.frame.node)).map(|e| {
+                let (sx, sy) = self.to_scene(px, py);
+                ((sx - f64::from(e[0]), sy - f64::from(e[1])), (f64::from(e[2]), f64::from(e[3])))
+            }),
+        };
+        let inside = place.filter(|((x, y), (w, h))| *x >= 0.0 && *y >= 0.0 && x < w && y < h);
+        let pointer = match inside {
+            Some(((x, y), _)) => self.cursor_picture().map(|(size, hot, pixels)| crate::cast::CursorMeta { at: (x.round() as i32, y.round() as i32), hot, size, pixels }),
+            None => None,
+        };
+        self.casting.casts[i].pointer = pointer;
+    }
+
+    /// The pointer moved: the window casts that send it as metadata have a
+    /// frame to send (a monitor's follows its head's own frame).
+    pub(crate) fn casts_follow_pointer(&mut self) {
+        let mut any = false;
+        for c in &mut self.casting.casts {
+            if c.meta_cursor && matches!(c.source, Source::Window(_)) {
+                c.dirty = true;
+                any = true;
+            }
+        }
+        if any {
+            self.cast_windows(Instant::now());
         }
     }
 
@@ -329,6 +376,7 @@ impl App {
                 self.scene.end_parts();
                 let Some(list) = list else { continue };
                 let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+                self.point_cast(i);
                 self.casting.casts[i].draw(&self.renderer, list, &events, now);
                 continue;
             }
@@ -354,6 +402,7 @@ impl App {
                 self.cast_x11_overlays(&mut list, x);
             }
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+            self.point_cast(i);
             self.casting.casts[i].draw(&self.renderer, list, &events, now);
         }
     }

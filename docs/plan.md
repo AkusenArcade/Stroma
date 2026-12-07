@@ -574,6 +574,10 @@ Stroma instead of niri/Umbriel, and the first public test package.
   (lan-mouse, trays) start in Stroma as under niri and Umbriel; lan-mouse
   (layer-shell capture, wlroots emulation) and wayvnc checked headless.
   Window casts: no stale pictures, X11 menus (Steam's drop-downs) in them.
+  The pointer as a cast's metadata (cursor mode 4, OBS's "show cursor"
+  switch): where it is from the source's corner and its picture (a
+  theme's shape, or a client's cursor read back once per change), a
+  picture of none off the source; window casts sent a frame when it moves.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

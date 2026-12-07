@@ -29,6 +29,7 @@ pub const WINDOW: u32 = 2;
 /// How the pointer is shared: not at all, or drawn into the frames.
 pub const CURSOR_HIDDEN: u32 = 1;
 pub const CURSOR_EMBEDDED: u32 = 2;
+pub const CURSOR_METADATA: u32 = 4;
 
 /// The answers the portal knows.
 pub const SUCCESS: u32 = 0;
@@ -224,7 +225,13 @@ impl ScreenCast {
             }
         }
         if let Some(c) = number(&options, "cursor_mode") {
-            selection.cursor = if c & CURSOR_EMBEDDED != 0 { CURSOR_EMBEDDED } else { CURSOR_HIDDEN };
+            selection.cursor = if c & CURSOR_METADATA != 0 {
+                CURSOR_METADATA
+            } else if c & CURSOR_EMBEDDED != 0 {
+                CURSOR_EMBEDDED
+            } else {
+                CURSOR_HIDDEN
+            };
         }
         selection.persist = number(&options, "persist_mode").unwrap_or(0);
         // (vendor, version, data): Stroma's own, a string.
@@ -280,7 +287,7 @@ impl ScreenCast {
 
     #[zbus(property)]
     fn available_cursor_modes(&self) -> u32 {
-        CURSOR_HIDDEN | CURSOR_EMBEDDED
+        CURSOR_HIDDEN | CURSOR_EMBEDDED | CURSOR_METADATA
     }
 
     #[zbus(property, name = "version")]

@@ -693,7 +693,7 @@ fn main() {
         let node = args.get(i + 1).and_then(|n| n.parse().ok()).expect("a node");
         let frames = args.get(i + 2).and_then(|n| n.parse().ok()).unwrap_or(60);
         let save = args.iter().position(|a| a == "--save").and_then(|i| args.get(i + 1)).cloned();
-        consume(node, frames, args.iter().any(|a| a == "--dmabuf"), save);
+        consume(node, frames, args.iter().any(|a| a == "--dmabuf"), save, args.iter().any(|a| a == "--cursor-meta"));
         return;
     }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -1191,7 +1191,7 @@ impl ProvidesRegistryState for Client {
 smithay_client_toolkit::delegate_dispatch2!(Client);
 
 /// `--consume`: a screen cast's frames taken and counted.
-fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
+fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>, cursor_meta: bool) {
     use pipewire as pw;
     use pw::spa::{
         param::{
@@ -1222,6 +1222,8 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
     // frames whose middle was black)
     let seen = Rc::new(RefCell::new((0u32, [0u8; 3], None::<Instant>, (0u32, 0u32), 0u32)));
     let link = Rc::new(RefCell::new(None::<pw::link::Link>));
+    // The pointer's last metadata: where, and its picture's size.
+    let pointer = Rc::new(RefCell::new(None::<(i32, i32, u32, u32)>));
     let ml = main_loop.clone();
     let _listener = stream
         .add_local_listener_with_user_data(())
@@ -1247,15 +1249,31 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
                     Property::new(pw::spa::sys::SPA_PARAM_BUFFERS_dataType, pod::Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), ChoiceEnum::Flags { default: data, flags: vec![data] })))),
                 );
                 let b = serialize(buffers);
-                let _ = s.update_params(&mut [Pod::from_bytes(&b).expect("a pod")]);
+                // `--cursor-meta`: the pointer asked for as metadata.
+                let m = serialize(pod::object!(
+                    SpaTypes::ObjectParamMeta,
+                    ParamType::Meta,
+                    Property::new(pw::spa::sys::SPA_PARAM_META_type, pod::Value::Id(pw::spa::utils::Id(pw::spa::sys::SPA_META_Cursor))),
+                    Property::new(pw::spa::sys::SPA_PARAM_META_size, pod::Value::Int((std::mem::size_of::<pw::spa::sys::spa_meta_cursor>() + std::mem::size_of::<pw::spa::sys::spa_meta_bitmap>() + 128 * 128 * 4) as i32)),
+                ));
+                if cursor_meta {
+                    let _ = s.update_params(&mut [Pod::from_bytes(&b).expect("a pod"), Pod::from_bytes(&m).expect("a pod")]);
+                } else {
+                    let _ = s.update_params(&mut [Pod::from_bytes(&b).expect("a pod")]);
+                }
             }
         })
         .process({
             let seen = seen.clone();
+            let pointer = pointer.clone();
             let save = save.clone();
             let ml = ml.clone();
             move |s, ()| {
                 let Some(mut buffer) = s.dequeue_buffer() else { return };
+                if cursor_meta && let Some(c) = buffer.find_meta::<pw::spa::buffer::meta::MetaCursor>() {
+                    let size = c.bitmap().map_or((0, 0), |b| (b.size().width, b.size().height));
+                    *pointer.borrow_mut() = Some((c.position().x, c.position().y, size.0, size.1));
+                }
                 let mut seen = seen.borrow_mut();
                 let size = seen.3;
                 let d = &mut buffer.datas_mut()[0];
@@ -1293,6 +1311,9 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>) {
                 }
                 if seen.0 == frames {
                     let ms = seen.2.map_or(0, |t| t.elapsed().as_millis());
+                    if let Some((x, y, w, h)) = *pointer.borrow() {
+                        println!("cursor {x} {y} {w} {h}");
+                    }
                     println!("frames {} {ms} {} {} {} {}", seen.0, seen.1[0], seen.1[1], seen.1[2], seen.4);
                     ml.quit();
                 }
