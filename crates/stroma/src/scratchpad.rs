@@ -23,13 +23,31 @@ const PAD_SHADOW_BLUR: f32 = 220.0;
 /// glass).
 pub const PAD_INSET: f32 = 2.0;
 
-/// The plate under the scratchpad's windows, in the scene of windows.
-pub fn new_plate(s: &mut Scene) -> NodeId {
+/// The lens's figures (`[scratchpad] glass = "lens"`, Genoma's glass):
+/// how far its rim bends what is under it, how far the colours part there,
+/// its frost, logical units; how much of the theme's background tints it;
+/// its top edge's light.
+const LENS_BEND: f32 = 28.0;
+const LENS_PARTING: f32 = 2.5;
+const LENS_FROST: f32 = 2.0;
+const LENS_TINT: f32 = 0.35;
+const LENS_RIM: f32 = 0.2;
+
+/// The plate under the scratchpad's windows, in the scene of windows, with
+/// the lens inside it, shown when the config asks for it.
+pub fn new_plate(s: &mut Scene) -> (NodeId, NodeId) {
     let n = s.create(Kind::Capsule, Role::None);
     let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
     let _ = s.set(n, Prop::Attach, Value::Text("corner".into()), None);
     let _ = s.set(n, Prop::Present, Value::Bool(false), None);
-    n
+    let lens = s.create(Kind::Shader, Role::None);
+    let _ = s.set(lens, Prop::Overlay, Value::Bool(true), None);
+    let _ = s.set(lens, Prop::Attach, Value::Text("corner".into()), None);
+    let _ = s.set(lens, Prop::Src, Value::Text("genoma:glass".into()), None);
+    let _ = s.set(lens, Prop::Backdrop, Value::Bool(true), None);
+    let _ = s.set(lens, Prop::Present, Value::Bool(false), None);
+    s.set_children(n, &[lens]);
+    (n, lens)
 }
 
 impl App {
@@ -128,15 +146,17 @@ impl App {
         let from_bottom = self.pad_from_bottom(head);
         // STROMA_NO_GLASS: for measuring what the frost costs.
         let sigma = if std::env::var_os("STROMA_NO_GLASS").is_some() { 0.0 } else { self.shell_glass().0 };
+        let lensed = self.config.config().scratchpad.glass == stroma_config::PadGlass::Lens;
         let n = self.pad_plate;
         let s = &mut self.scene;
         let first = s.value(n, Prop::Width).is_none();
         let g = if first { None } else { timing };
         let mut fill = look.ring;
-        fill[3] = PAD_TINT;
+        // The lens tints and frosts what it bends itself.
+        fill[3] = if lensed { 0.0 } else { PAD_TINT };
         let _ = s.set(n, Prop::Fill, Value::Color(fill), None);
         let _ = s.set(n, Prop::Radius, Value::Number(look.radius), None);
-        let _ = s.set(n, Prop::BackdropBlur, Value::Number(sigma), None);
+        let _ = s.set(n, Prop::BackdropBlur, Value::Number(if lensed { 0.0 } else { sigma }), None);
         // No outline (there are enough of them): a layer over the rooms by
         // its shadow, Bioma's floating one.
         let _ = s.set(n, Prop::Shadow, Value::Color(PAD_SHADOW), None);
@@ -148,6 +168,17 @@ impl App {
             let _ = s.set(n, p, Value::Number(v), g);
         }
         let _ = s.set(n, Prop::Present, Value::Bool(true), None);
+        {
+            let lens = self.pad_lens;
+            let _ = s.set(lens, Prop::Present, Value::Bool(lensed), None);
+            if lensed {
+                let t = look.ring;
+                let values = vec![look.radius, LENS_BEND, LENS_PARTING, LENS_FROST, t[0], t[1], t[2], LENS_TINT, LENS_RIM];
+                let _ = s.set(lens, Prop::Values, Value::Numbers(values), None);
+                let _ = s.set(lens, Prop::Width, Value::Number(w), g);
+                let _ = s.set(lens, Prop::Height, Value::Number(h), g);
+            }
+        }
     }
 
     /// The scratchpad's plate drawn on a head, where it is on its screen,

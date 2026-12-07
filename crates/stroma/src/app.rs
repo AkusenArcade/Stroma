@@ -194,6 +194,8 @@ pub struct App {
     /// The plate under the scratchpad's windows (crate::scratchpad), and
     /// whether showing it took the pointer from a game.
     pub(crate) pad_plate: NodeId,
+    /// Inside it, Genoma's lens, for `[scratchpad] glass = "lens"`.
+    pub(crate) pad_lens: NodeId,
     pub(crate) pad_took_pointer: bool,
     /// The scratchpad, hidden, moved to wait past another monitor's
     /// edge: its plate and windows go there at once, not across.
@@ -342,7 +344,7 @@ impl App {
         let c = config.config();
         let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column, layout: layout_of(c.layout.mode) });
         let mut scene = Scene::new(fonts.clone());
-        let pad_plate = crate::scratchpad::new_plate(&mut scene);
+        let (pad_plate, pad_lens) = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let lock = crate::lock::Lock::new(&server.handle);
@@ -396,6 +398,7 @@ impl App {
             pad_jumps: false,
             stacked: Vec::new(),
             pad_plate,
+            pad_lens,
             pad_took_pointer: false,
             exit: false,
             start: Instant::now(),
@@ -2353,6 +2356,7 @@ impl App {
         // scene frosts only what it draws itself, so Stroma frosts the
         // wallpaper there.
         if !scene.groups.iter().any(|g| g.live)
+            && self.config.config().scratchpad.glass == stroma_config::PadGlass::Frost
             && let Some(r) = self.pad_plate_on(head)
         {
             let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);

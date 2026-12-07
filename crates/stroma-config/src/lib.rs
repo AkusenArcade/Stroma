@@ -24,6 +24,7 @@ pub mod edit;
 pub struct Config {
     pub layout: Layout,
     pub window: Window,
+    pub scratchpad: Scratchpad,
     pub input: Input,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
@@ -152,6 +153,24 @@ impl Default for Window {
     fn default() -> Window {
         Window { opacity_focused: 0.95, opacity_unfocused: 0.75 }
     }
+}
+
+/// The scratchpad's look.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Scratchpad {
+    pub glass: PadGlass,
+}
+
+/// What the scratchpad's plate is made of: frosted glass, as the shell's
+/// (the default); or Genoma's lens, what is under it bent at its rim and
+/// its colours parting there (Akusen, 2026-12-07, to try).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PadGlass {
+    #[default]
+    Frost,
+    Lens,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

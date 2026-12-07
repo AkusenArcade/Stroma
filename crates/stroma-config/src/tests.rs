@@ -264,3 +264,13 @@ fn super_and_mod_are_one_key_when_a_file_takes_it() {
     assert_eq!(t.len(), 1, "{t:?}");
     assert_eq!(t[0].action, Action::Spawn("bioma-terminal".into()));
 }
+
+#[test]
+fn the_scratchpad_is_frosted_unless_the_lens_is_asked_for() {
+    let d = Dir::new("pad-glass");
+    let c = load(&d.write("config.toml", "")).unwrap().config;
+    assert_eq!(c.scratchpad.glass, PadGlass::Frost);
+    let c = load(&d.write("config.toml", "[scratchpad]\nglass = \"lens\"\n")).unwrap().config;
+    assert_eq!(c.scratchpad.glass, PadGlass::Lens);
+    assert!(load(&d.write("config.toml", "[scratchpad]\nglass = \"marble\"\n")).is_err());
+}
