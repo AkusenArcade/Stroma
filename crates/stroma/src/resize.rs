@@ -203,6 +203,8 @@ impl App {
         if r.floating {
             let width = if e.left { rect.w - dx } else if e.right { rect.w + dx } else { rect.w }.max(LEAST);
             let height = if e.top { rect.h - dy } else if e.bottom { rect.h + dy } else { rect.h }.max(LEAST);
+            // Never past its screen's size.
+            let Size { w: width, h: height } = self.space.fit_floating(w, Size { w: width, h: height });
             // The edge held still stays where it was.
             let nx = if e.left { rect.x + rect.w - width } else { rect.x };
             let ny = if e.top { rect.y + rect.h - height } else { rect.y };

@@ -35,6 +35,10 @@ pub struct Strip {
     /// A window's weight among its column's, across the axis: 1 unless a
     /// hand resized it (its share is its weight over the column's sum).
     heights: std::collections::HashMap<WindowId, f64>,
+    /// Fullscreen windows. Their column is as long as the zone, without
+    /// gaps, as niri has it: shown whole when focused, scrolled away like
+    /// any other when the focus goes to a column beside it.
+    full: std::collections::HashSet<WindowId>,
 }
 
 impl Strip {
@@ -91,6 +95,8 @@ impl Strip {
     /// `w` put at `spot`, as it was; places that no longer exist are taken
     /// as the nearest that do.
     pub fn put(&mut self, w: WindowId, spot: Spot, width: f64) {
+        // Never wider than the zone, whatever asked.
+        let width = width.clamp(MIN_WIDTH, 1.0);
         if spot.alone || self.columns.is_empty() {
             let at = spot.column.min(self.columns.len());
             self.columns.insert(at, Column { windows: vec![w], width, focused: 0, restore: None });
@@ -112,13 +118,50 @@ impl Strip {
         if let Some(h) = self.heights.remove(&old) {
             self.heights.insert(new, h);
         }
+        if self.full.remove(&old) {
+            self.full.insert(new);
+        }
         true
+    }
+
+    /// `w` fullscreen or not; false when it is not in this strip.
+    pub fn set_full(&mut self, w: WindowId, on: bool) -> bool {
+        if !self.contains(w) {
+            return false;
+        }
+        if on {
+            self.full.insert(w);
+        } else {
+            self.full.remove(&w);
+        }
+        true
+    }
+
+    pub fn is_full(&self, w: WindowId) -> bool {
+        self.full.contains(&w)
+    }
+
+    /// `w` is in the focused column: a fullscreen window there is the one
+    /// the zone shows.
+    pub fn in_focused_column(&self, w: WindowId) -> bool {
+        self.find(w).is_some_and(|s| s.column == self.focused)
+    }
+
+    fn column_full(&self, column: usize) -> bool {
+        self.columns.get(column).is_some_and(|c| c.windows.iter().any(|w| self.full.contains(w)))
+    }
+
+    /// A column's share of the zone: its width, or for a fullscreen one
+    /// whatever makes it the zone's whole length, its gaps given back.
+    fn share(&self, column: usize, length: f64, gap: f64) -> f64 {
+        if self.column_full(column) { length / (length - gap).max(1.0) } else { self.columns[column].width }
     }
 
     /// `w` taken out; its column goes with it when it was alone there.
     pub fn take(&mut self, w: WindowId) -> Option<Spot> {
         let spot = self.find(w)?;
         self.heights.remove(&w);
+        self.full.remove(&w);
         let col = &mut self.columns[spot.column];
         col.windows.remove(spot.row);
         if col.windows.is_empty() {
@@ -277,6 +320,11 @@ impl Strip {
             return;
         };
         let start = self.start_of(self.focused, length, gap);
+        // Fullscreen: edge to edge, exactly.
+        if self.column_full(self.focused) {
+            self.scroll = start - gap;
+            return;
+        }
         let len = c.width * (length - gap) - gap;
         if start < self.scroll + gap {
             self.scroll = start - gap;
@@ -290,6 +338,10 @@ impl Strip {
     pub fn center(&mut self, length: f64, gap: f64) {
         let Some(c) = self.columns.get(self.focused) else { return };
         let start = self.start_of(self.focused, length, gap);
+        if self.column_full(self.focused) {
+            self.scroll = start - gap;
+            return;
+        }
         let len = c.width * (length - gap) - gap;
         self.scroll = start + len / 2.0 - length / 2.0;
     }
@@ -297,7 +349,7 @@ impl Strip {
     /// A column's widths share what is left of the zone after the leading
     /// gap; each ends in its own gap, so columns adding up to 1 fill it.
     fn start_of(&self, column: usize, length: f64, gap: f64) -> f64 {
-        gap + self.columns[..column].iter().map(|c| c.width * (length - gap)).sum::<f64>()
+        gap + (0..column).map(|i| self.share(i, length, gap) * (length - gap)).sum::<f64>()
     }
 
     /// Every window's rectangle inside `area`, the strip scrolled.
@@ -312,8 +364,15 @@ impl Strip {
         let mut out = Vec::new();
         let alone = centre_single && self.columns.len() == 1;
         for (i, col) in self.columns.iter().enumerate() {
-            let len = col.width * (length - gap) - gap;
-            let at = if alone { (length - len) / 2.0 } else { self.start_of(i, length, gap) - self.scroll };
+            let full = self.column_full(i);
+            // A fullscreen column starts where its leading gap would and
+            // takes the zone's whole length.
+            let len = if full { length } else { col.width * (length - gap) - gap };
+            let at = if alone {
+                (length - len) / 2.0
+            } else {
+                self.start_of(i, length, gap) - self.scroll - if full { gap } else { 0.0 }
+            };
             let n = col.windows.len() as f64;
             let room = across - gap * (n + 1.0);
             let weight = |w: &WindowId| self.heights.get(w).copied().unwrap_or(0.0);
@@ -330,7 +389,11 @@ impl Strip {
             let mut across_at = gap;
             for (w, h) in col.windows.iter().zip(&weighed) {
                 let each = room * h / sum;
-                out.push((*w, axis.rect(area, at, len, across_at, each)));
+                if self.full.contains(w) {
+                    out.push((*w, axis.rect(area, at, len, 0.0, across)));
+                } else {
+                    out.push((*w, axis.rect(area, at, len, across_at, each)));
+                }
                 across_at += each + gap;
             }
         }

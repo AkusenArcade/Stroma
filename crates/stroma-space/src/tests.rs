@@ -531,3 +531,55 @@ fn a_placeholder_held_past_the_screen_brings_the_strip_along() {
     let h = s.holder_rect().unwrap();
     assert!(h.x >= 0.0 && h.x + h.w <= WIDE.w, "the placeholder in view: {h:?}");
 }
+
+fn rect_in(s: &Space, w: WindowId) -> Rect {
+    s.arrange().into_iter().find(|p| p.window == w).unwrap().rect
+}
+
+#[test]
+fn a_fullscreen_window_is_its_whole_room_while_its_column_is_shown() {
+    let (mut s, _) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    s.focus(2);
+    s.set_fullscreen(2, true);
+    let room = s.room_rect(s.room_of(2).unwrap()).unwrap();
+    assert_eq!(rect_in(&s, 2), room, "the whole room, bars and all");
+    assert!(s.covers(2));
+}
+
+#[test]
+fn from_a_fullscreen_window_the_focus_goes_to_the_next_column() {
+    // Akusen, 2026-12-07: with a window fullscreen he could not move to
+    // another column. As on niri, the strip scrolls it away.
+    let (mut s, _) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    s.focus(2);
+    s.set_fullscreen(2, true);
+    s.focus_column(1);
+    assert_eq!(s.focused(), Some(3));
+    assert!(!s.covers(2), "no longer the screen");
+    let room = s.room_rect(s.room_of(2).unwrap()).unwrap();
+    let (full, next) = (rect_in(&s, 2), rect_in(&s, 3));
+    assert!(next.x >= room.x && next.x + next.w <= room.x + room.w + 0.5, "the next column in view: {next:?}");
+    assert!(full.x + full.w <= next.x, "the fullscreen one before it: {full:?}");
+    s.focus_column(-1);
+    assert!(s.covers(2));
+    assert_eq!(rect_in(&s, 2), room, "back on it, edge to edge");
+}
+
+#[test]
+fn a_fullscreen_window_sent_to_another_room_is_fullscreen_there() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    s.set_fullscreen(2, true);
+    s.send_to_room(1);
+    let room = s.room_rect(s.room_of(2).unwrap()).unwrap();
+    assert_eq!(rect_in(&s, 2), room);
+    s.set_fullscreen(2, false);
+    assert_ne!(rect_in(&s, 2), room, "back to a column");
+}

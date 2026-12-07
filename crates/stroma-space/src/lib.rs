@@ -188,6 +188,9 @@ pub struct Space {
     active: Option<MonitorId>,
     focused: Option<WindowId>,
     selection: Vec<WindowId>,
+    /// The fullscreen windows, wherever they go: each strip is told again
+    /// after a window moves (`tidy`).
+    fullscreen: std::collections::HashSet<WindowId>,
     log: Log,
     next: u64,
     pads: pads::Pads,
@@ -348,7 +351,21 @@ impl Space {
                         Layout::Scrolling => zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single),
                         Layout::Dwindle => dwindle::arrange(&zone.strip.windows().collect::<Vec<_>>(), area, gap),
                     };
-                    out.extend(placed.into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: false }));
+                    // A fullscreen window is the whole room, exclusive zones
+                    // and all, where its column is along the strip; in
+                    // dwindle, the whole room.
+                    let whole = |window: WindowId, r: Rect| -> Rect {
+                        if !zone.strip.is_full(window) {
+                            return r;
+                        }
+                        match (zone.layout, zone.axis) {
+                            (Layout::Scrolling, Axis::Horizontal) => Rect::new(rect.x + (r.x - area.x), rect.y, rect.w, rect.h),
+                            (Layout::Scrolling, Axis::Vertical) => Rect::new(rect.x, rect.y + (r.y - area.y), rect.w, rect.h),
+                            (Layout::Dwindle, _) if zone.strip.focused() == Some(window) => rect,
+                            (Layout::Dwindle, _) => r,
+                        }
+                    };
+                    out.extend(placed.into_iter().map(|(window, r)| Placed { window, rect: whole(window, r), room: *id, floating: false, over: false }));
                 }
                 out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false }));
             }
@@ -502,7 +519,15 @@ impl Space {
     }
 
     /// A floating window's size, as its client chose it.
+    /// `size` no larger than the screen a floating window is on (its
+    /// usable part): no window is wider or taller than its screen.
+    pub fn fit_floating(&self, w: WindowId, size: Size) -> Size {
+        let Some(u) = self.floating_room(w).and_then(|r| self.room_home(r)).map(|(m, _)| self.monitors[m].usable) else { return size };
+        Size { w: size.w.min(u.w).max(1.0), h: size.h.min(u.h).max(1.0) }
+    }
+
     pub fn resize_floating(&mut self, w: WindowId, size: Size) {
+        let size = self.fit_floating(w, size);
         let Some(room) = self.floating_room(w) else { return };
         if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
             r.w = size.w;
@@ -600,6 +625,35 @@ impl Space {
         if let Some(r) = self.rooms.get_mut(&place.room) {
             let zone = place.zone.min(r.zones.len() - 1);
             r.zones[zone].strip.put(w, place.spot, width);
+        }
+    }
+
+    /// A tiled window fullscreen or not: its column takes the zone's whole
+    /// length (scrolling) and it the whole room; shown again if focused.
+    pub fn set_fullscreen(&mut self, w: WindowId, on: bool) {
+        if on {
+            self.fullscreen.insert(w);
+        } else {
+            self.fullscreen.remove(&w);
+        }
+        let Some(place) = self.place(w) else { return };
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.zones[place.zone].strip.set_full(w, on);
+        }
+        if self.focused == Some(w) {
+            self.focus(w);
+        }
+    }
+
+    /// Whether a fullscreen window covers its screen: a floating one
+    /// always; a tiled one while its column is the one its zone shows
+    /// (in dwindle, while it is focused), as niri does.
+    pub fn covers(&self, w: WindowId) -> bool {
+        let Some(place) = self.place(w) else { return true };
+        let Some(zone) = self.rooms.get(&place.room).map(|r| &r.zones[place.zone]) else { return true };
+        match zone.layout {
+            Layout::Scrolling => zone.strip.in_focused_column(w),
+            Layout::Dwindle => zone.strip.focused() == Some(w),
         }
     }
 
@@ -1024,6 +1078,20 @@ impl Space {
     /// Rooms as niri keeps them: every line ends in one empty room, and an
     /// empty room nobody named and nobody is looking at goes.
     fn tidy(&mut self) {
+        // A fullscreen window moved to another strip is fullscreen there.
+        self.fullscreen.retain(|w| self.rooms.values().any(|r| r.find(*w).is_some() || r.floating.iter().any(|(x, _)| x == w)));
+        for r in self.rooms.values_mut() {
+            for zone in &mut r.zones {
+                let here: Vec<WindowId> = zone.strip.windows().filter(|w| self.fullscreen.contains(w)).collect();
+                for w in here {
+                    zone.strip.set_full(w, true);
+                }
+            }
+        }
+        // Focused before its new strip knew: scrolled onto it again.
+        if let Some(f) = self.focused.filter(|f| self.fullscreen.contains(f)) {
+            self.focus(f);
+        }
         for m in 0..self.monitors.len() {
             let (axis, layout) = (self.monitors[m].axis, self.monitors[m].layout);
             let active = self.monitors[m].rooms.get(self.monitors[m].active).copied();

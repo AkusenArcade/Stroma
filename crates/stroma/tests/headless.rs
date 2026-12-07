@@ -2555,3 +2555,43 @@ fn a_tiled_window_moved_by_hand_lands_where_its_placeholder_stands() {
     s.settle();
     assert_eq!(column(&s, b), Some(1), "put back:\n{}", s.log());
 }
+
+/// From a fullscreen window the focus goes to the column beside it, which
+/// is then what the screen shows; back on it, it covers the screen again
+/// (Akusen, 2026-12-07: he could not leave a fullscreen window's column).
+#[test]
+fn from_a_fullscreen_window_the_focus_goes_to_the_column_beside_it() {
+    const BLUE: [u8; 3] = [0x20, 0x60, 0xc0];
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "2060c0"]);
+    s.settle();
+    let first = s.windows().into_iter().find(|w| !before.contains(&w.id)).expect("the first window").id;
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-1", 960.0, 540.0), ORANGE, "fullscreen, it is the screen");
+    s.act(Action::FocusColumn(-1));
+    s.settle();
+    assert_eq!(s.focused(), Some(first));
+    let w = s.windows().into_iter().find(|w| w.id == first).unwrap();
+    let (cx, cy) = (w.place[0] + w.place[2] / 2.0, w.place[1] + w.place[3] / 2.0);
+    assert!(cx > 0.0 && cx < 1920.0, "the first window in view: {:?}", w.place);
+    assert_eq!(s.pixel_of("STROMA-1", cx, cy), BLUE, "and seen, not under the fullscreen one");
+    s.act(Action::FocusColumn(1));
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-1", 960.0, 540.0), ORANGE, "back on it, the screen again");
+}
+
+/// A floating window is never wider or taller than its screen, however
+/// big its client draws it (Akusen, 2026-12-07).
+#[test]
+fn a_floating_window_is_no_larger_than_its_screen() {
+    let mut s = Stroma::start();
+    s.client(&["--fixed", "2400", "300"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.floating).expect("a floating window");
+    assert!(w.place[2] <= 1920.0 && w.place[0] >= 0.0, "within the screen: {:?}", w.place);
+}

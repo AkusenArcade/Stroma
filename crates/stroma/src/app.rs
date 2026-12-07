@@ -745,6 +745,10 @@ impl App {
                 self.space.set_window_width(id, w);
             }
         }
+        // Fullscreen asked for before it was placed: the space learns it now.
+        if self.windows.get(&id).is_some_and(|w| w.fullscreen) {
+            self.space.set_fullscreen(id, true);
+        }
         if fullscreen == Some(true) {
             let surface = root.clone();
             self.set_fullscreen(&surface, true);
@@ -804,6 +808,7 @@ impl App {
         win.fullscreen = on;
         win.asked = None;
         win.toplevel.set_fullscreen(on);
+        self.space.set_fullscreen(id, on);
         self.ring_of(id);
         log::info!("window {id} {}", if on { "fullscreen" } else { "back from fullscreen" });
         if on {
@@ -823,10 +828,16 @@ impl App {
         self.backend.redraw();
     }
 
-    /// The fullscreen window a head shows (in the room it shows), if any.
+    /// The fullscreen window a head shows (in the room it shows), if any:
+    /// a tiled one only while its column is the one shown — the focus
+    /// gone to a column beside it scrolls it away, as on niri.
     pub fn fullscreen_window(&self, head: usize) -> Option<WindowId> {
         let room = self.space.active_room(self.heads.get(head)?.monitor)?;
-        self.windows.iter().filter(|(id, w)| w.fullscreen && w.mapped && self.space.room_of(**id) == Some(room)).map(|(id, _)| *id).max()
+        self.windows
+            .iter()
+            .filter(|(id, w)| w.fullscreen && w.mapped && self.space.room_of(**id) == Some(room) && self.space.covers(**id))
+            .map(|(id, _)| *id)
+            .max()
     }
 
     pub fn fullscreen_on(&self, head: usize) -> bool {
@@ -1069,7 +1080,20 @@ impl App {
                 || parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1))),
                 |g| (g.0 as f32, g.1 as f32),
             );
-            let size = Size { w: w as f64, h: h as f64 };
+            let drawn = Size { w: w as f64, h: h as f64 };
+            // Drawn wider or taller than its screen (a size remembered from
+            // a bigger one): asked to fit it.
+            let size = self.space.fit_floating(id, drawn);
+            if size != drawn {
+                let win = self.windows.get_mut(&id).expect("found above");
+                let asked = (size.w.round() as i32, size.h.round() as i32);
+                if win.asked != Some(asked) {
+                    log::info!("window {id} drawn {}x{}, larger than its screen: asked {}x{}", w, h, asked.0, asked.1);
+                    win.asked = Some(asked);
+                    win.toplevel.ask(asked, win.asked_place.unwrap_or((0, 0)));
+                    win.toplevel.send();
+                }
+            }
             if !self.windows[&id].mapped {
                 self.space.recentre_floating(id, size);
             } else {
@@ -1124,9 +1148,10 @@ impl App {
                 continue;
             }
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
-            // Fullscreen: its whole room, exclusive zones and all.
+            // Fullscreen: its whole room, exclusive zones and all (a tiled
+            // one's place says so already, where its column is).
             let r = match room {
-                Some(room) if win.fullscreen => room,
+                Some(room) if win.fullscreen && p.floating => room,
                 _ => p.rect,
             };
             let size = (r.w.round() as i32, r.h.round() as i32);
@@ -2118,7 +2143,7 @@ impl App {
                 let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
                 let room = self.space.room_rect(p.room).unwrap_or_default();
                 let spot = self.space.place(p.window).map(|pl| pl.spot).filter(|_| !moving);
-                let Rect { x, y, w: width, h } = if w.fullscreen { room } else { p.rect };
+                let Rect { x, y, w: width, h } = if w.fullscreen && p.floating { room } else { p.rect };
                 Some(stroma_ipc::Window {
                     id: p.window,
                     app_id,
