@@ -36,28 +36,69 @@ impl Layout {
     }
 }
 
-/// `windows` laid out in `area`, `gap` between them and round the edge.
+/// The narrowest share a cut gives either side.
+pub const LEAST_SHARE: f64 = 0.1;
+
+/// A cut a window makes in what is left for it and those after it: across
+/// `region` (a line up and down when `vertical`, the window on its left;
+/// across, the window above), `share` of it the window's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    pub window: WindowId,
+    pub vertical: bool,
+    pub region: Rect,
+    /// Where the line runs, in the middle of the gap it leaves.
+    pub at: f64,
+}
+
+/// `windows` laid out in `area`, `gap` between them and round the edge,
+/// each cut in halves.
 pub fn arrange(windows: &[WindowId], area: Rect, gap: f64) -> Vec<(WindowId, Rect)> {
+    arrange_shared(windows, area, gap, &|_| 0.5)
+}
+
+/// As `arrange`, each window taking `share` of what it cuts (a hand moved
+/// the line; half otherwise).
+pub fn arrange_shared(windows: &[WindowId], area: Rect, gap: f64, share: &dyn Fn(WindowId) -> f64) -> Vec<(WindowId, Rect)> {
+    lay(windows, area, gap, share).0
+}
+
+/// Every cut, in order: the first window's, then the next's.
+pub fn cuts(windows: &[WindowId], area: Rect, gap: f64, share: &dyn Fn(WindowId) -> f64) -> Vec<Cut> {
+    lay(windows, area, gap, share).1
+}
+
+fn lay(windows: &[WindowId], area: Rect, gap: f64, share: &dyn Fn(WindowId) -> f64) -> (Vec<(WindowId, Rect)>, Vec<Cut>) {
     let mut out = Vec::with_capacity(windows.len());
+    let mut cuts = Vec::new();
     let mut r = Rect::new(area.x + gap, area.y + gap, (area.w - 2.0 * gap).max(1.0), (area.h - 2.0 * gap).max(1.0));
     for (i, w) in windows.iter().enumerate() {
         if i == windows.len() - 1 {
             out.push((*w, r));
             break;
         }
+        let k = share(*w).clamp(LEAST_SHARE, 1.0 - LEAST_SHARE);
         // Across the longer side: side by side on a wide part, one over
         // the other on a tall one.
         if r.w >= r.h {
-            let half = ((r.w - gap) / 2.0).max(1.0);
-            out.push((*w, Rect::new(r.x, r.y, half, r.h)));
-            r = Rect::new(r.x + half + gap, r.y, (r.w - half - gap).max(1.0), r.h);
+            let part = ((r.w - gap) * k).max(1.0);
+            out.push((*w, Rect::new(r.x, r.y, part, r.h)));
+            cuts.push(Cut { window: *w, vertical: true, region: r, at: r.x + part + gap / 2.0 });
+            r = Rect::new(r.x + part + gap, r.y, (r.w - part - gap).max(1.0), r.h);
         } else {
-            let half = ((r.h - gap) / 2.0).max(1.0);
-            out.push((*w, Rect::new(r.x, r.y, r.w, half)));
-            r = Rect::new(r.x, r.y + half + gap, r.w, (r.h - half - gap).max(1.0));
+            let part = ((r.h - gap) * k).max(1.0);
+            out.push((*w, Rect::new(r.x, r.y, r.w, part)));
+            cuts.push(Cut { window: *w, vertical: false, region: r, at: r.y + part + gap / 2.0 });
+            r = Rect::new(r.x, r.y + part + gap, r.w, (r.h - part - gap).max(1.0));
         }
     }
-    out
+    (out, cuts)
+}
+
+/// The share a cut gives its window with its line moved to `at`.
+pub fn share_at(cut: &Cut, at: f64, gap: f64) -> f64 {
+    let (start, len) = if cut.vertical { (cut.region.x, cut.region.w) } else { (cut.region.y, cut.region.h) };
+    ((at - start - gap / 2.0) / (len - gap).max(1.0)).clamp(LEAST_SHARE, 1.0 - LEAST_SHARE)
 }
 
 /// Of `placed`, the window nearest `from` in the direction (`dx`, `dy`),

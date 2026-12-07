@@ -2719,3 +2719,29 @@ fn the_mouse_moves_between_columns() {
     s.settle();
     assert_eq!(s.focused(), Some(second), "without Mod it is the window's");
 }
+
+/// In dwindle, the edge between two windows moves the cut between them:
+/// one wider, the other narrower (docs/plan.md, resizing by hand).
+#[test]
+fn a_dwindle_cut_is_dragged_by_its_edge() {
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    s.act(Action::RoomLayout("dwindle".into()));
+    s.settle();
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let (pa, pb) = (place(&s, a), place(&s, b));
+    assert!(pb[0] > pa[0] + pa[2], "side by side: {pa:?} {pb:?}");
+    // In the gap between them, then 200 to the right.
+    let (x, y) = (pa[0] + pa[2] + 3.0, pa[1] + pa[3] / 2.0);
+    s.input(Input::Motion { x, y });
+    s.input(Input::Button { button: 272, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: x + 20.0 * f64::from(i), y });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let (na, nb) = (place(&s, a), place(&s, b));
+    assert!((na[2] - (pa[2] + 200.0)).abs() < 3.0, "a wider by the drag: {pa:?} → {na:?}");
+    assert!((nb[2] - (pb[2] - 200.0)).abs() < 3.0, "b narrower: {pb:?} → {nb:?}");
+}

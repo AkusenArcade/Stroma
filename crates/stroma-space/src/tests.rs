@@ -650,3 +650,34 @@ fn a_scratchpad_and_its_windows_are_a_third_of_the_screen() {
     let w = placed(&s, 2).rect.w;
     assert!(w <= area.w && w > area.w - 3.0 * s.settings.gap, "its window as wide as it: {w}");
 }
+
+#[test]
+fn a_dwindle_cut_is_moved_by_the_edge_over_it() {
+    let (mut s, m) = space();
+    for w in 1..=3 {
+        s.open(w);
+    }
+    let room = s.active_room(m).unwrap();
+    s.set_room_layout(room, Layout::Dwindle);
+    let (a, b, c) = (placed(&s, 1).rect, placed(&s, 2).rect, placed(&s, 3).rect);
+    // On a wide screen what is left after 1 is still wider than tall: 1, 2
+    // and 3 side by side.
+    assert!(b.x > a.x + a.w && c.x > b.x + b.w, "{a:?} {b:?} {c:?}");
+    // The zone's own edge is no cut; 2's left edge is 1's cut, 3's 2's.
+    assert!(s.dwindle_cut(1, true, false).is_none());
+    let first = s.dwindle_cut(2, true, false).expect("1's cut");
+    assert_eq!(first.window, 1);
+    assert_eq!(s.dwindle_cut(1, true, true).map(|c| c.window), Some(1), "the same from its own side");
+    assert_eq!(s.dwindle_cut(3, true, false).map(|c| c.window), Some(2));
+    assert!(s.dwindle_cut(3, false, false).is_none(), "no cut over it");
+    // Moved right: 1 wider, 2 still beside it (what is left after 1, now
+    // taller than wide, is cut across: 2 over 3, as dwindle cuts).
+    s.move_dwindle_cut(&first, first.region.x + first.region.w * 0.7);
+    let (a2, b2) = (placed(&s, 1).rect, placed(&s, 2).rect);
+    // The line where the pointer put it: 1 ends half a gap before it.
+    assert!((a2.x + a2.w - (first.region.x + first.region.w * 0.7 - s.settings.gap / 2.0)).abs() < 1.0, "{a2:?}");
+    assert!((b2.x - (a2.x + a2.w) - s.settings.gap).abs() < 1.0, "a gap between them");
+    // Never past a tenth.
+    s.move_dwindle_cut(&first, first.region.x + first.region.w * 2.0);
+    assert!(placed(&s, 2).rect.w >= first.region.w * 0.09);
+}

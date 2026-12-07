@@ -463,7 +463,8 @@ Stroma instead of niri/Umbriel, and the first public test package.
   tiled window's share of its column against its neighbour (columns weigh
   their windows now); the pointer takes the resize shape there. Mod and
   the right button anywhere in a window resize it from the nearest corner.
-  Not in a dwindle zone yet.
+  In a dwindle zone (2026-12-07) the edge over a cut moves that cut,
+  its window taking a share of what it cuts (a tenth at least).
 - Progress (2026-12-02, night), **touch**: libinput's touch screens on
   the head the config names (`[input.touch] map-to-output`, as niri and
   Umbriel say it), each finger told to the surface under it (`wl_touch`)

@@ -39,6 +39,9 @@ pub struct Strip {
     /// gaps, as niri has it: shown whole when focused, scrolled away like
     /// any other when the focus goes to a column beside it.
     full: std::collections::HashSet<WindowId>,
+    /// In dwindle, the share of what it cuts a window takes, where a hand
+    /// moved the line (half otherwise).
+    splits: std::collections::HashMap<WindowId, f64>,
 }
 
 impl Strip {
@@ -121,6 +124,9 @@ impl Strip {
         if self.full.remove(&old) {
             self.full.insert(new);
         }
+        if let Some(k) = self.splits.remove(&old) {
+            self.splits.insert(new, k);
+        }
         true
     }
 
@@ -139,6 +145,17 @@ impl Strip {
 
     pub fn is_full(&self, w: WindowId) -> bool {
         self.full.contains(&w)
+    }
+
+    /// The share of what it cuts `w` takes in dwindle: half unless moved.
+    pub fn split_of(&self, w: WindowId) -> f64 {
+        self.splits.get(&w).copied().unwrap_or(0.5)
+    }
+
+    pub fn set_split(&mut self, w: WindowId, share: f64) {
+        if self.contains(w) {
+            self.splits.insert(w, share);
+        }
     }
 
     /// `w` is in the focused column: a fullscreen window there is the one
@@ -162,6 +179,7 @@ impl Strip {
         let spot = self.find(w)?;
         self.heights.remove(&w);
         self.full.remove(&w);
+        self.splits.remove(&w);
         let col = &mut self.columns[spot.column];
         col.windows.remove(spot.row);
         if col.windows.is_empty() {

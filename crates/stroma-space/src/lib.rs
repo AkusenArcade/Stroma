@@ -349,7 +349,7 @@ impl Space {
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
                     let placed = match zone.layout {
                         Layout::Scrolling => zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single),
-                        Layout::Dwindle => dwindle::arrange(&zone.strip.windows().collect::<Vec<_>>(), area, gap),
+                        Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
                     };
                     // A fullscreen window is the whole room, exclusive zones
                     // and all, where its column is along the strip; in
@@ -625,6 +625,53 @@ impl Space {
         if let Some(r) = self.rooms.get_mut(&place.room) {
             let zone = place.zone.min(r.zones.len() - 1);
             r.zones[zone].strip.put(w, place.spot, width);
+        }
+    }
+
+    /// The area a tiled window's zone lays its windows out in, on the plane.
+    fn zone_area(&self, place: Place) -> Option<Rect> {
+        let rect = self.room_rect(place.room)?;
+        let (m, _) = self.room_home(place.room)?;
+        let u = self.monitors[m].usable;
+        let room = self.rooms.get(&place.room)?;
+        let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
+        room.zone_areas(work, room.zones[0].axis).into_iter().nth(place.zone)
+    }
+
+    /// In a dwindle zone, the cut under one edge of `w` (`vertical`: its
+    /// left or right edge; else its top or bottom, `far` the right or the
+    /// bottom one): its own or one made before it. None where the edge is
+    /// the zone's.
+    pub fn dwindle_cut(&self, w: WindowId, vertical: bool, far: bool) -> Option<dwindle::Cut> {
+        let place = self.place(w)?;
+        let zone = &self.rooms.get(&place.room)?.zones[place.zone];
+        if zone.layout != Layout::Dwindle {
+            return None;
+        }
+        let gap = self.settings.gap;
+        let area = self.zone_area(place)?;
+        let windows: Vec<WindowId> = zone.strip.windows().collect();
+        let share = |x: WindowId| zone.strip.split_of(x);
+        let r = dwindle::arrange_shared(&windows, area, gap, &share).into_iter().find(|(x, _)| *x == w)?.1;
+        let (line, from, to) = match (vertical, far) {
+            (true, true) => (r.x + r.w + gap / 2.0, r.y, r.y + r.h),
+            (true, false) => (r.x - gap / 2.0, r.y, r.y + r.h),
+            (false, true) => (r.y + r.h + gap / 2.0, r.x, r.x + r.w),
+            (false, false) => (r.y - gap / 2.0, r.x, r.x + r.w),
+        };
+        dwindle::cuts(&windows, area, gap, &share).into_iter().find(|c| {
+            let (a, b) = if c.vertical { (c.region.y, c.region.y + c.region.h) } else { (c.region.x, c.region.x + c.region.w) };
+            c.vertical == vertical && (c.at - line).abs() < 1.0 && a < to - 0.5 && b > from + 0.5
+        })
+    }
+
+    /// A dwindle cut's line moved to `at` (along the plane's x for a
+    /// vertical one, y otherwise): what its window takes of it changes.
+    pub fn move_dwindle_cut(&mut self, cut: &dwindle::Cut, at: f64) {
+        let share = dwindle::share_at(cut, at, self.settings.gap);
+        let Some(place) = self.place(cut.window) else { return };
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.zones[place.zone].strip.set_split(cut.window, share);
         }
     }
 

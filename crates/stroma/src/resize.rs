@@ -65,6 +65,9 @@ pub struct Resizing {
     length: f64,
     /// Its column's windows and their lengths across the axis then.
     column: Vec<(WindowId, f64)>,
+    /// In a dwindle zone, the cuts under the edges taken: moved with the
+    /// pointer, each along its own way.
+    cuts: Vec<stroma_space::dwindle::Cut>,
 }
 
 impl App {
@@ -117,11 +120,15 @@ impl App {
 
     /// Of a tiled window's edges, those that resize it: along its zone's
     /// axis its column's (either side), across it only towards a
-    /// neighbour in its column; none in a dwindle zone.
+    /// neighbour in its column; in a dwindle zone, those over a cut.
     fn tiled_edges(&self, w: WindowId, mut e: Edges) -> Edges {
         let Some((axis, _, layout)) = self.space.zone_of(w) else { return Edges::default() };
-        if layout != Layout::Scrolling {
-            return Edges::default();
+        if layout == Layout::Dwindle {
+            e.left &= self.space.dwindle_cut(w, true, false).is_some();
+            e.right &= self.space.dwindle_cut(w, true, true).is_some();
+            e.top &= self.space.dwindle_cut(w, false, false).is_some();
+            e.bottom &= self.space.dwindle_cut(w, false, true).is_some();
+            return e;
         }
         let column = self.space.column_of(w);
         let at = column.iter().position(|x| *x == w).unwrap_or(0);
@@ -166,9 +173,17 @@ impl App {
                 Some((x, if axis == Axis::Horizontal { r.h } else { r.w }))
             })
             .collect();
+        let mut cuts = Vec::new();
+        if !floating && self.space.zone_of(w).is_some_and(|(_, _, l)| l == Layout::Dwindle) {
+            for (on, vertical, far) in [(edges.left, true, false), (edges.right, true, true), (edges.top, false, false), (edges.bottom, false, true)] {
+                if on && let Some(c) = self.space.dwindle_cut(w, vertical, far) {
+                    cuts.push(c);
+                }
+            }
+        }
         self.space.focus(w);
         self.focus_keyboard();
-        self.resizing = Some(Resizing { window: w, edges, from: (x, y), rect, floating, axis, length, column });
+        self.resizing = Some(Resizing { window: w, edges, from: (x, y), rect, floating, axis, length, column, cuts });
         self.cursor.forced = Some(edges.cursor());
         self.layers_dirty = true;
         self.backend.redraw();
@@ -217,6 +232,13 @@ impl App {
                 win.asked = Some(asked);
                 win.toplevel.ask(asked, win.asked_place.unwrap_or((0, 0)));
                 win.toplevel.send();
+            }
+        } else if !r.cuts.is_empty() {
+            // Dwindle: each cut's line moved as far as the pointer went
+            // since the press (taken in the gap, a little off the line).
+            let cuts = r.cuts.clone();
+            for c in &cuts {
+                self.space.move_dwindle_cut(c, c.at + if c.vertical { dx } else { dy });
             }
         } else {
             let gap = self.space.settings.gap;
