@@ -175,6 +175,42 @@ Progress (2026-12-01):
 - Render GPU: the discrete one on desktops. Multi-plane modifiers.
 - Session: a greeter entry, systemd units, the lock as its own process with
   its guard (as Bioma does now).
+- Left of this phase (found 2026-12-07): **fractional scale per monitor**
+  and **rotation**. Stroma has neither: every head is drawn at scale 1,
+  untransformed (`heads.rs` sets `Transform::Normal`, the fractional-scale
+  handler always prefers 1.0, `[[monitor]] scale` is read and unused,
+  stroma-scene-v1's `set_list` scale is ignored); 44 places in 13 files
+  take a head's size as both its layout size and its pixels. Not urgent on
+  his desktop (both monitors at 1, landscape); it is for a laptop, for
+  anyone else's screens, and for sharp X11 (Xwayland's scale follows it).
+  The way chosen:
+  - The layout stays logical: a head's `size` and `at` are logical, as
+    now; a head gains `scale` (config `[[monitor]] scale`, else 1) and a
+    `transform` (config `rotation`), its physical size derived.
+  - Everything is still composed in logical units; one conversion at the
+    end, in Genoma: `DrawList::scaled(s)` (positions, sizes, radii, clips,
+    strokes, shadows and blur sigmas, matrices, shader and emitter
+    parameters; texts through their `scale`, so glyphs are rasterised at
+    the size they are seen), then the head's target drawn at its physical
+    size, turned by its transform (a renderer target transform, or a
+    `DrawList::turned`).
+  - Clients told: wl_output's integer scale (rounded up) and transform,
+    wp-fractional-scale's preferred scale per surface by the head it is
+    on; buffer scale and viewporter are honoured already (a picture's
+    logical size), so a buffer at the head's scale is sampled 1:1.
+    Bioma's lists arrive in physical pixels at the surface's scale: taken
+    as they are when it is the head's, else rescaled.
+  - Input stays logical; touch and tablet mapped from the panel's
+    physical, turned space. Screencopy and monitor casts in physical
+    pixels; a window cast at its buffer's size; the cursor theme loaded
+    at size × scale.
+  - Xwayland: the largest scale as its client scale and Xft/DPI from it
+    (Umbriel's way, Smithay master's client scale), as already planned.
+  - Steps, each tested headless before the next: (1) Genoma
+    `DrawList::scaled` with tests; (2) head scale and transform in Stroma,
+    told to clients; (3) heads composed and drawn at their physical size;
+    (4) screencopy, casts, cursor; (5) Xwayland's scale; (6) rotation;
+    then Bioma's MONITORS page writes `scale` and `rotation` for Stroma.
 - **Done when**: he logs into Stroma from the greeter and works an hour on
   both screens with no dropped frame and nothing at rest.
 
