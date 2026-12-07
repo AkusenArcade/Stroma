@@ -33,6 +33,7 @@ struct Told {
     at: (i32, i32),
     /// Its modes: those its monitor has, or the one it runs at alone.
     modes: Vec<ModeSpec>,
+    scale: f64,
 }
 
 /// One client's view: its manager, and each head as told, with its
@@ -77,8 +78,8 @@ impl App {
         self.heads
             .iter()
             .map(|h| {
-                let modes = if h.modes.is_empty() { vec![ModeSpec { size: h.size, refresh: h.refresh, preferred: true }] } else { h.modes.clone() };
-                (Told { name: h.name.clone(), size: h.size, refresh: h.refresh, at: h.at, modes }, h.make.clone(), h.model.clone(), h.physical)
+                let modes = if h.modes.is_empty() { vec![ModeSpec { size: h.mode, refresh: h.refresh, preferred: true }] } else { h.modes.clone() };
+                (Told { name: h.name.clone(), size: h.mode, refresh: h.refresh, at: h.at, modes, scale: h.scale }, h.make.clone(), h.model.clone(), h.physical)
             })
             .collect()
     }
@@ -133,6 +134,9 @@ impl App {
                         if t.at != n.at {
                             head.position(n.at.0, n.at.1);
                         }
+                        if t.scale != n.scale {
+                            head.scale(n.scale);
+                        }
                         *t = n.clone();
                     }
                     None => {
@@ -179,7 +183,7 @@ fn announce(dh: &DisplayHandle, client: &Client, manager: &ZwlrOutputManagerV1, 
     }
     head.position(t.at.0, t.at.1);
     head.transform(Transform::Normal);
-    head.scale(1.0);
+    head.scale(t.scale);
     if v >= 2 {
         head.make(make.to_owned());
         head.model(model.to_owned());
@@ -270,7 +274,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                         app.heads.iter().find(|h| h.name == a.name).is_some_and(|h| {
                             let mode = match a.mode {
                                 None => true,
-                                Some((mw, mh, r)) if (mw as u32, mh as u32) == h.size && (r == 0 || (r - h.refresh).abs() <= 500) => true,
+                                Some((mw, mh, r)) if (mw as u32, mh as u32) == h.mode && (r == 0 || (r - h.refresh).abs() <= 500) => true,
                                 Some((mw, mh, r)) => {
                                     let size = (mw as u32, mh as u32);
                                     let has = terminal && h.modes.iter().any(|m| m.size == size && (r == 0 || (m.refresh - r).abs() <= 500));
@@ -284,7 +288,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                                 && mode
                                 && a.position.is_none_or(|p| p == h.at)
                                 && a.transform.is_none_or(|t| t == Transform::Normal)
-                                && a.scale.is_none_or(|s| (s - 1.0).abs() < 1e-6)
+                                && a.scale.is_none_or(|s| (s - h.scale).abs() < 1e-6)
                         })
                     });
                 if !fits {

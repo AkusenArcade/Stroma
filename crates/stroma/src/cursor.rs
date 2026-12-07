@@ -203,7 +203,9 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, h)| {
+                // On the plane, in the screen's pixels.
                 let (x, y) = h.local(self.pointer.0, self.pointer.1);
+                let (x, y) = (x * h.scale, y * h.scale);
                 (if i == head { h.name.clone() } else { String::new() }, (x.floor() as i32, y.floor() as i32))
             })
             .collect();

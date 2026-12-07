@@ -1285,6 +1285,49 @@ fn a_window_opens_on_the_head_the_pointer_is_on() {
     assert_eq!(s.focused(), Some(right));
 }
 
+/// A monitor at a fractional scale covers its pixels over the scale of
+/// the layout, is drawn at its pixels (a bar 40 units tall is 60 pixels at
+/// 1.5), tells what is on it the scale and the screen it is on, and takes
+/// a new scale from its config.
+#[test]
+fn a_scaled_head_is_drawn_at_its_pixels_and_tells_its_surfaces() {
+    const GREEN: [u8; 3] = [0x20, 0xa0, 0x40];
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-2\"\nscale = 1.5\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1920x1080");
+    let m = s.monitors();
+    assert_eq!((m[1].size, m[1].position), ([1280.0, 720.0], [1920.0, 0.0]));
+    s.input(Input::Motion { x: 2500.0, y: 500.0 });
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--colour", "20a040", "--fractional"]);
+    // Told in any order.
+    let mut told: Vec<&str> = vec!["preferred scale 1.5", "on output STROMA-2", "buffer scale 2"];
+    let until = Instant::now() + Duration::from_secs(5);
+    while !told.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        let line = bar.lines.recv_timeout(left).unwrap_or_else(|_| panic!("never told {told:?}"));
+        told.retain(|t| *t != line);
+    }
+    s.settle();
+    let shot = s.dir.join("scaled.png");
+    s.ask(Request::ScreenshotOf { path: shot.to_string_lossy().into_owned(), monitor: "STROMA-2".into() });
+    let picture = image::open(&shot).unwrap().to_rgba8();
+    assert_eq!(picture.dimensions(), (1920, 1080), "drawn at its pixels");
+    let at = |x: u32, y: u32| {
+        let p = picture.get_pixel(x, y).0;
+        [p[0], p[1], p[2]]
+    };
+    assert_eq!(at(960, 57), GREEN, "the bar's foot, grown");
+    assert_ne!(at(960, 63), GREEN, "below it");
+    // A new scale from the config: the layout's size follows, and the
+    // bar is told it.
+    std::fs::write(s.dir.join("config.toml"), "[[monitor]]\nname = \"STROMA-2\"\nscale = 2\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.monitors()[1].size != [960.0, 540.0] {
+        assert!(Instant::now() < until, "never rescaled: {:?}", s.monitors());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bar.wait_for("preferred scale 2", Duration::from_secs(5));
+}
+
 /// A layer surface naming no output goes on the screen the pointer is on,
 /// placed by its anchors there, and the pointer finds it.
 #[test]

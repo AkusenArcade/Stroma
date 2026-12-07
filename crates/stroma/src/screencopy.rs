@@ -43,12 +43,16 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
         let (frame, rect, cursor, output) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
-                let (w, h) = app.heads[head].size;
+                let (w, h) = app.heads[head].pixels();
                 (frame, [0, 0, w, h], overlay_cursor != 0, head)
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
-                let (w, h) = app.heads[head].size;
+                let (w, h) = app.heads[head].pixels();
+                // Asked in logical units, copied in the screen's pixels.
+                let s = app.heads[head].scale;
+                let px = |v: i32| (f64::from(v) * s).round() as i32;
+                let (x, y, width, height) = (px(x), px(y), px(width), px(height));
                 // Inside the screen, whatever was asked.
                 let (x0, y0) = (x.clamp(0, w as i32) as u32, y.clamp(0, h as i32) as u32);
                 let (x1, y1) = ((x + width).clamp(0, w as i32) as u32, (y + height).clamp(0, h as i32) as u32);
@@ -101,7 +105,7 @@ impl App {
     /// XRGB (BGRX bytes).
     fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
         let head = head.min(self.heads.len() - 1);
-        let (w, h) = self.heads[head].size;
+        let (w, h) = self.heads[head].pixels();
         self.lay_out_windows();
         self.scene.begin_parts();
         let list = self.composed(head, cursor);

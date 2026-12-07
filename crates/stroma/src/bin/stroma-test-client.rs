@@ -150,6 +150,24 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WpPresentationFeedback, Client
     }
 }
 
+/// `--fractional`: the scale the compositor would have it drawn at, told:
+/// `preferred scale S`.
+struct Fractional;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1, Client> for Fractional {
+    fn event(
+        &self,
+        _: &mut Client,
+        _: &smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Client>,
+    ) {
+        let smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event else { return };
+        println!("preferred scale {}", f64::from(scale) / 120.0);
+    }
+}
+
 /// `--lock-pointer`: the pointer locked on the client's surface once it
 /// enters, and every movement told: what a game asks.
 struct Held;
@@ -855,6 +873,11 @@ fn main() {
         client.rooms_want = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned();
         let _: ExtWorkspaceManagerV1 = globals.bind(&qh, 1..=1, Rooms).expect("ext_workspace_manager_v1");
     }
+    if args.iter().any(|a| a == "--fractional") && !matches!(client.shell, Shell::Lock(..)) {
+        use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+        let manager: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_fractional_scale_manager_v1");
+        let _ = manager.get_fractional_scale(client.shell.wl_surface(), &qh, Fractional);
+    }
     if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
         let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");
@@ -911,7 +934,9 @@ impl Client {
 }
 
 impl CompositorHandler for Client {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, scale: i32) {
+        println!("buffer scale {scale}");
+    }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         let Some(until) = self.animate else { return };
@@ -928,7 +953,10 @@ impl CompositorHandler for Client {
         self.animated += 1;
         self.draw(qh);
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        let name = self.outputs.info(output).and_then(|i| i.name).unwrap_or_default();
+        println!("on output {name}");
+    }
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
 

@@ -556,6 +556,7 @@ impl App {
         for i in 0..self.heads.len() {
             self.declare_rooms(i);
         }
+        self.apply_scales();
         if self.place_heads() {
             // Arranges and applies the refresh too.
             self.heads_changed();
@@ -2311,6 +2312,13 @@ impl App {
     /// seen from its origin, its layer surfaces, the popups of its windows
     /// and of its layer surfaces, the pointer if it is on it.
     pub fn composed(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
+        let scale = self.heads[head].scale as f32;
+        self.composed_logical(head, cursor).scaled(scale)
+    }
+
+    /// A head's frame in logical units, as the layout has it: `composed`
+    /// grows it to the head's pixels.
+    fn composed_logical(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
         if self.lock.is_locked() {
             let mut list = self.locked_frame(head);
@@ -2564,7 +2572,7 @@ impl App {
             Some(n) => self.heads.iter().position(|h| h.name == n).ok_or_else(|| format!("no monitor {n}"))?,
             None => 0,
         };
-        let (w, h) = self.heads[head].size;
+        let (w, h) = self.heads[head].pixels();
         self.lay_out_windows();
         // STROMA_SHOT_CURSOR: the pointer in it too, for checking how it is
         // drawn (a screenshot leaves it out, as grim does).
@@ -2605,7 +2613,7 @@ impl App {
         let list = self.composed(head, cursor);
         let pace = &mut self.heads[head].pace;
         pace.compose = pace.compose.max(started.elapsed());
-        let (w, h) = self.heads[head].size;
+        let (w, h) = self.heads[head].pixels();
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();
         let tell = move || {
@@ -2755,7 +2763,16 @@ impl App {
             // stayed at its first, black picture (Steam's, 2026-12-01).
             roots.extend(self.x11_overlays_on(i).into_iter().map(|s| (s, h.output.clone())));
         }
+        let outputs: Vec<smithay::output::Output> = self.heads.iter().map(|h| h.output.clone()).collect();
         for (root, output) in &roots {
+            // On which screen, at which scale: told before the frame
+            // callback, so the next picture is drawn for them.
+            if let Some(h) = self.head_of_output(output).map(|i| &self.heads[i]) {
+                crate::protocols::tell_screen(root, output, &outputs, h.scale, h.transform);
+                for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(root) {
+                    crate::protocols::tell_screen(popup.wl_surface(), output, &outputs, h.scale, h.transform);
+                }
+            }
             send_frames_surface_tree(root, output, time, None, |_, _| Some(output.clone()));
             // Popups draw their next frame when told, as windows do: a
             // menu's opening.
@@ -2765,7 +2782,11 @@ impl App {
         }
         // The lock screen's whole life, on every head drawn.
         let outputs: Vec<smithay::output::Output> = drawn.iter().map(|&i| self.heads[i].output.clone()).collect();
+        let every: Vec<smithay::output::Output> = self.heads.iter().map(|h| h.output.clone()).collect();
         for (output, lock) in self.lock.surfaces().into_iter().filter(|(o, _)| outputs.contains(o)) {
+            if let Some(h) = self.head_of_output(&output).map(|i| &self.heads[i]) {
+                crate::protocols::tell_screen(&lock, &output, &every, h.scale, h.transform);
+            }
             send_frames_surface_tree(&lock, &output, time, None, |_, _| Some(output.clone()));
         }
         if let Some(s) = self.drag_icon.surface()

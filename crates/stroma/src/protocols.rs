@@ -194,15 +194,35 @@ impl IdleInhibitHandler for App {
     }
 }
 
-// Stroma's scale is 1 until outputs have their own (phase 2).
+// A surface's scale is its head's: told as it is drawn (`tell_screen`);
+// until then, the head the pointer is on, where a new window opens.
 impl FractionalScaleHandler for App {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        with_states_scale(&surface, 1.0);
+        let scale = self.heads.get(self.pointer_head()).map_or(1.0, |h| h.scale);
+        smithay::wayland::compositor::with_states(&surface, |s| with_fractional_scale(s, |f| f.set_preferred_scale(scale)));
     }
 }
 
-fn with_states_scale(surface: &WlSurface, scale: f64) {
-    smithay::wayland::compositor::with_states(surface, |s| with_fractional_scale(s, |f| f.set_preferred_scale(scale)));
+/// A surface and those under it, drawn on `output`: told they are on that
+/// screen alone (wl_surface's enter and leave) and the scale to draw at
+/// (wp-fractional-scale's, and wl_surface's preferred buffer scale, its
+/// whole number above). Each is sent only when it changed.
+pub fn tell_screen(root: &WlSurface, output: &smithay::output::Output, all: &[smithay::output::Output], scale: f64, transform: smithay::utils::Transform) {
+    use smithay::wayland::compositor::{TraversalAction, send_surface_state, with_surface_tree_downward};
+    with_surface_tree_downward(
+        root,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |s, states, _| {
+            for o in all.iter().filter(|o| *o != output) {
+                o.leave(s);
+            }
+            output.enter(s);
+            with_fractional_scale(states, |f| f.set_preferred_scale(scale));
+            send_surface_state(s, states, scale.ceil() as i32, transform);
+        },
+        |_, _, _| true,
+    );
 }
 
 impl KeyboardShortcutsInhibitHandler for App {

@@ -169,7 +169,7 @@ impl App {
                     let _ = pending.reply.send(Err(portal::FAILED));
                     return;
                 };
-                (h.size, h.at, format!("monitor:{name}"), portal::MONITOR, (h.refresh.max(1000) as u32).div_ceil(1000))
+                (h.pixels(), h.at, format!("monitor:{name}"), portal::MONITOR, (h.refresh.max(1000) as u32).div_ceil(1000))
             }
             Source::Room(room) => {
                 let Some(head) = self.space.monitor_of_room(*room).and_then(|m| self.heads.iter().position(|h| h.monitor == m)) else {
@@ -177,7 +177,7 @@ impl App {
                     return;
                 };
                 let name = self.space.room(*room).and_then(|r| r.name.clone()).unwrap_or_else(|| room.0.to_string());
-                (self.heads[head].size, (0, 0), format!("room:{name}"), portal::MONITOR, fastest)
+                (self.heads[head].pixels(), (0, 0), format!("room:{name}"), portal::MONITOR, fastest)
             }
             Source::Window(id) => {
                 let Some(size) = self.window_cast_size(*id) else {
@@ -310,12 +310,9 @@ impl App {
         let (px, py) = self.pointer_position();
         let source = self.casting.casts[i].source.clone();
         let place = match &source {
-            Source::Monitor(name) => self.heads.iter().find(|h| &h.name == name).map(|h| (h.local(px, py), (h.size.0 as f64, h.size.1 as f64))),
-            Source::Room(room) => self
-                .space
-                .monitor_of_room(*room)
-                .and_then(|m| self.heads.iter().find(|h| h.monitor == m))
-                .map(|h| (h.local(px, py), (h.size.0 as f64, h.size.1 as f64))),
+            // In the screen's pixels, as its frames are.
+            Source::Monitor(name) => self.heads.iter().find(|h| &h.name == name).map(|h| on_pixels(h, px, py)),
+            Source::Room(room) => self.space.monitor_of_room(*room).and_then(|m| self.heads.iter().find(|h| h.monitor == m)).map(|h| on_pixels(h, px, py)),
             Source::Window(id) => self.windows.get(id).and_then(|w| self.scene.extent(w.frame.node)).map(|e| {
                 let (sx, sy) = self.to_scene(px, py);
                 ((sx - f64::from(e[0]), sy - f64::from(e[1])), (f64::from(e[2]), f64::from(e[3])))
@@ -471,11 +468,18 @@ impl App {
         crate::app::cut_to(&mut scene, [0.0, 0.0, w, h]);
         list.append(scene);
         self.draw_layers(&mut list, head, &[Layer::Top, Layer::Overlay]);
-        Some(list)
+        Some(list.scaled(self.heads[head].scale as f32))
     }
 
     /// A window gone: its casts end, their programs told.
     pub(crate) fn window_cast_gone(&mut self, id: WindowId) {
         self.stop_casts(|c| c.source == Source::Window(id), true);
     }
+}
+
+/// A point of the layout on a head's pixels, and their extent.
+fn on_pixels(h: &crate::heads::Head, x: f64, y: f64) -> ((f64, f64), (f64, f64)) {
+    let (lx, ly) = h.local(x, y);
+    let (w, ht) = h.pixels();
+    ((lx * h.scale, ly * h.scale), (f64::from(w), f64::from(ht)))
 }

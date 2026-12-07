@@ -211,6 +211,23 @@ Progress (2026-12-01):
     told to clients; (3) heads composed and drawn at their physical size;
     (4) screencopy, casts, cursor; (5) Xwayland's scale; (6) rotation;
     then Bioma's MONITORS page writes `scale` and `rotation` for Stroma.
+  - Progress 2026-12-07: (1) done (Genoma b65fec3; a GPU test compares a
+    grown list with one composed at 2 and 1.5, worst channel 2/255).
+    (2) and most of (3) done: a head has `mode` (physical), `scale`
+    (config, kept to 120ths, reloaded live), `transform` (Normal until
+    step 6) and `size` (logical, derived); `composed` is the logical
+    frame grown by `scaled`, drawn at `pixels()`; wl_output, wl_surface
+    enter/leave, wp-fractional-scale and wl_surface's preferred buffer
+    scale told as each surface is drawn (`protocols::tell_screen`);
+    Bioma's lists taken back to logical units from their scale (a field
+    resampled twice: keeping a list at the head's scale as it came is
+    left for later); screencopy (regions asked in logical units), monitor
+    and room casts in pixels; the cursor plane placed in pixels;
+    wlr-output-management tells the scale. Test
+    `a_scaled_head_is_drawn_at_its_pixels_and_tells_its_surfaces`.
+    Left for (4): the cursor theme at size × scale (drawn grown now, so
+    soft), window casts at their buffer's size, touch on a scaled head
+    checked.
 - **Done when**: he logs into Stroma from the greeter and works an hour on
   both screens with no dropped frame and nothing at rest.
 

@@ -50,8 +50,9 @@ pub struct SceneState {
     fonts: Fonts,
     /// Resources are a client's: one decoder each.
     decoders: HashMap<ClientId, Decoder>,
-    /// Sent, waiting for the surface's commit.
-    pending: HashMap<ObjectId, Vec<u8>>,
+    /// Sent, waiting for the surface's commit, with the scale its list is
+    /// at.
+    pending: HashMap<ObjectId, (Vec<u8>, f64)>,
     pub shown: HashMap<ObjectId, Shown>,
 }
 
@@ -64,9 +65,9 @@ impl SceneState {
     /// A surface committed: its pending list, if any, is what it shows now.
     /// True when something changed.
     pub fn commit(&mut self, client: Option<ClientId>, surface: &WlSurface) -> bool {
-        let Some(bytes) = self.pending.remove(&surface.id()) else { return false };
+        let Some((bytes, scale)) = self.pending.remove(&surface.id()) else { return false };
         let Some(decoder) = client.and_then(|c| self.decoders.get_mut(&c)) else { return false };
-        match parse(decoder, &bytes) {
+        match parse(decoder, &bytes, scale) {
             Ok(shown) => {
                 self.shown.insert(surface.id(), shown);
                 true
@@ -88,7 +89,10 @@ impl SceneState {
     }
 }
 
-fn parse(decoder: &mut Decoder, b: &[u8]) -> Result<Shown, String> {
+/// A list sent at `scale` physical pixels a unit, taken in logical units
+/// as everything else a frame is composed of: grown to the head's pixels
+/// with the rest (`App::composed`).
+fn parse(decoder: &mut Decoder, b: &[u8], scale: f64) -> Result<Shown, String> {
     let n = u32::from_le_bytes(b.get(0..4).ok_or("empty")?.try_into().expect("four bytes")) as usize;
     let list_at = 4 + n.checked_mul(20).ok_or("too many shapes")?;
     let shapes = b.get(4..list_at).ok_or("shapes cut short")?;
@@ -96,7 +100,10 @@ fn parse(decoder: &mut Decoder, b: &[u8]) -> Result<Shown, String> {
     let blurs = (0..n).map(|i| [0, 1, 2, 3, 4].map(|k| f(i * 20 + k * 4))).collect();
     let g = b.get(list_at..list_at + 20).ok_or("the glass cut short")?;
     let glass = [0, 1, 2, 3, 4].map(|k| f32::from_le_bytes(g[k * 4..k * 4 + 4].try_into().expect("four bytes")));
-    let list = decoder.decode(&b[list_at + 20..])?;
+    let mut list = decoder.decode(&b[list_at + 20..])?;
+    if scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > 1e-6 {
+        list = list.scaled((1.0 / scale) as f32);
+    }
     Ok(Shown { fingerprint: list.fingerprint(), list, blurs, glass, still: 0 })
 }
 
@@ -184,9 +191,9 @@ impl Dispatch<StromaSceneV1, WlSurface> for App {
     ) {
         use protocol::stroma_scene_v1::Request;
         match request {
-            Request::SetList { fd, size, scale: _ } => match read(fd, size) {
+            Request::SetList { fd, size, scale } => match read(fd, size) {
                 Ok(b) => {
-                    app.scene_protocol.pending.insert(surface.id(), b);
+                    app.scene_protocol.pending.insert(surface.id(), (b, scale));
                 }
                 Err(e) => log::error!("scene: a list unread: {e}"),
             },

@@ -18,7 +18,7 @@
 use genoma_render::SurfaceId;
 use genoma_scene::{Kind, NodeId, Prop, Role, Scene, Value};
 use smithay::{
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::wayland_server::{backend::GlobalId, protocol::wl_output::WlOutput},
     utils::Transform,
 };
@@ -78,7 +78,15 @@ pub struct Head {
     pub physical: (i32, i32),
     /// Its corner in the layout.
     pub at: (i32, i32),
+    /// What it covers of the layout, logical units: its pixels, turned as
+    /// it stands, over its scale.
     pub size: (u32, u32),
+    /// The mode it runs at, physical pixels as the panel has them.
+    pub mode: (u32, u32),
+    /// Physical pixels a logical unit (`[[monitor]] scale`).
+    pub scale: f64,
+    /// How it stands.
+    pub transform: Transform,
     pub refresh: i32,
     /// Every mode its monitor has: none but `size` at `refresh` where the
     /// backend does not say.
@@ -130,9 +138,20 @@ impl Head {
         (x - f64::from(self.at.0), y - f64::from(self.at.1))
     }
 
+    /// The pixels its frames are drawn at: its mode, turned as it stands.
+    pub fn pixels(&self) -> (u32, u32) {
+        turned(self.mode, self.transform)
+    }
+
+    /// Its size in the layout from its mode, scale and transform.
+    fn measure(&mut self) {
+        let (w, h) = self.pixels();
+        self.size = ((f64::from(w) / self.scale).round().max(1.0) as u32, (f64::from(h) / self.scale).round().max(1.0) as u32);
+    }
+
     fn set_mode(&self) {
-        let mode = Mode { size: (self.size.0 as i32, self.size.1 as i32).into(), refresh: self.refresh };
-        self.output.change_current_state(Some(mode), Some(Transform::Normal), None, Some(self.at.into()));
+        let mode = Mode { size: (self.mode.0 as i32, self.mode.1 as i32).into(), refresh: self.refresh };
+        self.output.change_current_state(Some(mode), Some(self.transform), Some(Scale::Fractional(self.scale)), Some(self.at.into()));
         self.output.set_preferred(mode);
     }
 
@@ -144,6 +163,21 @@ impl Head {
             scene.layout(Some(w), Some(h));
         }
     }
+}
+
+/// A mode's pixels as a transform turns them.
+fn turned(size: (u32, u32), transform: Transform) -> (u32, u32) {
+    match transform {
+        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => (size.1, size.0),
+        _ => size,
+    }
+}
+
+/// A monitor's scale as its config says: 1 unless set, kept to what a
+/// client is told (wp-fractional-scale's 120ths) and to sense.
+pub fn scale_of(config: &stroma_config::Config, name: &str) -> f64 {
+    let s = config.monitors.iter().find(|m| m.name == name).and_then(|m| m.scale).filter(|s| s.is_finite()).unwrap_or(1.0);
+    ((s.clamp(0.5, 4.0) * 120.0).round() / 120.0).max(0.5)
 }
 
 /// A rectangle filling a head: Stroma's background (its two colours) or
@@ -177,7 +211,11 @@ impl App {
             stroma_config::Axis::Horizontal => stroma_space::Axis::Horizontal,
             stroma_config::Axis::Vertical => stroma_space::Axis::Vertical,
         });
-        let monitor = self.space.add_monitor(&spec.name, Size { w: f64::from(spec.size.0), h: f64::from(spec.size.1) }, axis);
+        let scale = scale_of(self.config.config(), &spec.name);
+        let transform = Transform::Normal;
+        let logical = turned(spec.size, transform);
+        let logical = ((f64::from(logical.0) / scale).round().max(1.0), (f64::from(logical.1) / scale).round().max(1.0));
+        let monitor = self.space.add_monitor(&spec.name, Size { w: logical.0, h: logical.1 }, axis);
         let target = self.next_target;
         self.next_target += 1;
         if !matches!(self.backend, crate::backend::Backend::Nested(_)) {
@@ -203,6 +241,9 @@ impl App {
             physical: spec.physical,
             at: (0, 0),
             size: spec.size,
+            mode: spec.size,
+            scale,
+            transform,
             refresh: spec.refresh,
             modes: spec.modes,
             mode_asked: None,
@@ -221,13 +262,14 @@ impl App {
             pace: Default::default(),
             shown: Vec::new(),
         };
+        head.measure();
         head.lay_out();
         self.heads.push(head);
         let i = self.heads.len() - 1;
         self.place_heads();
         self.heads[i].set_mode();
         let head = &self.heads[i];
-        log::info!("{}: {}×{} at {},{}", head.name, head.size.0, head.size.1, head.at.0, head.at.1);
+        log::info!("{}: {}×{} at {},{}, scale {}", head.name, head.mode.0, head.mode.1, head.at.0, head.at.1, head.scale);
         self.declare_rooms(i);
         self.heads_changed();
         i
@@ -259,13 +301,40 @@ impl App {
         self.heads_changed();
     }
 
-    /// A head's new size (the nested window resized, a mode changed).
+    /// A head's new mode, physical pixels (the nested window resized, a
+    /// mode changed).
     pub fn resize_head(&mut self, i: usize, size: (u32, u32)) {
         let Some(head) = self.heads.get_mut(i) else { return };
-        if head.size == size {
+        if head.mode == size {
             return;
         }
-        head.size = size;
+        head.mode = size;
+        self.remeasure_head(i);
+    }
+
+    /// Each head's scale as its monitor's config says: those changed made
+    /// their new size. Whether any changed.
+    pub fn apply_scales(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..self.heads.len() {
+            let scale = scale_of(self.config.config(), &self.heads[i].name);
+            if self.heads[i].scale != scale {
+                log::info!("{}: scale {}", self.heads[i].name, scale);
+                self.heads[i].scale = scale;
+                self.remeasure_head(i);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// A head's mode, scale or transform changed: its size in the layout
+    /// with them, and everything that follows it.
+    fn remeasure_head(&mut self, i: usize) {
+        let head = &mut self.heads[i];
+        head.measure();
+        let size = head.size;
+        head.pending = true;
         if let Some(i) = head.into.take() {
             i.forget(&self.renderer);
         }
@@ -364,7 +433,7 @@ impl App {
             self.heads[i].refresh = screen.refresh_mhz;
             self.heads[i].modes = screen.modes.clone();
             self.heads[i].pending = true;
-            if self.heads[i].size == screen.size {
+            if self.heads[i].mode == screen.size {
                 self.heads[i].set_mode();
                 self.outputs_changed();
             } else {
