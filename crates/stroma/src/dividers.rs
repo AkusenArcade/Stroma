@@ -1,5 +1,5 @@
 //! The lines between rooms (Akusen, 2026-12-07): a short linear glow in the
-//! theme's light, in the middle of the gap between one room of a monitor
+//! theme's primary (the outline's light was too faint to see), in the middle of the gap between one room of a monitor
 //! and the next. At rest it is off the screen, as the gap is; switching
 //! rooms, it crosses the screen on the windows' spring, so even between
 //! empty rooms, over a wallpaper that does not move, the switch is seen.
@@ -18,6 +18,14 @@ const LENGTH: f32 = 0.4;
 const THICK: f32 = 2.0;
 const HALO: f32 = 10.0;
 const GLOW: f32 = 6.0;
+
+/// The theme's primary, fading out at both ends; under it the same line
+/// thicker and blurred, its glow, fading out with it.
+fn stops(look: &crate::app::Look) -> Value {
+    let p = look.tint;
+    let clear = [p[0], p[1], p[2], 0.0];
+    Value::Stops(vec![(0.0, clear), (0.3, p), (0.7, p), (1.0, clear)])
+}
 
 impl App {
     /// A line for each gap between two rooms of a head's monitor, where its
@@ -74,11 +82,7 @@ impl App {
                 }
             };
             let s = &mut self.scene;
-            // The theme's light, fading out at both ends; under it the same
-            // line thicker and blurred, its glow, fading out with it.
-            let clear = [look.ring_from[0], look.ring_from[1], look.ring_from[2], 0.0];
-            let clear_to = [look.ring_to[0], look.ring_to[1], look.ring_to[2], 0.0];
-            let stops = Value::Stops(vec![(0.0, clear), (0.3, look.ring_from), (0.7, look.ring_to), (1.0, clear_to)]);
+            let stops = stops(&look);
             let across = w >= h;
             let grow = HALO - THICK;
             for (k, node) in nodes.into_iter().enumerate() {
@@ -102,8 +106,33 @@ impl App {
         }
     }
 
+    /// The lines drawn again in the theme's colours (retinted).
+    pub(crate) fn recolour_dividers(&mut self) {
+        let stops = stops(&self.look);
+        for (_, nodes) in &self.dividers {
+            for n in nodes {
+                let _ = self.scene.set(*n, Prop::FillStops, stops.clone(), None);
+            }
+        }
+    }
+
     /// The lines' nodes, for the scene's order: under the windows.
     pub(crate) fn divider_nodes(&self) -> Vec<NodeId> {
         self.dividers.iter().flat_map(|(_, n)| n.iter().copied()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{Look, srgb};
+
+    #[test]
+    fn the_line_is_the_primary_fading_at_both_ends() {
+        let look = Look { tint: srgb(0xe7c3_61ff), ..Look::default() };
+        let Value::Stops(s) = stops(&look) else { panic!("stops") };
+        assert_eq!(s[1].1, look.tint);
+        assert_eq!(s[2].1, look.tint);
+        assert_eq!((s[0].1[3], s[3].1[3]), (0.0, 0.0));
     }
 }

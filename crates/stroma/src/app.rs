@@ -51,8 +51,8 @@ pub struct Look {
     pub ring_width: f32,
     pub ring_angle: f32,
     pub radius: f32,
-    /// The colour Stroma's own glass takes a hint of (`glass_tint`): the
-    /// theme's primary.
+    /// The theme's primary (`glass_tint`): Stroma's own glass takes a hint
+    /// of it, the lines between rooms are drawn in it.
     pub tint: [f32; 4],
 }
 
@@ -712,6 +712,7 @@ impl App {
         }
         self.look.tint = tint;
         self.place_pad_plate(None);
+        self.recolour_dividers();
         self.backend.redraw();
     }
 

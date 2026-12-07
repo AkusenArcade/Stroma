@@ -626,7 +626,7 @@ Stroma instead of niri/Umbriel, and the first public test package.
   windows keeping their size), and the pointer on the strip brings it
   back to land in it. Left of moving by hand: the placeholder of a
   window dragged in from another program. Between two rooms of a
-  monitor, a short linear glow in the theme's light (crate::dividers):
+  monitor, a short linear glow in the theme's primary (crate::dividers):
   off the screen at rest, crossing it on the windows' spring as the room
   changes, so a switch between empty rooms over a still wallpaper is
   seen; phase 7's zones are divided by the same line.
@@ -737,7 +737,7 @@ saved as a preset and applied to a room.
   two vertical strips at its sides), each zone's share set in the config,
   by Bioma's LAYOUT page, or by dragging the border between them; windows
   moved between zones by drag or keybind. Between two zones a **divider**:
-  a short linear glow in the theme's light, the same that marks the line
+  a short linear glow in the theme's primary, the same that marks the line
   between rooms (phase 3, 2026-12-07).
 - **Zone layouts**: scrolling (along either axis), dwindle, and
   **monocle** (one window at a time, the zone's whole size, the others
