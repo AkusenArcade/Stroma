@@ -613,6 +613,7 @@ struct Seen {
     windows: Vec<Window>,
     focus: Option<u64>,
     keyboard: Option<stroma_ipc::Keyboard>,
+    gap: Option<f64>,
 }
 
 impl Seen {
@@ -626,6 +627,7 @@ impl Seen {
                 Ok(Event::Windows(w)) => self.windows = w,
                 Ok(Event::Focus(f)) => self.focus = f,
                 Ok(Event::Keyboard(k)) => self.keyboard = Some(k),
+                Ok(Event::Layout { gap }) => self.gap = Some(gap),
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -643,6 +645,8 @@ fn the_event_stream_tells_rooms_windows_and_focus_as_they_change() {
     assert!(seen.rooms[0].shown && seen.rooms[0].focused && seen.rooms[0].vacant);
     assert!(seen.windows.is_empty() && seen.focus.is_none());
     assert!(!seen.keyboard.as_ref().unwrap().layouts.is_empty());
+    seen.until(&events, "the gap", |s| s.gap.is_some());
+    assert_eq!(seen.gap, Some(12.0), "the layout's gap, for a shell to line up with");
     // A window opens: told with its program, focused, its room taken and a
     // new empty one after it.
     let first = s.window();
@@ -2594,4 +2598,19 @@ fn a_floating_window_is_no_larger_than_its_screen() {
     s.settle();
     let w = s.windows().into_iter().find(|w| w.floating).expect("a floating window");
     assert!(w.place[2] <= 1920.0 && w.place[0] >= 0.0, "within the screen: {:?}", w.place);
+}
+
+/// The gap a shell lines its panels up with is told again when the config
+/// changes it (Akusen, 2026-12-07: Bioma's panels stuck to their cell on
+/// Stroma, whatever the gap).
+#[test]
+fn the_event_stream_tells_the_gap_as_the_config_changes_it() {
+    let s = Stroma::start();
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "the gap", |s| s.gap == Some(12.0));
+    let tmp = s.dir.join("config.toml.new");
+    std::fs::write(&tmp, "[layout]\ngap = 30\n").unwrap();
+    std::fs::rename(&tmp, s.dir.join("config.toml")).unwrap();
+    seen.until(&events, "the new gap", |s| s.gap == Some(30.0));
 }

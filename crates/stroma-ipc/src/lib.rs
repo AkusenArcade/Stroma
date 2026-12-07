@@ -472,6 +472,10 @@ pub enum Event {
     /// launcher) or nothing does.
     Focus(Option<u64>),
     Keyboard(Keyboard),
+    /// The layout's figures a shell lines its own things up with: the gap
+    /// between windows, and between them and the screen's edges (or a
+    /// bar's strip), in logical units.
+    Layout { gap: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

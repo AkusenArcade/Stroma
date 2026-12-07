@@ -59,7 +59,7 @@ pub struct Subscribers {
     streams: Vec<UnixStream>,
     /// Joined since the last telling: they are told everything.
     new: Vec<UnixStream>,
-    told: [String; 4],
+    told: [String; 5],
 }
 
 impl Subscribers {
@@ -84,6 +84,7 @@ impl App {
             stroma_ipc::Event::Windows(self.window_records()),
             stroma_ipc::Event::Focus(self.keyboard_window()),
             stroma_ipc::Event::Keyboard(keyboard),
+            stroma_ipc::Event::Layout { gap: self.space.settings.gap },
         ];
         let s = &mut self.subscribers;
         let mut changed = String::new();
