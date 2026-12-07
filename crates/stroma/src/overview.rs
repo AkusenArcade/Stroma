@@ -88,6 +88,22 @@ pub struct Overview {
     far: f64,
     far_now: f64,
     far_velocity: f64,
+    /// Each room's plate as drawn, on the moving spring: rooms that come
+    /// grow into their place, rooms that go shrink out of theirs, and the
+    /// others slide where the line puts them, as the windows do.
+    plates: std::collections::HashMap<RoomId, Plate>,
+}
+
+/// A room's plate in motion: its rectangle on the plane (x, y, w, h) and
+/// how present it is (0 to 1), each with its velocity.
+struct Plate {
+    monitor: stroma_space::MonitorId,
+    rect: [f64; 4],
+    rect_velocity: [f64; 4],
+    present: f64,
+    present_velocity: f64,
+    /// The room is gone: drawn while it shrinks out, then forgotten.
+    gone: bool,
 }
 
 struct Press {
@@ -297,6 +313,65 @@ impl App {
         }
     }
 
+    /// Each room's plate told where it is going: a new room's starts there,
+    /// not present yet; a room gone is marked to shrink out. Unseen (the
+    /// overview closed), they are where they belong at once. Whether any
+    /// still moves.
+    fn aim_plates(plates: &mut std::collections::HashMap<RoomId, Plate>, wanted: &[(RoomId, stroma_space::MonitorId, [f64; 4])], seen: bool) -> bool {
+        for p in plates.values_mut() {
+            p.gone = true;
+        }
+        for (room, monitor, rect) in wanted {
+            match plates.get_mut(room) {
+                Some(p) => {
+                    p.gone = false;
+                    p.monitor = *monitor;
+                }
+                None => {
+                    let present = if seen { 0.0 } else { 1.0 };
+                    plates.insert(*room, Plate { monitor: *monitor, rect: *rect, rect_velocity: [0.0; 4], present, present_velocity: 0.0, gone: false });
+                }
+            }
+        }
+        if !seen {
+            plates.retain(|_, p| !p.gone);
+            for (room, _, rect) in wanted {
+                if let Some(p) = plates.get_mut(room) {
+                    (p.rect, p.rect_velocity, p.present, p.present_velocity) = (*rect, [0.0; 4], 1.0, 0.0);
+                }
+            }
+            return false;
+        }
+        plates.iter().any(|(room, p)| {
+            let target = wanted.iter().find(|(r, _, _)| r == room).map(|w| w.2);
+            p.gone || p.present != 1.0 || p.present_velocity != 0.0 || p.rect_velocity != [0.0; 4] || target.is_some_and(|t| t != p.rect)
+        })
+    }
+
+    /// A head's plates as they are drawn now, on its screen: each room's
+    /// moving to its place, those coming and going grown from and into
+    /// their middle; with how present each is.
+    fn plates_drawn(&self, head: usize) -> Vec<(RoomId, [f32; 4], f32)> {
+        let lens = self.lens(head);
+        let view = self.drawn_view(head);
+        let monitor = self.heads[head].monitor;
+        let mut out: Vec<(RoomId, [f32; 4], f32)> = self
+            .overview
+            .plates
+            .iter()
+            .filter(|(_, p)| p.monitor == monitor)
+            .map(|(room, p)| {
+                let k = p.present.clamp(0.0, 1.0);
+                let [x, y, w, h] = p.rect;
+                let (gw, gh) = (w * k, h * k);
+                let r = [(x + (w - gw) / 2.0 - view.x) as f32, (y + (h - gh) / 2.0 - view.y) as f32, gw as f32, gh as f32];
+                (*room, lens.screen(r), k as f32)
+            })
+            .collect();
+        out.sort_by_key(|(r, _, _)| *r);
+        out
+    }
+
     /// A head's rooms as the overview draws them, on its screen.
     fn plates(&self, head: usize) -> Vec<(RoomId, [f32; 4])> {
         let lens = self.lens(head);
@@ -483,7 +558,19 @@ impl App {
         let bare = if ov.open { 1.0 } else { 0.0 };
         let bare_timing = self.motion.close;
         let far = ov.far;
-        if ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 && ov.far_now == far && ov.far_velocity == 0.0 {
+        // Where each room's plate is going.
+        let mut wanted: Vec<(RoomId, stroma_space::MonitorId, [f64; 4])> = Vec::new();
+        for m in self.space.monitors() {
+            for r in m.rooms() {
+                if let Some(rect) = self.space.room_rect(*r) {
+                    wanted.push((*r, m.id, [rect.x, rect.y, rect.w, rect.h]));
+                }
+            }
+        }
+        let ov = &mut self.overview;
+        let seen = ov.open || ov.amount > 0.0;
+        let plates_moving = Self::aim_plates(&mut ov.plates, &wanted, seen);
+        if !plates_moving && ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 && ov.far_now == far && ov.far_velocity == 0.0 {
             ov.last = None;
             return false;
         }
@@ -492,6 +579,18 @@ impl App {
         spring(&timing, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
         spring(&timing, dt, &mut ov.far_now, &mut ov.far_velocity, far);
+        for p in ov.plates.values_mut() {
+            let present = if p.gone { 0.0 } else { 1.0 };
+            spring(&timing, dt, &mut p.present, &mut p.present_velocity, present);
+        }
+        for (room, _, rect) in &wanted {
+            if let Some(p) = ov.plates.get_mut(room) {
+                for i in 0..4 {
+                    spring(&timing, dt, &mut p.rect[i], &mut p.rect_velocity[i], rect[i]);
+                }
+            }
+        }
+        ov.plates.retain(|_, p| !(p.gone && p.present <= 0.0));
         if ov.open {
             spring(&bare_timing, dt, &mut ov.bare, &mut ov.bare_velocity, bare);
         } else {
@@ -704,7 +803,7 @@ impl App {
     pub(crate) fn draw_overview(&mut self, list: &mut DrawList, head: usize, lens: Lens) {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let o = self.heads[head].origin;
-        let plates = self.plates(head);
+        let plates = self.plates_drawn(head);
         let shown = self.space.active_room(self.heads[head].monitor);
         let look = self.look;
         // The plates come and go with the overview.
@@ -717,15 +816,15 @@ impl App {
         let mut under = Scene::new(self.fonts.clone());
         let root = under.root();
         let mut nodes = Vec::new();
-        for (room, r) in &plates {
+        for (room, r, present) in &plates {
             let n = under.create(Kind::Capsule, Role::None);
             set_box(&mut under, n, *r);
-            let _ = under.set(n, Prop::Radius, Value::Number(look.radius), None);
+            let _ = under.set(n, Prop::Radius, Value::Number(look.radius * present), None);
             // No outline: the room shown says so by a deeper glass.
             let mut fill = look.ring;
             fill[3] = if Some(*room) == shown { PLATE_SHOWN } else { PLATE };
             let _ = under.set(n, Prop::Fill, Value::Color(fill), None);
-            let _ = under.set(n, Prop::Opacity, Value::Number(s), None);
+            let _ = under.set(n, Prop::Opacity, Value::Number(s * present), None);
             nodes.push(n);
             if picked == Some(Picked::Room(*room)) {
                 nodes.push(lit_ring(&mut under, *r, look.radius, look));
@@ -994,4 +1093,43 @@ fn badge(s: &mut Scene, text: &str, at: [f32; 2], look: crate::app::Look) -> gen
     let _ = s.set(t, Prop::Color, Value::Color(TEXT), None);
     s.append(n, t);
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stroma_space::MonitorId;
+
+    const A: RoomId = RoomId(1);
+    const B: RoomId = RoomId(2);
+    const M: MonitorId = MonitorId(1);
+
+    fn plate(present: f64) -> Plate {
+        Plate { monitor: M, rect: [0.0, 0.0, 100.0, 50.0], rect_velocity: [0.0; 4], present, present_velocity: 0.0, gone: false }
+    }
+
+    /// Akusen, 2026-12-07: rooms came and went in the overview at once.
+    #[test]
+    fn a_room_that_comes_grows_in_and_one_that_goes_shrinks_out() {
+        let mut plates = std::collections::HashMap::new();
+        plates.insert(A, plate(1.0));
+        let line = [(A, M, [0.0, 0.0, 100.0, 50.0]), (B, M, [0.0, 60.0, 100.0, 50.0])];
+        assert!(App::aim_plates(&mut plates, &line, true), "something to move");
+        assert_eq!(plates[&B].present, 0.0, "the new room starts unseen, in its place");
+        assert_eq!(plates[&B].rect, [0.0, 60.0, 100.0, 50.0]);
+        assert!(!plates[&A].gone);
+        // The first room goes: kept, to shrink out.
+        App::aim_plates(&mut plates, &line[1..], true);
+        assert!(plates[&A].gone);
+    }
+
+    #[test]
+    fn with_the_overview_closed_plates_are_where_they_belong_at_once() {
+        let mut plates = std::collections::HashMap::new();
+        plates.insert(A, plate(1.0));
+        let line = [(B, M, [0.0, 60.0, 100.0, 50.0])];
+        assert!(!App::aim_plates(&mut plates, &line, false));
+        assert!(!plates.contains_key(&A), "the room gone, forgotten");
+        assert_eq!(plates[&B].present, 1.0);
+    }
 }
