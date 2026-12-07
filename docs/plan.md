@@ -522,7 +522,11 @@ Stroma instead of niri/Umbriel, and the first public test package.
   the scratchpad shown draws back to a strip at its edge (moved, its
   windows keeping their size), and the pointer on the strip brings it
   back to land in it. Left of moving by hand: the placeholder of a
-  window dragged in from another program.
+  window dragged in from another program. Between two rooms of a
+  monitor, a short linear glow in the theme's light (crate::dividers):
+  off the screen at rest, crossing it on the windows' spring as the room
+  changes, so a switch between empty rooms over a still wallpaper is
+  seen; phase 7's zones are divided by the same line.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch
@@ -576,17 +580,34 @@ Stroma instead of niri/Umbriel, and the first public test package.
 
 ### 7. Stroma's layouts — 4 weeks
 
-- **Zones** made visible: two layouts side by side in a room (a dwindle beside
-  a narrow vertical strip), the border between them dragged, windows moved
-  between zones by drag or keybind.
-- **Center Focus**: a main window of fixed width in the centre, two wings of
-  vertical stacks; a wing window taking focus swaps with the centre.
-- **Stage**: one window at an exact pixel size (the game, OBS's scene, e.g.
-  1920×1080 unscaled), the rest around it.
-- **Rack**: a parent application's child windows (plugins, palettes) lined up
-  beside it instead of floating, leaving with it.
+Decided 2026-12-07 (Akusen): no layout of its own for each use. A room is
+divided into **zones**, each with one of a few layouts, and what the
+special layouts were to do comes from combining them; a combination is
+saved as a preset and applied to a room.
+
+- **Zones** made visible: two or more layouts side by side in a room (a
+  dwindle beside a narrow vertical strip; a wide zone in the middle and
+  two vertical strips at its sides), each zone's share set in the config,
+  by Bioma's LAYOUT page, or by dragging the border between them; windows
+  moved between zones by drag or keybind. Between two zones a **divider**:
+  a short linear glow in the theme's light, the same that marks the line
+  between rooms (phase 3, 2026-12-07).
+- **Zone layouts**: scrolling (along either axis), dwindle, and
+  **monocle** (one window at a time, the zone's whole size, the others
+  behind it, switched in turn). No master layout: a master is a wide
+  zone beside narrower ones.
+- **Zone options**, for what geometry alone does not give: a zone of an
+  exact pixel size (Stage: the game or OBS's scene at 1920×1080
+  unscaled, the other zones around it); a side zone whose window taking
+  the focus swaps with the middle zone's (Center Focus).
+- **Presets**: a room's zones, their layouts, shares and options, saved
+  by name (streaming, Center Focus, Stage…) and applied to a room from
+  the config, a keybind, or Bioma.
+- **Rack**: not geometry but a rule — a parent application's child
+  windows (plugins, palettes) go to a zone beside it instead of floating,
+  and leave with it.
 - **Reference**: a zone of live thumbnails that grow under the pointer
-  without taking focus.
+  without taking focus (a zone layout of its own).
 - **Scratchpad**: a layer from the left edge (the bottom on a vertical
   screen), a third of the screen (half until 2026-12-07; its windows a
   third too), scrolling inside, several of them, the same

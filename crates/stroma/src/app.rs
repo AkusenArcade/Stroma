@@ -258,6 +258,8 @@ pub struct App {
     /// where it would land, and the window drawn see-through meanwhile.
     pub(crate) moving: Option<crate::moving::Moving>,
     pub(crate) holder: Option<Frame>,
+    /// The lines between rooms (crate::dividers), by monitor and gap.
+    pub(crate) dividers: Vec<((stroma_space::MonitorId, usize), [NodeId; 2])>,
     pub(crate) faint: Option<WindowId>,
     /// Windows on their way into a hidden scratchpad, drawn whole until
     /// then.
@@ -387,6 +389,7 @@ impl App {
             dragging: None,
             moving: None,
             holder: None,
+            dividers: Vec::new(),
             faint: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
@@ -1020,6 +1023,7 @@ impl App {
         ids.sort_by_key(|id| self.space.in_pad(*id));
         // The heads' cameras first: nothing drawn, moved as the windows are.
         let mut all: Vec<NodeId> = self.heads.iter().map(|h| h.camera).collect();
+        all.extend(self.divider_nodes());
         all.extend(self.holder.map(|f| f.node));
         all.extend(ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         all.push(self.pad_plate);
@@ -1236,6 +1240,8 @@ impl App {
             num(&mut self.scene, c, Prop::OffsetX, origin.0 - view.x.round() as f32, timing);
             num(&mut self.scene, c, Prop::OffsetY, origin.1 - view.y.round() as f32, timing);
         }
+        let lines: Vec<_> = views.iter().map(|&(m, view, origin, _)| (m, view, origin)).collect();
+        self.place_dividers(&lines, timing);
         let jumps = std::mem::take(&mut self.pad_jumps);
         self.place_pad_plate(if jumps { None } else { timing });
         self.order();
