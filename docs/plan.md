@@ -233,6 +233,19 @@ Progress (2026-12-01):
     onto the head's logical rectangle). Tests
     `the_pointer_on_a_scaled_head_is_the_theme_at_its_pixels`,
     `casts_on_a_scaled_head_are_in_its_pixels`.
+    (5) scoped, not started: Smithay's per-client scale
+    (`ClientCompositorState::set_client_scale`) on Xwayland's client, the
+    largest head scale, set at start and when a scale changes; X11's
+    coordinates are then client space (logical × that scale): the
+    configures in `window.rs` (two) and `xwayland.rs` (`configure_request`
+    asks, `configure_notify` and overlays' geometry) converted both ways;
+    `surfaces.rs` sizing a picture from its buffer divides by the
+    surface's `client_scale` too (Smithay's own SurfaceView does);
+    pointer and relative motion Smithay converts. XSETTINGS: `Xft/DPI` and
+    `Gdk/UnscaledDPI` 96 × scale (× 1024), `Gdk/WindowScalingFactor` 1,
+    the cursor size × scale. At scale 1 nothing changes; tested with the
+    X11 test client (`--x11`) on a head at 2: its window's buffer twice
+    its logical size, a menu where it is asked, a click where it lands.
 - **Done when**: he logs into Stroma from the greeter and works an hour on
   both screens with no dropped frame and nothing at rest.
 
