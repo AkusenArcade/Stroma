@@ -1584,6 +1584,40 @@ fn an_x11_window_is_laid_out_drawn_and_closed() {
     x.wait_for("closed", Duration::from_secs(5));
 }
 
+/// On a head at scale 2, X11 works in its pixels: a window is told twice
+/// its size in the layout and drawn 1:1, a menu X11 puts at (700, 400)
+/// is at that pixel, and programs are told 192 dpi.
+#[test]
+fn x11_on_a_scaled_head_works_in_its_pixels() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nscale = 2\n".into()));
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    assert!(s.log().contains("Xwayland: scale 2"), "{}", s.log());
+    let x = s.client_x11(&display, &["--colour", "c06040"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window");
+    let told = x.wait_for("x11 configured", Duration::from_secs(5));
+    assert!(told.ends_with(&format!("{} {}", (w.rect[2] * 2.0) as i32, (w.rect[3] * 2.0) as i32)), "told {told}, laid out {:?}", w.rect);
+    s.settle();
+    assert_eq!(s.pixel((w.place[0] + 50.0) * 2.0, (w.place[1] + 50.0) * 2.0), ORANGE);
+    let menu = s.client_x11(&display, &["--colour", "20a040", "--override", "700", "400"]);
+    menu.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
+    assert_ne!(s.pixel(690.0, 390.0), [0x20, 0xa0, 0x40]);
+    let settings = s.client_x11(&display, &["--xsettings"]);
+    let mut said = Vec::new();
+    loop {
+        let line = settings.wait_for("xsetting", Duration::from_secs(10));
+        if line == "xsettings read" {
+            break;
+        }
+        said.push(line);
+    }
+    assert!(said.iter().any(|l| l == "xsetting Xft/DPI=196608"), "{said:?}");
+}
+
 /// Text dragged from a Wayland window lands on an X11 window by XDND (a
 /// file dragged onto Steam or a game's launcher); the Wayland source hears
 /// the drop finished.

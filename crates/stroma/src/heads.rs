@@ -400,6 +400,7 @@ impl App {
         self.place_cursor();
         self.apply_vrr();
         self.apply_modes();
+        self.apply_xwayland_scale();
         self.layers_dirty = true;
         self.backend.redraw();
     }

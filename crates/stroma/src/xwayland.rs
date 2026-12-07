@@ -43,6 +43,8 @@ pub struct X11 {
     /// The X11 window holding the keys (0: none, a Wayland surface has
     /// them): what the root's _NET_ACTIVE_WINDOW says.
     active: u32,
+    /// Xwayland's own connection, whose scale is X11's.
+    client: Option<smithay::reexports::wayland_server::Client>,
 }
 
 /// Stroma's own connection to its Xwayland, watching the root's
@@ -89,6 +91,8 @@ impl App {
             XWaylandEvent::Ready { x11_socket, display_number } => match X11Wm::start_wm(app.server.events.clone(), &app.server.handle.clone(), x11_socket, client.clone()) {
                 Ok(wm) => {
                     app.xwm = Some(wm);
+                    app.x11.client = Some(client.clone());
+                    app.apply_xwayland_scale();
                     app.announce_xsettings();
                     app.x11.display = Some(display_number);
                     log::info!("Xwayland ready: DISPLAY=:{display_number}");
@@ -118,20 +122,49 @@ impl App {
         self.windows_x11().into_iter().find(|(w, _)| w == x).map(|(_, s)| s)
     }
 
+    /// X11's scale: the largest head's. Xwayland then works in pixels of
+    /// that scale (Smithay's window manager turns X11's coordinates into
+    /// the layout's and back), so X11 programs told the DPI to match are
+    /// sharp on that head; on a head of a smaller scale their pictures are
+    /// drawn smaller (KWin's way). A change has every X11 window told its
+    /// size again, in the new pixels, and the programs the new DPI.
+    pub fn apply_xwayland_scale(&mut self) {
+        let Some(client) = self.x11.client.clone() else { return };
+        let scale = self.x11_scale();
+        let state = smithay::wayland::compositor::CompositorHandler::client_compositor_state(self, &client);
+        if state.client_scale() == scale {
+            return;
+        }
+        state.set_client_scale(scale);
+        log::info!("Xwayland: scale {scale}");
+        for w in self.windows.values_mut().filter(|w| w.toplevel.x11().is_some()) {
+            w.asked = None;
+            w.asked_place = None;
+        }
+        self.announce_xsettings();
+        self.arrange();
+    }
+
+    /// The scale X11 works at: the largest head's.
+    pub fn x11_scale(&self) -> f64 {
+        self.heads.iter().map(|h| h.scale).fold(1.0f64, f64::max)
+    }
+
     /// What X11 programs that read XSETTINGS (GTK, Chromium and Electron,
-    /// Steam) draw by, as Umbriel tells them: the scale (1: Stroma's
-    /// screens have no scale of their own yet, so 96 dpi) and the cursor's
-    /// theme and size, so their cursor is the session's.
+    /// Steam) draw by, as Umbriel tells them: the DPI of X11's scale (96 at
+    /// 1), and the cursor's theme and size at it, so their cursor is the
+    /// session's.
     pub fn announce_xsettings(&mut self) {
         use smithay::xwayland::xwm::settings::Value;
-        const DPI: i32 = 96 * 1024;
+        let scale = self.x11_scale();
+        let dpi = (96.0 * scale * 1024.0).round() as i32;
         let (theme, size) = self.cursor.theme();
-        let (theme, size) = (theme.to_owned(), size as i32);
+        let (theme, size) = (theme.to_owned(), (f64::from(size) * scale).round() as i32);
         let Some(xwm) = self.xwm.as_mut() else { return };
         let settings = [
-            ("Xft/DPI", Value::Integer(DPI)),
+            ("Xft/DPI", Value::Integer(dpi)),
             ("Gdk/WindowScalingFactor", Value::Integer(1)),
-            ("Gdk/UnscaledDPI", Value::Integer(DPI)),
+            ("Gdk/UnscaledDPI", Value::Integer(dpi)),
             ("Gtk/CursorThemeSize", Value::Integer(size)),
             ("Gtk/CursorThemeName", Value::String(theme)),
         ];

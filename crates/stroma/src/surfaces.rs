@@ -203,7 +203,9 @@ impl Surfaces {
             self.give_back(renderer, older);
         }
         let key = self.id();
-        let s = scale.max(1) as f32;
+        // Xwayland's buffers are in its own space, its scale over the
+        // layout's (crate::xwayland): its pictures are that much smaller.
+        let s = scale.max(1) as f32 * client_scale(surface) as f32;
         let shown = if let Ok(d) = get_dmabuf(&buffer).cloned() {
             // Ready: its commit waited for its acquire point or its fence
             // (crate::sync).
@@ -293,7 +295,8 @@ impl Surfaces {
             |surface, states, at| {
                 let mut s = states.cached_state.get::<SubsurfaceCachedState>();
                 let l = if states.role == Some("subsurface") { s.current().location } else { (0, 0).into() };
-                tree.push((surface.clone(), ((at.0 + l.x) as f32, (at.1 + l.y) as f32)));
+                let c = client_scale(surface) as f32;
+                tree.push((surface.clone(), ((at.0 + l.x) as f32 / c, (at.1 + l.y) as f32 / c)));
             },
             |_, _, _| true,
         );
@@ -308,11 +311,19 @@ impl Surfaces {
                 // Said opaque by its client (its opaque region covers it):
                 // drawn so, whatever its alpha holds. OBS's preview has
                 // an alpha it never meant, and says it is opaque.
-                let opaque = b.opaque || with_states(s, |st| covers(st.cached_state.get::<SurfaceAttributes>().current().opaque_region.as_ref(), size));
+                let c = client_scale(s) as f32;
+                let opaque = b.opaque || with_states(s, |st| covers(st.cached_state.get::<SurfaceAttributes>().current().opaque_region.as_ref(), (size.0 * c, size.1 * c)));
                 Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque })
             })
             .collect()
     }
+}
+
+/// A surface's client's own scale over the layout: Xwayland's (set by
+/// crate::xwayland to the largest head's), 1 for every other client.
+pub fn client_scale(surface: &WlSurface) -> f64 {
+    use smithay::reexports::wayland_server::Resource;
+    surface.client().and_then(|c| c.get_data::<smithay::xwayland::XWaylandClientData>().map(|x| x.compositor_state.client_scale())).filter(|s| *s > 0.0).unwrap_or(1.0)
 }
 
 /// Whether an opaque region covers a surface of `size` whole: one of its

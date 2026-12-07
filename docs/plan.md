@@ -233,7 +233,14 @@ Progress (2026-12-01):
     onto the head's logical rectangle). Tests
     `the_pointer_on_a_scaled_head_is_the_theme_at_its_pixels`,
     `casts_on_a_scaled_head_are_in_its_pixels`.
-    (5) scoped, not started: Smithay's per-client scale
+    (5) done: Xwayland's client scale is the largest head's
+    (`apply_xwayland_scale`, from `heads_changed`); Smithay's X11Wm turns
+    X11's coordinates (configures, geometry, requests) and pointer
+    motion; `surfaces.rs` divides Xwayland's pictures and subsurface
+    offsets by it; XSETTINGS tell 96 × scale dpi and the cursor at size
+    × scale; a change re-asks every X11 window's size. Test
+    `x11_on_a_scaled_head_works_in_its_pixels`. As first scoped:
+    Smithay's per-client scale
     (`ClientCompositorState::set_client_scale`) on Xwayland's client, the
     largest head scale, set at start and when a scale changes; X11's
     coordinates are then client space (logical × that scale): the
