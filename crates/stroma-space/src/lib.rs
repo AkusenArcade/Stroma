@@ -558,6 +558,26 @@ impl Space {
         Some(id)
     }
 
+    /// A monitor just come (the session's start, a screen plugged in)
+    /// shows the first room of its line, the topmost declared one, rather
+    /// than the empty room it was given before the config's were declared
+    /// below it (Akusen, 2026-12-09). Only while that empty room is what it
+    /// shows: a room with windows, or a named one, stays. The focus is left
+    /// where it is.
+    pub fn show_first_room(&mut self, monitor: MonitorId) {
+        let Some(m) = self.monitor(monitor) else { return };
+        let (Some(&first), Some(&shown)) = (m.rooms.first(), m.rooms.get(m.active)) else { return };
+        let blank = self.rooms.get(&shown).is_some_and(|r| r.name.is_none() && r.is_empty());
+        let named = self.rooms.get(&first).is_some_and(|r| r.name.is_some());
+        if first == shown || !blank || !named {
+            return;
+        }
+        if let Some(m) = self.monitor_mut(monitor) {
+            m.active = 0;
+        }
+        self.tidy();
+    }
+
     pub fn room_named(&self, name: &str) -> Option<RoomId> {
         self.rooms.values().find(|r| r.name.as_deref() == Some(name)).map(|r| r.id)
     }

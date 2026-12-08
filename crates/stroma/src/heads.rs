@@ -321,6 +321,7 @@ impl App {
         let head = &self.heads[i];
         log::info!("{}: {}×{} at {},{}, scale {}", head.name, head.mode.0, head.mode.1, head.at.0, head.at.1, head.scale);
         self.declare_rooms(i);
+        self.space.show_first_room(self.heads[i].monitor);
         self.heads_changed();
         i
     }

@@ -239,6 +239,23 @@ fn declared_rooms_head_the_line_and_stay_empty() {
     assert_eq!(s.room_named("chat"), Some(chat));
 }
 
+#[test]
+fn a_new_monitor_shows_its_first_declared_room() {
+    let (mut s, m) = space();
+    let web = s.declare_room(m, "web").unwrap();
+    s.declare_room(m, "chat").unwrap();
+    assert_ne!(s.active_room(m), Some(web), "declared below the empty room shown");
+    s.show_first_room(m);
+    assert_eq!(s.active_room(m), Some(web), "the topmost room shown");
+    // A room with windows that is shown stays shown.
+    let (mut s, m) = space();
+    s.open(1);
+    let busy = s.room_of(1);
+    s.declare_room(m, "web").unwrap();
+    s.show_first_room(m);
+    assert_eq!(s.active_room(m), busy, "a room with windows stays");
+}
+
 fn rect_of(s: &Space, w: WindowId) -> Rect {
     s.arrange().into_iter().find(|p| p.window == w).unwrap().rect
 }
