@@ -666,7 +666,9 @@ Stroma instead of niri/Umbriel, and the first public test package.
   layers, the windows, held until then) follows from 70% of it over
   0.6 s; a window held meanwhile opens then, growing as any window does.
   No wallpaper within 3 s (no shell): shown as it is. Bioma's surfaces
-  growing from their origins as they arrive is Bioma's part, still to do.
+  growing from their origins as they arrive is Bioma's part: done
+  2026-12-08 (Bioma da78417, `structure/arrival.luau`), each cell growing
+  into place one after another once Stroma lets the shell through.
   Also: `stroma-session.target` (BindsTo=graphical-session.target),
   started by `stroma --session`, so the user's graphical-session services
   (lan-mouse, trays) start in Stroma as under niri and Umbriel; lan-mouse
