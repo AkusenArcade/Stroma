@@ -440,7 +440,8 @@ Stroma instead of niri/Umbriel, and the first public test package.
 - Permissions (capture, input injection; clipboard left free by his choice,
   2026-12-08: managers read it all the time) asked by dialogs Bioma
   draws, like its polkit agent; Stroma's own when Bioma is absent.
-- Optional session restore (applications and places).
+- Optional session restore (applications and places). Built 2026-12-08,
+  see its progress note.
 - **Arriving from the greeter** (Akusen, 2026-12-02): today Stroma and
   Bioma appear at once. The wallpaper fades in, slowly and softly, from
   black; Bioma's surfaces arrive right after it, softly too, each as it
@@ -737,6 +738,23 @@ Stroma instead of niri/Umbriel, and the first public test package.
   they answer the questions and show them and the choice. Bioma is one
   without being named. With no shell at all, Stroma's own dialog and
   field do it; the protocol is the event stream's, for any shell.
+- Progress (2026-12-08): **the session restored** (`crate::restore`,
+  `[session] restore`, off by default; Bioma's STROMA page has the
+  switch). The windows are written down in
+  `$XDG_STATE_HOME/stroma/session.toml` 3 s after they last changed (the
+  space's transactions, the windows, those fullscreen): a session ending
+  closes every program at once and Stroma goes first, so the file keeps
+  the desktop as it was. At the next start, after `startup`, each program
+  once, by its desktop entry (by name or StartupWMClass), else its command
+  line; not one `startup` runs, not a Steam game. Its windows, as they
+  come within 90 s, take their saved places: a declared room by name,
+  otherwise their monitor's room of that place (a saved room becomes the
+  empty room at the end of the line the first time, and the rooms given
+  back are put in their saved order at the head of the line,
+  `Space::order_rooms`), floating at their size, columns as wide,
+  fullscreen. Not yet: a column's place in its room, and tabs or several
+  windows of one column. Headless test with two programs started again by
+  desktop entries; unit test for the rooms' order.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

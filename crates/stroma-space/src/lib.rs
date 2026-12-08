@@ -1126,6 +1126,21 @@ impl Space {
         &self.log
     }
 
+    /// These rooms first on their monitor's line, in this order, the others
+    /// after them as they were: the session restored puts its rooms back in
+    /// their places whatever order their windows came in.
+    pub fn order_rooms(&mut self, monitor: MonitorId, first: &[RoomId]) {
+        let Some(m) = self.monitors.iter().position(|x| x.id == monitor) else { return };
+        let active = self.monitors[m].rooms.get(self.monitors[m].active).copied();
+        let line = &self.monitors[m].rooms;
+        let mut ordered: Vec<RoomId> = first.iter().copied().filter(|r| line.contains(r)).collect();
+        ordered.extend(line.iter().copied().filter(|r| !first.contains(r)));
+        let mon = &mut self.monitors[m];
+        mon.rooms = ordered;
+        mon.active = active.and_then(|a| mon.rooms.iter().position(|r| *r == a)).unwrap_or(0);
+        self.tidy();
+    }
+
     /// Rooms as niri keeps them: every line ends in one empty room, and an
     /// empty room nobody named and nobody is looking at goes.
     fn tidy(&mut self) {

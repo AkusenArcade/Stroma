@@ -28,6 +28,7 @@ pub struct Config {
     pub input: Input,
     pub hot_corners: HotCorners,
     pub permissions: Permissions,
+    pub session: Session,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -304,6 +305,70 @@ pub struct ProgramPolicy {
 }
 
 pub use stroma_ipc::Power;
+
+/// `[session]`: `restore = true` starts again, at the next session, the
+/// programs whose windows were open, each window back in its room (or on
+/// its monitor), floating at its size, its column as wide, fullscreen. The
+/// windows are written down in `$XDG_STATE_HOME/stroma/session.toml` a few
+/// seconds after they last changed.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Session {
+    pub restore: bool,
+}
+
+/// The windows of the last session (`session.toml`), Stroma's to write.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Saved {
+    #[serde(rename = "window")]
+    pub windows: Vec<SavedWindow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct SavedWindow {
+    pub app_id: String,
+    pub title: String,
+    /// How its program was started, when no desktop entry starts it: its
+    /// command line, word by word.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    pub monitor: String,
+    /// Its room's place in its monitor's line, from 0, and its name if it
+    /// was declared.
+    pub room: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_name: Option<String>,
+    pub floating: bool,
+    /// Logical units.
+    pub size: [f64; 2],
+    /// A tiled window's column width, as a share of its screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    pub fullscreen: bool,
+}
+
+impl Saved {
+    pub fn path() -> Option<PathBuf> {
+        Some(Allowed::path()?.with_file_name("session.toml"))
+    }
+
+    pub fn load(path: &Path) -> Saved {
+        std::fs::read_to_string(path).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut text = String::from("# The windows of the last session, for `[session] restore` (Stroma's to write).\n");
+        text.push_str(&toml::to_string(self).map_err(|e| e.to_string())?);
+        let tmp = path.with_extension("toml.new");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+}
 
 /// The programs allowed for good from the dialog (ALWAYS), by path, in
 /// `$XDG_STATE_HOME/stroma/allowed.toml`: Stroma's to write, apart from the

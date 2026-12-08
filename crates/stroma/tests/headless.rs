@@ -3661,3 +3661,69 @@ fn a_shell_named_in_the_config_is_not_asked() {
     let mut grim = s.grim(&s.dir.join("shell.png"));
     assert!(ended(&mut grim, 5).expect("grim not held").success(), "{}", s.log());
 }
+
+// ---- The session restored (crate::restore) --------------------------------------
+
+/// With `[session] restore`, the windows are written down once they rest;
+/// the next Stroma starts their programs again (by their desktop entries)
+/// and each window comes back where it was: a tiled one in the second
+/// room of its monitor, a floating one at its size. The first Stroma ends
+/// with its programs closed all at once, as a session does: what it wrote
+/// down while they rested is kept.
+#[test]
+fn the_session_comes_back_where_it_was() {
+    let home = std::env::temp_dir().join(format!("stroma-test-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let client = env!("CARGO_BIN_EXE_stroma-test-client");
+    for (id, colour) in [("rest.a", "4060c0"), ("rest.b", "c06040")] {
+        std::fs::write(apps.join(format!("{id}.desktop")), format!("[Desktop Entry]\nType=Application\nName={id}\nExec={client} --app-id {id} --colour {colour}\n")).unwrap();
+    }
+    let config = "[session]\nrestore = true\n\n[[rule]]\napp-id = \"^rest\\\\.b$\"\nfloating = true\nsize = [400, 300]\n";
+    let room_place = |s: &Stroma, room: u64| s.monitors().iter().find_map(|m| m.rooms.iter().position(|r| *r == room)).unwrap();
+    {
+        CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+        let mut s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+        // rest.b floats in the first room and keeps it; rest.a goes on to
+        // the second.
+        s.client(&["--app-id", "rest.b", "--colour", "c06040"]);
+        s.settle();
+        s.client(&["--app-id", "rest.a", "--colour", "4060c0"]);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !s.windows().iter().any(|w| w.app_id.as_deref() == Some("rest.a") && w.focused) {
+            assert!(Instant::now() < until, "rest.a never focused");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s.act(Action::TakeToRoom(2));
+        s.settle();
+        let a = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("rest.a")).unwrap();
+        assert_eq!(room_place(&s, a.room), 1, "rest.a in the second room");
+        let saved = home.join(".local/state/stroma/session.toml");
+        let until = Instant::now() + Duration::from_secs(8);
+        while !std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("rest.a") && t.contains("rest.b")) {
+            assert!(Instant::now() < until, "never written down:\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+    let s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+    let until = Instant::now() + Duration::from_secs(10);
+    let both = loop {
+        let w = s.windows();
+        if ["rest.a", "rest.b"].iter().all(|id| w.iter().any(|x| x.app_id.as_deref() == Some(*id))) {
+            break w;
+        }
+        assert!(Instant::now() < until, "not started again:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    s.settle();
+    let a = both.iter().find(|w| w.app_id.as_deref() == Some("rest.a")).unwrap();
+    let b = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("rest.b")).unwrap();
+    assert_eq!(room_place(&s, a.room), 1, "rest.a back in the second room");
+    assert_eq!(room_place(&s, b.room), 0, "rest.b back in the first");
+    assert!(b.floating, "rest.b floating again");
+    assert_eq!((b.place[2].round(), b.place[3].round()), (400.0, 300.0), "at its size");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&home);
+}

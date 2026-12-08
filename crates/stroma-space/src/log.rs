@@ -24,6 +24,9 @@ pub enum Change {
 #[derive(Debug, Default)]
 pub struct Log {
     done: Vec<Vec<Change>>,
+    /// Transactions recorded since the start, undone ones too: what
+    /// changed, for whoever watches (the session written down).
+    recorded: u64,
 }
 
 impl Log {
@@ -38,9 +41,16 @@ impl Log {
             self.done.remove(0);
         }
         self.done.push(changes);
+        self.recorded += 1;
+    }
+
+    /// Transactions recorded since the start.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
     }
 
     pub(crate) fn pop(&mut self) -> Option<Vec<Change>> {
+        self.recorded += 1;
         self.done.pop()
     }
 

@@ -242,6 +242,8 @@ pub struct App {
     pub protocols: crate::protocols::Protocols,
     /// Programs' questions: capture and input (crate::permissions).
     pub permissions: crate::permissions::Permissions,
+    /// The session written down and started again (crate::restore).
+    pub restore: crate::restore::Restore,
     pub lock: crate::lock::Lock,
     pub effects: crate::effects::Effects,
     pub output_management: crate::output_management::OutputManagement,
@@ -423,6 +425,7 @@ impl App {
             rendered_tx: None,
             subscribers: Default::default(),
             permissions: Default::default(),
+            restore: Default::default(),
             popups: Default::default(),
             protocols,
             lock,
@@ -739,6 +742,15 @@ impl App {
             width = width.or(r.width);
             fullscreen = fullscreen.or(r.fullscreen);
         }
+        // A window of a program started again with the session: where its
+        // window was, over what the rules say.
+        let back = if parent { None } else { self.coming_back(&app_id) };
+        if let Some(b) = &back {
+            floating = Some(b.floating);
+            size = b.size.map(|s| [s.w, s.h]).or(size);
+            width = b.width.or(width);
+            fullscreen = if b.fullscreen { Some(true) } else { fullscreen };
+        }
         let (min, max) = self.windows[&id].toplevel.limits();
         let fixed = max.0 > 0 && max.1 > 0 && min == max;
         let floating = floating.unwrap_or(parent || fixed);
@@ -748,6 +760,7 @@ impl App {
             let m = self.space.monitors().iter().find(|m| m.name == name)?.id;
             self.space.active_room(m)
         });
+        let room = back.as_ref().and_then(|b| b.room).or(room);
         // A new window opens on the head the pointer is on.
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
@@ -790,6 +803,9 @@ impl App {
         if fullscreen == Some(true) {
             let surface = root.clone();
             self.set_fullscreen(&surface, true);
+        }
+        if let Some(b) = &back {
+            self.rooms_in_order(&b.monitor);
         }
         self.order();
         self.arrange();
@@ -1170,6 +1186,7 @@ impl App {
     /// Every window to where the space puts it, seen through its head's
     /// camera, around that head's origin in the scene of windows.
     pub fn arrange(&mut self) {
+        self.session_touched();
         // Each head: its monitor, its camera's corner, its origin in the
         // scene of windows, its corner in the layout.
         type View = (stroma_space::MonitorId, Point, (f32, f32), (i32, i32));

@@ -38,6 +38,7 @@ mod portal;
 mod presentation;
 mod protocols;
 mod remote;
+mod restore;
 mod resize;
 mod scene;
 mod scratchpad;
@@ -247,9 +248,11 @@ fn run(o: Options) -> Result<(), String> {
     if (o.session && !headless) || std::env::var_os("STROMA_ARRIVAL").is_some() {
         app.begin_arrival();
     }
-    for cmd in startup {
-        app.spawn(&cmd);
+    for cmd in &startup {
+        app.spawn(cmd);
     }
+    // The last session's programs, after startup's (crate::restore).
+    app.restore_session(&startup);
 
     // Asleep until a client, the compositor around or a due frame wakes it:
     // at rest, no wake-ups at all.

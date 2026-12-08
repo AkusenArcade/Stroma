@@ -725,3 +725,22 @@ fn a_dwindle_cut_is_moved_by_the_edge_over_it() {
     s.move_dwindle_cut(&first, first.region.x + first.region.w * 2.0);
     assert!(placed(&s, 2).rect.w >= first.region.w * 0.09);
 }
+
+#[test]
+fn rooms_are_put_back_in_order() {
+    let (mut s, m) = space();
+    // Three windows in three rooms, as a session restored brings them, out
+    // of order.
+    s.open(1);
+    let line = s.monitors()[0].rooms.clone();
+    s.open_in(2, line[1]);
+    let line = s.monitors()[0].rooms.clone();
+    s.open_in(3, line[2]);
+    let line = s.monitors()[0].rooms.clone();
+    let (a, b, c) = (line[0], line[1], line[2]);
+    s.order_rooms(m, &[c, a]);
+    let now = s.monitors()[0].rooms.clone();
+    assert_eq!(&now[..3], &[c, a, b], "the given first, the rest after as they were");
+    assert!(s.rooms[&now[3]].is_empty(), "the line still ends in its empty room");
+    assert_eq!(order(&s, now[0]), vec![3]);
+}
