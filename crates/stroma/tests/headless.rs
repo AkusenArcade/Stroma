@@ -2204,6 +2204,37 @@ fn the_scratchpads_lens_bends_the_wallpaper() {
     assert!(coloured * 4 > all, "the stripes under the lens's rim not bent: {coloured} of {all} coloured");
 }
 
+/// A see-through window on the scratchpad has what is behind it frosted,
+/// as any other has (Akusen, 2026-12-09: "le finestre quando finiscono
+/// nello scratchpad perdono il frost dietro"): over stripes, the stripes'
+/// edges are soft through the window, where seen straight through they
+/// step at once (a step of 70 between two pixels before, 6 after).
+#[test]
+fn a_see_through_window_on_the_scratchpad_frosts_what_is_behind() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[scratchpad]\nglass = \"lens\"\n\n[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n".into()));
+    let mut s = Stroma::start();
+    let _wall = s.client(&["--wallpaper", "--stripes", "96"]);
+    s.settle();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    let id = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    let place = s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let shot = s.dir.join("pad-frost.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let p = image::open(&shot).unwrap().to_rgb8();
+    // Along a row in the window's middle, away from its edges.
+    let y = (place[1] + place[3] / 2.0) as u32;
+    let (from, to) = ((place[0] + place[2] * 0.3) as u32, (place[0] + place[2] * 0.7) as u32);
+    let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+    let step = (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap();
+    assert!(step < 30, "the stripes seen straight through the window: a step of {step}");
+}
+
 /// The pointer moved into a screen's top left corner opens the overview;
 /// told again where it is there, nothing more happens; Escape leaves.
 #[test]

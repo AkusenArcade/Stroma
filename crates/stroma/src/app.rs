@@ -2570,6 +2570,32 @@ impl App {
             };
             let cut = [cut[0].max(0.0), cut[1].max(0.0), cut[2].min(w), cut[3].min(h)];
             if cut[0] < cut[2] && cut[1] < cut[3] {
+                // What is behind a see-through window on the scratchpad
+                // frosted too, as behind any other (Akusen, 2026-12-09):
+                // the plate and what it shows, cut where the windows are.
+                if std::env::var_os("STROMA_NO_GLASS").is_none() {
+                    let (sigma, filter) = self.shell_glass();
+                    let mut any = false;
+                    for id in &self.see_through {
+                        let Some(win) = self.windows.get(id).filter(|w| w.mapped && pad_windows.contains(&w.frame.node)) else { continue };
+                        if self.head_of_window(*id) != head {
+                            continue;
+                        }
+                        let Some(e) = self.scene.extent(win.frame.node) else { continue };
+                        let r = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
+                        let before = list.images.len();
+                        crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f41_0000_0000 | id);
+                        if list.images.len() > before
+                            && let Some(frost) = list.images.last_mut()
+                        {
+                            frost.clip = cut;
+                            any = true;
+                        }
+                    }
+                    if any {
+                        list.split();
+                    }
+                }
                 let others: std::collections::HashSet<NodeId> = self.stacked.iter().copied().filter(|n| !pad_windows.contains(n)).collect();
                 let mut part = self.scene.draw_list_without(1.0, &others).shifted(o.0, o.1);
                 cut_to(&mut part, cut);
