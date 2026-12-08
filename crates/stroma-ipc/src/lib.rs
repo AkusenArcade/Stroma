@@ -320,11 +320,26 @@ pub enum Request {
     /// recording (`STROMA_RECORD`).
     Input(Input),
     /// The answer to a program's question ([`Event::Permissions`]). Taken
-    /// only from the shell (a process under Bioma's) or Stroma's own dialog:
+    /// only from the shell (Bioma, or what `[permissions] shell` names) or Stroma's own dialog:
     /// a program cannot answer for itself.
     AnswerPermission { id: u64, answer: PermissionAnswer },
     /// The shell has shown this question: Stroma does not draw its own.
     ShowingPermission(u64),
+    /// The shell shows what is being chosen to share ([`Event::Picking`]):
+    /// the overview's own field goes.
+    ShowingPick,
+    /// Nothing is shared: the choice cancelled, the overview left.
+    CancelPick,
+}
+
+/// A program waiting for a source to share, chosen in the overview.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PickAsk {
+    /// Its app id, as the portal gives it ("" when it has none).
+    pub app_id: String,
+    /// What it takes: whole monitors (and rooms), windows.
+    pub monitors: bool,
+    pub windows: bool,
 }
 
 /// What a program may do only once allowed (`[permissions]`).
@@ -525,6 +540,8 @@ pub enum Event {
     /// them (and says so, [`Request::ShowingPermission`]) and answers
     /// ([`Request::AnswerPermission`]).
     Permissions(Vec<PermissionAsk>),
+    /// A source being chosen to share in the overview, or none.
+    Picking(Option<PickAsk>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

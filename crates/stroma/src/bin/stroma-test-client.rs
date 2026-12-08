@@ -350,6 +350,11 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, Clien
         match event {
             wl_keyboard::Event::Enter { surface, .. } if ours(&surface) => println!("keys"),
             wl_keyboard::Event::Leave { surface, .. } if ours(&surface) => println!("keys gone"),
+            // Each key it is given, evdev's code (`key 30 pressed`).
+            wl_keyboard::Event::Key { key, state, .. } => {
+                let pressed = matches!(state, smithay_client_toolkit::reexports::client::WEnum::Value(wl_keyboard::KeyState::Pressed));
+                println!("key {key} {}", if pressed { "pressed" } else { "released" });
+            }
             _ => {}
         }
     }

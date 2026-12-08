@@ -706,6 +706,37 @@ Stroma instead of niri/Umbriel, and the first public test package.
   unasked). Bioma's Settings → Stroma → PERMISSIONS lists `allowed.toml`
   and takes a line out (FORGET); Stroma reads the file again when it
   changes.
+- Progress (2026-12-08): **RemoteDesktop** (`crate::remote`,
+  impl.portal.RemoteDesktop version 2, `dist/` files updated): its Start
+  asks the `input` question (the app id for a name; a program without one
+  is asked every time, ALWAYS never kept for it), then, when it selected
+  sources too, the overview's picker as a cast's. Allowed, its input goes
+  in through the Notify calls (relative and absolute pointer, buttons,
+  wheel, evdev keys, keysyms on Stroma's keymap with Shift when the second
+  level gives them, touch; stream coordinates mapped onto its source) and
+  through `ConnectToEIS`: Smithay's `EiInput` (feature `backend_libei`), a
+  seat with a keyboard of Stroma's keymap, a pointer, an absolute pointer
+  and touch over the monitors, as selected. Denied, Start is cancelled
+  and ConnectToEIS refused. Headless test with a reis sender: nothing
+  before the answer, keys through the portal and through libei, a second
+  session denied. To serve it in his session the portal file must be
+  installed again (`sudo install -Dm644 dist/stroma.portal
+  /usr/share/xdg-desktop-portal/portals/stroma.portal`) and
+  `dist/stroma-portals.conf` copied to `~/.config/xdg-desktop-portal/`.
+  Not yet tried with a real program (Deskflow, RustDesk).
+- Progress (2026-12-08): **the picker with Bioma** (his choice: the
+  overview stays where the source is chosen, Bioma draws who asks). The
+  event stream tells `picking` (app id, monitors, windows); the shell says
+  `showing-pick` and the overview's own field goes; `cancel-pick` shares
+  nothing and leaves the overview. Bioma's SHARE cell lets presses through
+  to the overview under it. Checked end to end on a private bus (a press
+  on a room's plate chose it; CANCEL cancelled the Start).
+- **Other shells** (Akusen, 2026-12-08: Stroma works with any shell):
+  `[permissions] shell = [...]` names the shell's programs (by name, path
+  or the name they run as); they and what they start never ask, and only
+  they answer the questions and show them and the choice. Bioma is one
+  without being named. With no shell at all, Stroma's own dialog and
+  field do it; the protocol is the event stream's, for any shell.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

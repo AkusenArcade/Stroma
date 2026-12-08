@@ -1,6 +1,8 @@
 //! Stroma's own xdg-desktop-portal backend: GlobalShortcuts (a program's
 //! shortcuts heard whatever has the focus: OBS's, a call's push-to-talk;
-//! crate::shortcuts) and ScreenCast
+//! crate::shortcuts), RemoteDesktop (a program that types and moves the
+//! pointer, asked first as any program is, crate::permissions; through the
+//! portal's calls or a libei connection, crate::remote) and ScreenCast
 //! (`org.freedesktop.impl.portal.ScreenCast`, version 5), so what shares a
 //! screen or a window (OBS, a browser's call) is served by Stroma itself,
 //! its source chosen in Stroma's overview and its frames drawn by Stroma
@@ -31,6 +33,11 @@ pub const CURSOR_HIDDEN: u32 = 1;
 pub const CURSOR_EMBEDDED: u32 = 2;
 pub const CURSOR_METADATA: u32 = 4;
 
+/// What a remote desktop may drive, as the portal counts it.
+pub const KEYBOARD: u32 = 1;
+pub const POINTER: u32 = 2;
+pub const TOUCHSCREEN: u32 = 4;
+
 /// The answers the portal knows.
 pub const SUCCESS: u32 = 0;
 pub const CANCELLED: u32 = 1;
@@ -45,11 +52,13 @@ pub struct Selection {
     pub persist: u32,
     /// What a source chosen before was (`restore`'s own words).
     pub restore: Option<String>,
+    /// SelectSources was called: a remote desktop shares a screen too.
+    pub chosen: bool,
 }
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { types: MONITOR, cursor: CURSOR_HIDDEN, persist: 0, restore: None }
+        Selection { types: MONITOR, cursor: CURSOR_HIDDEN, persist: 0, restore: None, chosen: false }
     }
 }
 
@@ -64,9 +73,42 @@ pub struct Started {
     pub restore: String,
 }
 
+/// A remote desktop started: what it may drive, and the stream it shares
+/// when it chose a source too.
+#[derive(Clone, Debug)]
+pub struct RemoteStarted {
+    pub devices: u32,
+    pub stream: Option<Started>,
+}
+
+/// A remote desktop's input, as the portal's Notify calls give it:
+/// logical units, and stream coordinates within a stream's picture.
+#[derive(Clone, Copy, Debug)]
+pub enum Notify {
+    Motion { dx: f64, dy: f64 },
+    Absolute { stream: u32, x: f64, y: f64 },
+    Button { button: i32, pressed: bool },
+    Axis { dx: f64, dy: f64 },
+    /// 0 vertical, 1 horizontal; steps of a wheel.
+    AxisDiscrete { axis: u32, steps: i32 },
+    /// evdev's code.
+    Key { code: i32, pressed: bool },
+    Keysym { sym: i32, pressed: bool },
+    TouchDown { stream: u32, slot: u32, x: f64, y: f64 },
+    TouchMotion { stream: u32, slot: u32, x: f64, y: f64 },
+    TouchUp { slot: u32 },
+}
+
 /// A portal call, for Stroma's loop.
 pub enum Call {
     CreateSession { session: String, app_id: String },
+    /// A remote desktop's session: asked before it drives anything.
+    CreateRemote { session: String, app_id: String },
+    SelectDevices { session: String, devices: u32 },
+    StartRemote { session: String, reply: oneshot::Sender<Result<RemoteStarted, u32>> },
+    Notify { session: String, notify: Notify },
+    /// The client's end of a libei connection, once the session started.
+    ConnectEis { session: String, reply: oneshot::Sender<Result<std::os::fd::OwnedFd, String>> },
     SelectSources { session: String, selection: Selection },
     /// The source chosen (or restored), its stream started: answered once
     /// it has a node, or cancelled.
@@ -120,6 +162,7 @@ impl Portal {
                             .name(NAME)
                             .serve_at(PATH, ScreenCast { calls: calls.clone() })
                             .serve_at(PATH, GlobalShortcuts { calls: calls.clone() })
+                            .serve_at(PATH, RemoteDesktop { calls: calls.clone() })
                             .build()
                             .await
                     }
@@ -217,7 +260,7 @@ impl ScreenCast {
         _app_id: String,
         options: HashMap<String, OwnedVariant>,
     ) -> (u32, Results) {
-        let mut selection = Selection::default();
+        let mut selection = Selection { chosen: true, ..Selection::default() };
         if let Some(t) = number(&options, "types") {
             selection.types = t & (MONITOR | WINDOW);
             if selection.types == 0 {
@@ -264,13 +307,8 @@ impl ScreenCast {
         }
         match answer.await {
             Ok(Ok(s)) => {
-                let mut props = Results::new();
-                props.insert("source_type".into(), owned(Variant::from(s.source)));
-                props.insert("position".into(), owned(Variant::from(s.position)));
-                props.insert("size".into(), owned(Variant::from(s.size)));
-                let streams: Vec<(u32, Results)> = vec![(s.node, props)];
                 let mut results = Results::new();
-                results.insert("streams".into(), owned(Variant::from(streams)));
+                results.insert("streams".into(), owned(Variant::from(stream_results(&s))));
                 results.insert("persist_mode".into(), owned(Variant::from(2u32)));
                 results.insert("restore_data".into(), owned(Variant::from(("stroma".to_owned(), 1u32, Variant::from(s.restore)))));
                 (SUCCESS, results)
@@ -293,6 +331,152 @@ impl ScreenCast {
     #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         5
+    }
+}
+
+struct RemoteDesktop {
+    calls: smithay::reexports::calloop::channel::Sender<Call>,
+}
+
+/// A stream's properties as ScreenCast's Start says them.
+fn stream_results(s: &Started) -> Vec<(u32, Results)> {
+    let mut props = Results::new();
+    props.insert("source_type".into(), owned(Variant::from(s.source)));
+    props.insert("position".into(), owned(Variant::from(s.position)));
+    props.insert("size".into(), owned(Variant::from(s.size)));
+    vec![(s.node, props)]
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.RemoteDesktop")]
+impl RemoteDesktop {
+    async fn create_session(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _options: HashMap<String, OwnedVariant>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> (u32, Results) {
+        let session = session_handle.to_string();
+        if let Err(e) = server.at(&session_handle, Session { calls: self.calls.clone(), path: session.clone() }).await {
+            log::warn!("portal session {session}: {e}");
+            return (FAILED, Results::new());
+        }
+        let _ = self.calls.send(Call::CreateRemote { session: session.clone(), app_id });
+        let mut results = Results::new();
+        results.insert("session_id".into(), owned(Variant::from(session)));
+        (SUCCESS, results)
+    }
+
+    async fn select_devices(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        options: HashMap<String, OwnedVariant>,
+    ) -> (u32, Results) {
+        let devices = number(&options, "types").unwrap_or(KEYBOARD | POINTER) & (KEYBOARD | POINTER | TOUCHSCREEN);
+        let _ = self.calls.send(Call::SelectDevices { session: session_handle.to_string(), devices });
+        (SUCCESS, Results::new())
+    }
+
+    async fn start(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _parent_window: String,
+        _options: HashMap<String, OwnedVariant>,
+    ) -> (u32, Results) {
+        let (reply, answer) = oneshot::channel();
+        if self.calls.send(Call::StartRemote { session: session_handle.to_string(), reply }).is_err() {
+            return (FAILED, Results::new());
+        }
+        match answer.await {
+            Ok(Ok(r)) => {
+                let mut results = Results::new();
+                results.insert("devices".into(), owned(Variant::from(r.devices)));
+                results.insert("clipboard_enabled".into(), owned(Variant::from(false)));
+                if let Some(s) = &r.stream {
+                    results.insert("streams".into(), owned(Variant::from(stream_results(s))));
+                    results.insert("persist_mode".into(), owned(Variant::from(2u32)));
+                    results.insert("restore_data".into(), owned(Variant::from(("stroma".to_owned(), 1u32, Variant::from(s.restore.clone())))));
+                }
+                (SUCCESS, results)
+            }
+            Ok(Err(code)) => (code, Results::new()),
+            Err(_) => (CANCELLED, Results::new()),
+        }
+    }
+
+    async fn notify_pointer_motion(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, dx: f64, dy: f64) {
+        self.notify(session_handle, Notify::Motion { dx, dy });
+    }
+
+    async fn notify_pointer_motion_absolute(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, stream: u32, x: f64, y: f64) {
+        self.notify(session_handle, Notify::Absolute { stream, x, y });
+    }
+
+    async fn notify_pointer_button(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, button: i32, state: u32) {
+        self.notify(session_handle, Notify::Button { button, pressed: state != 0 });
+    }
+
+    async fn notify_pointer_axis(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, dx: f64, dy: f64) {
+        self.notify(session_handle, Notify::Axis { dx, dy });
+    }
+
+    async fn notify_pointer_axis_discrete(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, axis: u32, steps: i32) {
+        self.notify(session_handle, Notify::AxisDiscrete { axis, steps });
+    }
+
+    async fn notify_keyboard_keycode(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, keycode: i32, state: u32) {
+        self.notify(session_handle, Notify::Key { code: keycode, pressed: state != 0 });
+    }
+
+    async fn notify_keyboard_keysym(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, keysym: i32, state: u32) {
+        self.notify(session_handle, Notify::Keysym { sym: keysym, pressed: state != 0 });
+    }
+
+    async fn notify_touch_down(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, stream: u32, slot: u32, x: f64, y: f64) {
+        self.notify(session_handle, Notify::TouchDown { stream, slot, x, y });
+    }
+
+    async fn notify_touch_motion(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, stream: u32, slot: u32, x: f64, y: f64) {
+        self.notify(session_handle, Notify::TouchMotion { stream, slot, x, y });
+    }
+
+    async fn notify_touch_up(&self, session_handle: OwnedObjectPath, _options: HashMap<String, OwnedVariant>, slot: u32) {
+        self.notify(session_handle, Notify::TouchUp { slot });
+    }
+
+    /// The program's end of a libei connection to Stroma (version 2).
+    #[zbus(name = "ConnectToEIS")]
+    async fn connect_to_eis(&self, session_handle: OwnedObjectPath, _app_id: String, _options: HashMap<String, OwnedVariant>) -> zbus::fdo::Result<zbus::OwnedFd> {
+        let (reply, answer) = oneshot::channel();
+        if self.calls.send(Call::ConnectEis { session: session_handle.to_string(), reply }).is_err() {
+            return Err(zbus::fdo::Error::Failed("Stroma is not listening".into()));
+        }
+        match answer.await {
+            Ok(Ok(fd)) => Ok(fd.into()),
+            Ok(Err(e)) => Err(zbus::fdo::Error::AccessDenied(e)),
+            Err(_) => Err(zbus::fdo::Error::Failed("no answer".into())),
+        }
+    }
+
+    #[zbus(property)]
+    fn available_device_types(&self) -> u32 {
+        KEYBOARD | POINTER | TOUCHSCREEN
+    }
+
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        2
+    }
+}
+
+impl RemoteDesktop {
+    fn notify(&self, session: OwnedObjectPath, notify: Notify) {
+        let _ = self.calls.send(Call::Notify { session: session.to_string(), notify });
     }
 }
 

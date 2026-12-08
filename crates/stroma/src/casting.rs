@@ -22,13 +22,37 @@ use crate::{
 pub struct Session {
     pub app_id: String,
     pub selection: Selection,
+    /// A remote desktop's (crate::remote): what it may drive, whether it
+    /// was allowed, its libei connection.
+    pub remote: Option<crate::remote::Remote>,
 }
 
 /// A Start waiting to be answered: the source being chosen, or its stream
 /// waiting for its node.
 pub struct Pending {
     pub session: String,
-    pub reply: oneshot::Sender<Result<Started, u32>>,
+    pub reply: Reply,
+}
+
+/// How a Start is answered: ScreenCast's straight, a remote desktop's with
+/// what it may drive around the stream.
+pub struct Reply(Box<dyn FnOnce(Result<Started, u32>) -> bool>);
+
+impl Reply {
+    pub fn new(f: impl FnOnce(Result<Started, u32>) -> bool + 'static) -> Reply {
+        Reply(Box::new(f))
+    }
+
+    /// Err when nobody waits for it any more.
+    pub fn send(self, r: Result<Started, u32>) -> Result<(), ()> {
+        if (self.0)(r) { Ok(()) } else { Err(()) }
+    }
+}
+
+impl From<oneshot::Sender<Result<Started, u32>>> for Reply {
+    fn from(tx: oneshot::Sender<Result<Started, u32>>) -> Reply {
+        Reply::new(move |r| tx.send(r).is_ok())
+    }
 }
 
 /// Casting's own state in Stroma.
@@ -39,6 +63,9 @@ pub struct Casting {
     pub sessions: HashMap<String, Session>,
     /// Choosing a source in the overview, for this Start.
     pub picking: Option<Pending>,
+    /// The shell shows the choice (`showing-pick`): the overview's field
+    /// stays away.
+    pub pick_shown: bool,
     /// Starts answered once their stream has a node: by cast.
     waiting: HashMap<u64, (Pending, Started)>,
     next: u64,
@@ -62,7 +89,21 @@ impl App {
                     s.selection = selection;
                 }
             }
-            Call::Start { session, reply } => self.portal_start(session, reply),
+            Call::Start { session, reply } => self.portal_start(session, reply.into()),
+            Call::CreateRemote { session, app_id } => {
+                log::info!("portal: remote desktop {session} for {app_id:?}");
+                self.casting.sessions.insert(session, Session { app_id, remote: Some(crate::remote::Remote::default()), ..Session::default() });
+            }
+            Call::SelectDevices { session, devices } => {
+                if let Some(r) = self.casting.sessions.get_mut(&session).and_then(|s| s.remote.as_mut()) {
+                    r.devices = devices;
+                }
+            }
+            Call::StartRemote { session, reply } => self.remote_start(session, reply),
+            Call::Notify { session, notify } => self.remote_notify(&session, notify),
+            Call::ConnectEis { session, reply } => {
+                let _ = reply.send(self.connect_eis(&session));
+            }
             Call::BindShortcuts { session, shortcuts, reply, .. } => {
                 let bound = self.bind_shortcuts(session, shortcuts);
                 let _ = reply.send(bound);
@@ -73,7 +114,9 @@ impl App {
             Call::Close { session } => {
                 log::info!("portal: session {session} closed");
                 self.close_shortcuts(&session);
-                self.casting.sessions.remove(&session);
+                if let Some(s) = self.casting.sessions.remove(&session) {
+                    self.remote_closed(s);
+                }
                 if self.casting.picking.as_ref().is_some_and(|p| p.session == session) {
                     self.cancel_pick();
                 }
@@ -82,7 +125,7 @@ impl App {
         }
     }
 
-    fn portal_start(&mut self, session: String, reply: oneshot::Sender<Result<Started, u32>>) {
+    pub(crate) fn portal_start(&mut self, session: String, reply: Reply) {
         let Some(s) = self.casting.sessions.get(&session) else {
             let _ = reply.send(Err(portal::FAILED));
             return;
@@ -97,6 +140,7 @@ impl App {
         if let Some(old) = self.casting.picking.replace(pending) {
             let _ = old.reply.send(Err(portal::CANCELLED));
         }
+        self.casting.pick_shown = false;
         log::info!("portal: choose what to share in the overview");
         self.open_overview();
         self.backend.redraw();
@@ -117,6 +161,25 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// The choice under way, as the event stream tells it.
+    pub(crate) fn pick_record(&self) -> Option<stroma_ipc::PickAsk> {
+        let p = self.casting.picking.as_ref()?;
+        let s = self.casting.sessions.get(&p.session);
+        let types = s.map_or(portal::MONITOR, |s| s.selection.types);
+        Some(stroma_ipc::PickAsk { app_id: s.map(|s| s.app_id.clone()).unwrap_or_default(), monitors: types & portal::MONITOR != 0, windows: types & portal::WINDOW != 0 })
+    }
+
+    /// The shell's CANCEL: nothing shared, the overview left.
+    pub(crate) fn cancel_pick_asked(&mut self) {
+        if self.casting.picking.is_none() {
+            return;
+        }
+        if self.overview.open {
+            self.leave_overview(None, false);
+        }
+        self.cancel_pick();
     }
 
     /// Whether the overview is choosing a source, and which kinds it takes.

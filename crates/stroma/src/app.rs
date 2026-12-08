@@ -2195,7 +2195,8 @@ impl App {
     /// around asking. Headless (tests, benches) the socket is free.
     pub fn answer_peer(&mut self, request: Request, peer: Option<i32>) -> Answer {
         let free = matches!(self.backend, Backend::Headless(_));
-        let shell = peer.is_some_and(crate::permissions::under_shell);
+        let named = self.config.config().permissions.shell.clone();
+        let shell = peer.is_some_and(|p| crate::permissions::under_shell(p, &named));
         let may = |app: &mut App, power: stroma_ipc::Power| {
             free || shell || peer.is_some_and(|p| {
                 let path = std::fs::read_link(format!("/proc/{p}/exe")).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2210,6 +2211,7 @@ impl App {
                 Ok(Reply::Done)
             }
             Request::ShowingPermission(_) => Err("only the shell shows questions".into()),
+            Request::ShowingPick if !(free || shell) => Err("only the shell shows the choice".into()),
             Request::Input(_) if !may(self, stroma_ipc::Power::Input) => {
                 Err("input over the socket: only the shell, or a program `[permissions]` allows `input`".into())
             }
@@ -2267,6 +2269,17 @@ impl App {
             Request::AnswerPermission { id, answer } => self.answer_permission(id, answer).map(|()| Reply::Done),
             Request::ShowingPermission(id) => {
                 self.showing_permission(id);
+                Ok(Reply::Done)
+            }
+            Request::ShowingPick => {
+                if self.casting.picking.is_some() && !self.casting.pick_shown {
+                    self.casting.pick_shown = true;
+                    self.redraw_everywhere();
+                }
+                Ok(Reply::Done)
+            }
+            Request::CancelPick => {
+                self.cancel_pick_asked();
                 Ok(Reply::Done)
             }
         }

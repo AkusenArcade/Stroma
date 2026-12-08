@@ -235,11 +235,17 @@ impl HotCorners {
 /// as a device would (`input`: virtual keyboards and pointers, as wtype,
 /// wayvnc and lan-mouse do). Asked by a dialog the shell draws (Bioma), or
 /// Stroma's own; the shell and what it starts never ask. `programs` says it
-/// for one program, by its path (`/usr/bin/wayvnc`) or its name (`wayvnc`):
+/// for one program, by its path (`/usr/bin/wayvnc`) or its name (`wayvnc`).
+/// `shell` names the shell's programs, by name or path: they and what they
+/// start never ask, and only they answer the questions and show them in
+/// Stroma's place (the event stream's `permissions` and `picking`). Bioma
+/// (`bioma` on Genoma) is one without being named; any other shell is
+/// named here, and without one Stroma asks with its own dialog.
 ///
 /// ```toml
 /// [permissions]
 /// capture = "ask"
+/// shell = ["quickshell"]
 /// programs = { wayvnc = { capture = "allow", input = "allow" } }
 /// ```
 ///
@@ -250,13 +256,15 @@ impl HotCorners {
 pub struct Permissions {
     pub capture: Policy,
     pub input: Policy,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shell: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub programs: BTreeMap<String, ProgramPolicy>,
 }
 
 impl Default for Permissions {
     fn default() -> Permissions {
-        Permissions { capture: Policy::Ask, input: Policy::Ask, programs: BTreeMap::new() }
+        Permissions { capture: Policy::Ask, input: Policy::Ask, shell: Vec::new(), programs: BTreeMap::new() }
     }
 }
 

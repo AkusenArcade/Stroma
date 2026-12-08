@@ -36,3 +36,5 @@ x11rb = "0.13"
 [dev-dependencies]
 # Reading the portal's signals in the headless tests.
 futures-util = "0.3"
+# A libei sender in the headless tests (a remote desktop's connection).
+reis = "0.7"

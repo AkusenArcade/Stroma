@@ -2,9 +2,9 @@
 //! it copies the screen (`capture`: wlr-screencopy, as grim) or types and
 //! moves the pointer as a device would (`input`: virtual keyboards and
 //! pointers, as wtype, wayvnc, lan-mouse). The shell and everything it
-//! starts never ask (a process under Bioma's: its screenshots, its
-//! recordings); `[permissions]` in the configuration says it ahead for any
-//! program, and ALWAYS is kept by path in `allowed.toml`.
+//! starts never ask (its screenshots, its recordings): Bioma, and whatever
+//! `[permissions] shell` names, for any other shell; `[permissions]` says it
+//! ahead for any program, and ALWAYS is kept by path in `allowed.toml`.
 //!
 //! A question is open from a program's first try until it is answered or the
 //! program ends. Meanwhile what it asked waits: a capture's frame is not
@@ -57,12 +57,21 @@ pub enum Held {
     Frame(ZwlrScreencopyFrameV1),
     Input(Input),
     Key(InputEvent<VirtualKeyboardBackend>),
+    /// What follows the answer (a portal's Start): told whether it was yes.
+    Then(Box<dyn FnOnce(&mut App, bool)>),
+}
+
+/// Who asks: a program connected to Stroma, or one through the portal (the
+/// RemoteDesktop portal's session), known by its app id.
+pub enum Who {
+    Client(Client),
+    Portal { session: String },
 }
 
 pub struct Ask {
     pub id: u64,
     pub power: Power,
-    client: Client,
+    who: Who,
     pub pid: i32,
     pub path: String,
     opened: Instant,
@@ -72,16 +81,38 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// Still to be answered: its program runs, or it ended having typed or
-    /// moved something that still waits (wtype ends once it has typed).
-    fn open(&self, dh: &DisplayHandle) -> bool {
-        self.client.get_credentials(dh).is_ok() || self.held.iter().any(|h| matches!(h, Held::Input(_) | Held::Key(_)))
+    /// Still to be answered: its program runs (its portal session is
+    /// open), or it ended having typed or moved something that still waits
+    /// (wtype ends once it has typed).
+    fn open(&self, dh: &DisplayHandle, sessions: &HashMap<String, crate::casting::Session>) -> bool {
+        let alive = match &self.who {
+            Who::Client(c) => c.get_credentials(dh).is_ok(),
+            Who::Portal { session } => sessions.contains_key(session),
+        };
+        alive || self.held.iter().any(|h| matches!(h, Held::Input(_) | Held::Key(_)))
     }
 
+    /// Its name: the file name of what it runs, or the last word of its
+    /// app id (`com.rustdesk.RustDesk`: RustDesk).
     pub fn program(&self) -> String {
-        self.path.rsplit('/').next().unwrap_or(&self.path).to_owned()
+        match &self.who {
+            Who::Client(_) => self.path.rsplit('/').next().unwrap_or(&self.path).to_owned(),
+            Who::Portal { .. } if self.path == PORTAL => "A program".to_owned(),
+            Who::Portal { .. } => self.path.rsplit('.').next().unwrap_or(&self.path).to_owned(),
+        }
+    }
+
+    fn client_id(&self) -> Option<ClientId> {
+        match &self.who {
+            Who::Client(c) => Some(c.id()),
+            Who::Portal { .. } => None,
+        }
     }
 }
+
+/// What a portal program without an app id is called: answered once at a
+/// time, never for good (ALWAYS would let every such program through).
+const PORTAL: &str = "xdg-desktop-portal";
 
 /// What a program is answered now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +144,10 @@ fn exe(pid: i32) -> String {
 }
 
 /// Whether a process is the shell's or under it: Bioma runs as `bioma`
-/// (scripts/genoma, `exec -a`) on Genoma's runtime.
-pub fn under_shell(pid: i32) -> bool {
+/// (scripts/genoma, `exec -a`) on Genoma's runtime; another shell is one of
+/// `named` (`[permissions] shell`), by the name or the path of what it
+/// runs, or the name it runs as.
+pub fn under_shell(pid: i32, named: &[String]) -> bool {
     let mut p = pid;
     for _ in 0..64 {
         if p <= 1 {
@@ -122,8 +155,12 @@ pub fn under_shell(pid: i32) -> bool {
         }
         let argv0 = std::fs::read(format!("/proc/{p}/cmdline")).ok().and_then(|c| c.split(|b| *b == 0).next().map(|a| String::from_utf8_lossy(a).into_owned()));
         let runs = exe(p);
-        let named = argv0.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a)) == Some("bioma");
-        if named && runs.rsplit('/').next().is_some_and(|r| r.starts_with("genoma")) {
+        let called = argv0.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a));
+        if called == Some("bioma") && runs.rsplit('/').next().is_some_and(|r| r.starts_with("genoma")) {
+            return true;
+        }
+        let file = runs.rsplit('/').next().unwrap_or(&runs);
+        if named.iter().any(|n| n == &runs || n == file || Some(n.as_str()) == called) {
             return true;
         }
         let Some(parent) = std::fs::read_to_string(format!("/proc/{p}/stat")).ok().and_then(|s| {
@@ -180,7 +217,7 @@ impl App {
         }
         let pid = client.get_credentials(&self.server.handle).map_or(0, |c| c.pid);
         let path = exe(pid);
-        let decided = if pid > 0 && under_shell(pid) {
+        let decided = if pid > 0 && under_shell(pid, &self.config.config().permissions.shell) {
             Some(true)
         } else {
             match self.config.config().permissions.policy(&path, power) {
@@ -193,20 +230,38 @@ impl App {
             self.permissions.said.insert((id, power), yes);
             return if yes { May::Yes } else { May::No };
         }
-        if let Some(a) = self.permissions.asks.iter().find(|a| a.client.id() == id && a.power == power) {
+        if let Some(a) = self.permissions.asks.iter().find(|a| a.client_id().as_ref() == Some(&id) && a.power == power) {
             return May::Wait(a.id);
         }
+        log::info!("permissions: {path} (pid {pid}) asks for {power:?}");
+        May::Wait(self.open_question(Who::Client(client.clone()), power, pid, path))
+    }
+
+    /// A program through the RemoteDesktop portal, by its app id: asked at
+    /// each Start unless allowed ahead (`[permissions]`, ALWAYS).
+    pub fn may_portal(&mut self, session: &str, app_id: &str, power: Power) -> May {
+        let path = if app_id.is_empty() { PORTAL.to_owned() } else { app_id.to_owned() };
+        match self.config.config().permissions.policy(&path, power) {
+            Policy::Allow => return May::Yes,
+            Policy::Deny => return May::No,
+            Policy::Ask if path != PORTAL && self.permissions.allowed().has(&path, power) => return May::Yes,
+            Policy::Ask => {}
+        }
+        log::info!("permissions: {path} asks through the portal for {power:?}");
+        May::Wait(self.open_question(Who::Portal { session: session.to_owned() }, power, 0, path))
+    }
+
+    fn open_question(&mut self, who: Who, power: Power, pid: i32, path: String) -> u64 {
         self.permissions.next += 1;
         let n = self.permissions.next;
-        log::info!("permissions: {path} (pid {pid}) asks for {power:?}");
-        self.permissions.asks.push(Ask { id: n, power, client: client.clone(), pid, path, opened: Instant::now(), shown: false, held: Vec::new() });
+        self.permissions.asks.push(Ask { id: n, power, who, pid, path, opened: Instant::now(), shown: false, held: Vec::new() });
         // Not shown by the shell in time: Stroma's own.
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(SHELL_WAIT);
         let _ = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
             app.own_question();
             smithay::reexports::calloop::timer::TimeoutAction::Drop
         });
-        May::Wait(n)
+        n
     }
 
     /// What a program asked, kept until its question is answered.
@@ -237,8 +292,10 @@ impl App {
         let ask = self.permissions.asks.remove(i);
         let yes = answer != PermissionAnswer::Deny;
         log::info!("permissions: {} {:?}: {answer:?}", ask.path, ask.power);
-        self.permissions.said.insert((ask.client.id(), ask.power), yes);
-        if answer == PermissionAnswer::Always {
+        if let Some(id) = ask.client_id() {
+            self.permissions.said.insert((id, ask.power), yes);
+        }
+        if answer == PermissionAnswer::Always && ask.path != PORTAL {
             let path = ask.path.clone();
             self.permissions.allowed().add(&path, ask.power);
             if let Some((file, a, at)) = &mut self.permissions.allowed {
@@ -255,6 +312,7 @@ impl App {
                 Held::Frame(f) => f.failed(),
                 Held::Input(i) if yes => self.input(i),
                 Held::Key(k) if yes => self.virtual_key(k),
+                Held::Then(then) => then(self, yes),
                 _ => {}
             }
         }
@@ -281,7 +339,8 @@ impl App {
     pub fn forget_ended_questions(&mut self) {
         let dh: DisplayHandle = self.server.handle.clone();
         let before = self.permissions.asks.len();
-        self.permissions.asks.retain(|a| a.open(&dh));
+        let sessions = &self.casting.sessions;
+        self.permissions.asks.retain(|a| a.open(&dh, sessions));
         self.permissions.said.retain(|(id, _), _| dh.backend_handle().get_client_credentials(id.clone()).is_ok());
         if self.permissions.asks.len() != before {
             if self.permissions.own.is_some_and(|o| !self.permissions.asks.iter().any(|a| a.id == o)) {
@@ -309,7 +368,8 @@ impl App {
 
     fn forget_ended_questions_quietly(&mut self) {
         let dh: DisplayHandle = self.server.handle.clone();
-        self.permissions.asks.retain(|a| a.open(&dh));
+        let sessions = &self.casting.sessions;
+        self.permissions.asks.retain(|a| a.open(&dh, sessions));
     }
 
     pub(crate) fn redraw_everywhere(&mut self) {

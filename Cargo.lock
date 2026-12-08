@@ -2274,6 +2274,7 @@ dependencies = [
  "libc",
  "log",
  "pipewire",
+ "reis",
  "rustix 1.1.6",
  "serde_json",
  "smithay",

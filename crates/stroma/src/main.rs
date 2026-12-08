@@ -37,6 +37,7 @@ mod popups;
 mod portal;
 mod presentation;
 mod protocols;
+mod remote;
 mod resize;
 mod scene;
 mod scratchpad;

@@ -618,6 +618,7 @@ struct Seen {
     keyboard: Option<stroma_ipc::Keyboard>,
     gap: Option<f64>,
     permissions: Vec<stroma_ipc::PermissionAsk>,
+    picking: Option<stroma_ipc::PickAsk>,
 }
 
 impl Seen {
@@ -633,6 +634,7 @@ impl Seen {
                 Ok(Event::Keyboard(k)) => self.keyboard = Some(k),
                 Ok(Event::Layout { gap }) => self.gap = Some(gap),
                 Ok(Event::Permissions(p)) => self.permissions = p,
+                Ok(Event::Picking(p)) => self.picking = p,
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -3462,4 +3464,200 @@ fn a_virtual_pointer_waits_and_its_movements_go_in_once_allowed() {
         assert!(Instant::now() < until, "the held movement went in and moved the focus");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+// ---- Remote desktop (crate::remote) --------------------------------------------
+
+/// A libei sender on `fd`: binds the keyboard it is offered and, once its
+/// device is resumed, presses and lets go of `code`.
+fn ei_type(fd: std::os::fd::OwnedFd, code: u32) {
+    use reis::{PendingRequestResult, ei};
+    let context = ei::Context::new(UnixStream::from(fd)).unwrap();
+    let handshake = context.handshake();
+    let _ = (&handshake, context.flush());
+    let mut keyboards: std::collections::HashMap<ei::Device, Option<ei::Keyboard>> = Default::default();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < until, "the libei device never came");
+        let _ = context.read();
+        while let Some(PendingRequestResult::Request(event)) = context.pending_event() {
+            match event {
+                ei::Event::Handshake(h, ei::handshake::Event::HandshakeVersion { .. }) => {
+                    h.handshake_version(1);
+                    h.name("stroma-test");
+                    h.context_type(ei::handshake::ContextType::Sender);
+                    for (i, v) in [("ei_callback", 1), ("ei_connection", 1), ("ei_seat", 1), ("ei_device", 1), ("ei_pingpong", 1), ("ei_keyboard", 1)] {
+                        h.interface_version(i, v);
+                    }
+                    h.finish();
+                }
+                ei::Event::Connection(_, ei::connection::Event::Ping { ping }) => ping.done(0),
+                ei::Event::Seat(seat, ei::seat::Event::Capability { mask, interface }) if interface == "ei_keyboard" => seat.bind(mask),
+                ei::Event::Seat(_, ei::seat::Event::Device { device }) => {
+                    keyboards.insert(device, None);
+                }
+                ei::Event::Device(device, ei::device::Event::Interface { object }) => {
+                    if let Some(k) = object.downcast::<ei::Keyboard>() {
+                        keyboards.insert(device, Some(k));
+                    }
+                }
+                ei::Event::Device(device, ei::device::Event::Resumed { serial }) => {
+                    if let Some(Some(k)) = keyboards.get(&device) {
+                        device.start_emulating(serial, 1);
+                        k.key(code, ei::keyboard::KeyState::Press);
+                        device.frame(serial, 1);
+                        k.key(code, ei::keyboard::KeyState::Released);
+                        device.frame(serial, 2);
+                        device.stop_emulating(serial);
+                        let _ = context.flush();
+                        std::thread::sleep(Duration::from_millis(200));
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = context.flush();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A remote desktop asks before it drives anything (crate::permissions);
+/// allowed, its keys reach the focused window through the portal's calls
+/// and through its own libei connection. Needs dbus-daemon.
+#[test]
+fn a_remote_desktop_asks_then_types_through_the_portal_and_libei() {
+    use std::collections::HashMap;
+    use zbus::{OwnedVariant, Variant};
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    CONFIG.with(|c| *c.borrow_mut() = Some(ASK.to_owned()));
+    let mut s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref())], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = s.client(&["--app-id", "typed.here"]);
+    typed.wait_for("keys", Duration::from_secs(5));
+    let events = s.events();
+    let mut seen = Seen::default();
+    let addr = bus.address.clone();
+    let conn = zbus::block_on(zbus::connection::Builder::address(addr.as_str()).build()).unwrap();
+    let path = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/session/1_1/r").unwrap();
+    let handle = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/r").unwrap();
+    let (dest, at, iface) = ("org.freedesktop.impl.portal.desktop.stroma", "/org/freedesktop/portal/desktop", "org.freedesktop.impl.portal.RemoteDesktop");
+    let none: HashMap<&str, Variant> = HashMap::new();
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, "org.example.Remote", &none))).unwrap();
+    let mut devices: HashMap<&str, Variant> = HashMap::new();
+    devices.insert("types", Variant::from(1u32));
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "SelectDevices", &(&handle, &path, "org.example.Remote", &devices))).unwrap();
+    // Before it is allowed, its keys go nowhere.
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "NotifyKeyboardKeycode", &(&path, &none, 30i32, 1u32))).unwrap();
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "NotifyKeyboardKeycode", &(&path, &none, 30i32, 0u32))).unwrap();
+    let starting = {
+        let (conn, path, handle) = (conn.clone(), path.to_owned(), handle.to_owned());
+        std::thread::spawn(move || {
+            let none: HashMap<&str, Variant> = HashMap::new();
+            let reply = zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &path, "org.example.Remote", "", &none))).unwrap();
+            let (code, results): (u32, HashMap<String, OwnedVariant>) = reply.body().deserialize().unwrap();
+            (code, results.get("devices").and_then(|v| u32::try_from(v).ok()))
+        })
+    };
+    seen.until(&events, "the remote desktop's question", |s| s.permissions.iter().any(|q| q.power == stroma_ipc::Power::Input));
+    let q = seen.permissions[0].clone();
+    assert_eq!((q.program.as_str(), q.path.as_str()), ("Remote", "org.example.Remote"));
+    s.ask(Request::ShowingPermission(q.id));
+    s.ask(Request::AnswerPermission { id: q.id, answer: stroma_ipc::PermissionAnswer::Once });
+    assert_eq!(starting.join().unwrap(), (0, Some(1)), "Start answered: the keyboard");
+    assert!(!typed.said("key 30"), "nothing typed before it was allowed");
+    // Through the portal's calls.
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "NotifyKeyboardKeycode", &(&path, &none, 32i32, 1u32))).unwrap();
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "NotifyKeyboardKeycode", &(&path, &none, 32i32, 0u32))).unwrap();
+    typed.wait_for("key 32 pressed", Duration::from_secs(5));
+    typed.wait_for("key 32 released", Duration::from_secs(5));
+    // Through its libei connection.
+    let reply = zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "ConnectToEIS", &(&path, "org.example.Remote", &none))).unwrap();
+    let fd: zbus::OwnedFd = reply.body().deserialize().unwrap();
+    ei_type(std::os::fd::OwnedFd::from(fd), 33);
+    typed.wait_for("key 33 pressed", Duration::from_secs(5));
+    typed.wait_for("key 33 released", Duration::from_secs(5));
+    // Another, denied: its Start cancelled, no libei connection.
+    let other = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/session/1_1/denied").unwrap();
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &other, "org.example.Remote", &none))).unwrap();
+    let starting = {
+        let (conn, other, handle) = (conn.clone(), other.to_owned(), handle.to_owned());
+        std::thread::spawn(move || {
+            let none: HashMap<&str, Variant> = HashMap::new();
+            let reply = zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &other, "org.example.Remote", "", &none))).unwrap();
+            reply.body().deserialize::<(u32, HashMap<String, OwnedVariant>)>().unwrap().0
+        })
+    };
+    seen.until(&events, "the second question", |s| s.permissions.iter().any(|p| p.id != q.id));
+    let id = seen.permissions.iter().find(|p| p.id != q.id).unwrap().id;
+    s.ask(Request::AnswerPermission { id, answer: stroma_ipc::PermissionAnswer::Deny });
+    assert_eq!(starting.join().unwrap(), 1, "Start cancelled");
+    let refused = zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "ConnectToEIS", &(&other, "org.example.Remote", &none)));
+    assert!(refused.is_err(), "no libei for a session denied");
+}
+
+/// What is chosen to share is told to the shell; shown by it, the
+/// overview's own field goes; its CANCEL cancels the program's Start and
+/// leaves the overview. Needs dbus-daemon.
+#[test]
+fn the_shell_shows_and_cancels_what_is_chosen_to_share() {
+    use std::collections::HashMap;
+    use zbus::{OwnedVariant, Variant};
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let s = Stroma::start_full(&[("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref())], "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let events = s.events();
+    let mut seen = Seen::default();
+    let conn = zbus::block_on(zbus::connection::Builder::address(bus.address.as_str()).build()).unwrap();
+    let path = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/session/1_1/p").unwrap();
+    let handle = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/p").unwrap();
+    let (dest, at, iface) = ("org.freedesktop.impl.portal.desktop.stroma", "/org/freedesktop/portal/desktop", "org.freedesktop.impl.portal.ScreenCast");
+    let none: HashMap<&str, Variant> = HashMap::new();
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, "com.obsproject.Studio", &none))).unwrap();
+    let mut options: HashMap<&str, Variant> = HashMap::new();
+    options.insert("types", Variant::from(3u32));
+    zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "SelectSources", &(&handle, &path, "com.obsproject.Studio", &options))).unwrap();
+    let starting = {
+        let (conn, path, handle) = (conn.clone(), path.to_owned(), handle.to_owned());
+        std::thread::spawn(move || {
+            let none: HashMap<&str, Variant> = HashMap::new();
+            let reply = zbus::block_on(conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &path, "com.obsproject.Studio", "", &none))).unwrap();
+            reply.body().deserialize::<(u32, HashMap<String, OwnedVariant>)>().unwrap().0
+        })
+    };
+    seen.until(&events, "the choice told", |s| s.picking.is_some());
+    let p = seen.picking.clone().unwrap();
+    assert_eq!((p.app_id.as_str(), p.monitors, p.windows), ("com.obsproject.Studio", true, true));
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let field = s.pixel(960.0, 540.0);
+    s.ask(Request::ShowingPick);
+    s.settle();
+    assert_ne!(s.pixel(960.0, 540.0), field, "the overview's field gone once the shell shows the choice");
+    s.ask(Request::CancelPick);
+    assert_eq!(starting.join().unwrap(), 1, "Start cancelled");
+    seen.until(&events, "the choice over", |s| s.picking.is_none());
+}
+
+/// Another shell, named in `[permissions] shell`: what it runs is not
+/// asked (grim standing in for its screenshot tool).
+#[test]
+fn a_shell_named_in_the_config_is_not_asked() {
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: skipped");
+        return;
+    }
+    let s = Stroma::start_config(&format!("{ASK}shell = [\"grim\"]\n"));
+    let mut grim = s.grim(&s.dir.join("shell.png"));
+    assert!(ended(&mut grim, 5).expect("grim not held").success(), "{}", s.log());
 }

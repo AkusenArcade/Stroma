@@ -28,6 +28,8 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "1eb03be", default
     "backend_libinput",
     # X11 programs (phase 3): Xwayland run and managed by Stroma.
     "xwayland",
+    # Remote desktops' libei connections (phase 3, crate::remote).
+    "backend_libei",
 ] }
 smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
 serde = { version = "1", features = ["derive"] }

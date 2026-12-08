@@ -495,7 +495,7 @@ impl App {
     /// Back from the overview, `to` focused if a window is chosen. When the
     /// pointer is over it (`follow`), it is brought onto the window where
     /// it was on it, once the window is back in its place.
-    fn leave_overview(&mut self, to: Option<WindowId>, follow: bool) {
+    pub(crate) fn leave_overview(&mut self, to: Option<WindowId>, follow: bool) {
         if !self.overview.open {
             return;
         }
@@ -905,7 +905,9 @@ impl App {
             nodes.push(lit_ring(&mut over, [i, i, w - 2.0 * i, h - 2.0 * i], look.radius, look));
         }
         // On the screen in focus, in its middle, growing from there.
-        let f = if self.picking().is_some() { 1.0 } else { (self.overview.field as f32).clamp(0.0, 1.0) };
+        // Choosing what to share, the field says so, unless the shell does.
+        let picking = self.picking().is_some() && !self.casting.pick_shown;
+        let f = if picking { 1.0 } else { (self.overview.field as f32).clamp(0.0, 1.0) };
         let focused = self.space.active_monitor().is_none_or(|m| m == self.heads[head].monitor);
         if f > 0.0 && focused {
             let (fw, fh) = (FIELD.1 + (FIELD.0 - FIELD.1) * f, FIELD.1);
@@ -916,7 +918,7 @@ impl App {
             if let Some(frost) = list.images.last_mut() {
                 frost.alpha = f;
             }
-            let text = if self.picking().is_some() { PICK } else { self.overview.query.as_str() };
+            let text = if picking { PICK } else { self.overview.query.as_str() };
             nodes.push(field(&mut over, rect, text, f, look));
         }
         over.set_children(root, &nodes);
