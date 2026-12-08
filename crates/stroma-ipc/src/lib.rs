@@ -319,6 +319,46 @@ pub enum Request {
     /// Input as a device would give it: for tests, and replaying a
     /// recording (`STROMA_RECORD`).
     Input(Input),
+    /// The answer to a program's question ([`Event::Permissions`]). Taken
+    /// only from the shell (a process under Bioma's) or Stroma's own dialog:
+    /// a program cannot answer for itself.
+    AnswerPermission { id: u64, answer: PermissionAnswer },
+    /// The shell has shown this question: Stroma does not draw its own.
+    ShowingPermission(u64),
+}
+
+/// What a program may do only once allowed (`[permissions]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Power {
+    /// Copy the screen (wlr-screencopy).
+    Capture,
+    /// Type and move the pointer as a device would (virtual keyboards and
+    /// pointers).
+    Input,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionAnswer {
+    /// Until the program ends.
+    Once,
+    /// For good, by its path (`allowed.toml`).
+    Always,
+    /// Not this time: until the program ends, it is not asked again.
+    Deny,
+}
+
+/// A program's question, open until it is answered or the program ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionAsk {
+    pub id: u64,
+    pub power: Power,
+    /// Its name, the file name of what it runs (`grim`).
+    pub program: String,
+    /// What it runs (`/usr/bin/grim`).
+    pub path: String,
+    pub pid: i32,
 }
 
 /// One input event, as the seat takes it. Codes are evdev's: keys as
@@ -481,6 +521,10 @@ pub enum Event {
     /// between windows, and between them and the screen's edges (or a
     /// bar's strip), in logical units.
     Layout { gap: f64 },
+    /// The programs' questions open now, oldest first: the shell shows
+    /// them (and says so, [`Request::ShowingPermission`]) and answers
+    /// ([`Request::AnswerPermission`]).
+    Permissions(Vec<PermissionAsk>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

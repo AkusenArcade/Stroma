@@ -100,6 +100,9 @@ impl Stroma {
         // test says otherwise (`[window]`).
         let toml = CONFIG.with(|c| c.borrow_mut().take()).unwrap_or_default();
         let toml = if toml.contains("[window]") { toml } else { format!("{toml}\n[window]\nopacity-focused = 1.0\nopacity-unfocused = 1.0\n") };
+        // Programs capture and type without asking, unless a test asks
+        // about asking.
+        let toml = if toml.contains("[permissions]") { toml } else { format!("{toml}\n[permissions]\ncapture = \"allow\"\ninput = \"allow\"\n") };
         std::fs::write(dir.join("config.toml"), toml).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stroma"));
         cmd.args([headless, "--config"])
@@ -614,6 +617,7 @@ struct Seen {
     focus: Option<u64>,
     keyboard: Option<stroma_ipc::Keyboard>,
     gap: Option<f64>,
+    permissions: Vec<stroma_ipc::PermissionAsk>,
 }
 
 impl Seen {
@@ -628,6 +632,7 @@ impl Seen {
                 Ok(Event::Focus(f)) => self.focus = f,
                 Ok(Event::Keyboard(k)) => self.keyboard = Some(k),
                 Ok(Event::Layout { gap }) => self.gap = Some(gap),
+                Ok(Event::Permissions(p)) => self.permissions = p,
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -3320,4 +3325,141 @@ fn a_dwindle_cut_is_dragged_by_its_edge() {
     let (na, nb) = (place(&s, a), place(&s, b));
     assert!((na[2] - (pa[2] + 200.0)).abs() < 3.0, "a wider by the drag: {pa:?} → {na:?}");
     assert!((nb[2] - (pb[2] - 200.0)).abs() < 3.0, "b narrower: {pb:?} → {nb:?}");
+}
+
+// ---- Permissions (crate::permissions) ---------------------------------------
+
+const ASK: &str = "[permissions]\ncapture = \"ask\"\ninput = \"ask\"\n";
+
+impl Stroma {
+    /// grim, started: what it writes at `out`.
+    fn grim(&self, out: &Path) -> Child {
+        Command::new("grim")
+            .arg(out)
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("WAYLAND_DISPLAY", &self.display)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+}
+
+/// How a program ended, within `secs`; none if it has not.
+fn ended(c: &mut Child, secs: u64) -> Option<std::process::ExitStatus> {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        if let Some(st) = c.try_wait().unwrap() {
+            return Some(st);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+#[test]
+fn a_capture_waits_for_its_answer_and_always_is_kept() {
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: skipped");
+        return;
+    }
+    let s = Stroma::start_config(ASK);
+    let events = s.events();
+    let mut seen = Seen::default();
+    let out = s.dir.join("asked.png");
+    let mut grim = s.grim(&out);
+    seen.until(&events, "a question", |s| s.permissions.len() == 1);
+    let q = seen.permissions[0].clone();
+    assert_eq!(q.power, stroma_ipc::Power::Capture);
+    assert_eq!(q.program, "grim", "{q:?}");
+    assert!(ended(&mut grim, 1).is_none(), "grim waits for the answer");
+    s.ask(Request::ShowingPermission(q.id));
+    s.ask(Request::AnswerPermission { id: q.id, answer: stroma_ipc::PermissionAnswer::Always });
+    seen.until(&events, "the question gone", |s| s.permissions.is_empty());
+    let st = ended(&mut grim, 5).expect("grim ends once allowed");
+    assert!(st.success(), "{st}\n{}", s.log());
+    assert!(out.exists());
+    let allowed = std::fs::read_to_string(s.dir.join(".local/state/stroma/allowed.toml")).unwrap();
+    assert!(allowed.contains(&q.path), "{allowed}");
+    // Asked no more.
+    let mut again = s.grim(&s.dir.join("again.png"));
+    assert!(ended(&mut again, 5).expect("grim allowed for good").success());
+    // Its line taken out (Bioma's settings do it): asked again.
+    std::fs::write(s.dir.join(".local/state/stroma/allowed.toml"), "capture = []\ninput = []\n").unwrap();
+    let mut forgotten = s.grim(&s.dir.join("forgotten.png"));
+    seen.until(&events, "the question again", |s| s.permissions.len() == 1);
+    assert!(ended(&mut forgotten, 1).is_none(), "grim waits again");
+    let id = seen.permissions[0].id;
+    s.ask(Request::AnswerPermission { id, answer: stroma_ipc::PermissionAnswer::Deny });
+    assert!(!ended(&mut forgotten, 5).expect("grim ends once denied").success());
+}
+
+#[test]
+fn a_capture_denied_fails() {
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: skipped");
+        return;
+    }
+    let s = Stroma::start_config(ASK);
+    let events = s.events();
+    let mut seen = Seen::default();
+    let mut grim = s.grim(&s.dir.join("denied.png"));
+    seen.until(&events, "a question", |s| s.permissions.len() == 1);
+    let id = seen.permissions[0].id;
+    s.ask(Request::ShowingPermission(id));
+    s.ask(Request::AnswerPermission { id, answer: stroma_ipc::PermissionAnswer::Deny });
+    let st = ended(&mut grim, 5).expect("grim ends once denied");
+    assert!(!st.success(), "grim failed");
+}
+
+#[test]
+fn stroma_asks_itself_when_no_shell_shows_the_question() {
+    if Command::new("grim").arg("-h").output().is_err() {
+        eprintln!("no grim: skipped");
+        return;
+    }
+    let s = Stroma::start_config(ASK);
+    let events = s.events();
+    let mut seen = Seen::default();
+    s.settle();
+    let before = s.pixel(960.0, 540.0);
+    let mut grim = s.grim(&s.dir.join("own.png"));
+    seen.until(&events, "a question", |s| s.permissions.len() == 1);
+    std::thread::sleep(Duration::from_millis(1300));
+    s.settle();
+    assert_ne!(s.pixel(960.0, 540.0), before, "Stroma's own question in the middle of the screen");
+    // Return: allowed once.
+    s.key(28, true);
+    s.key(28, false);
+    let st = ended(&mut grim, 5).expect("grim ends once allowed");
+    assert!(st.success(), "{st}\n{}", s.log());
+    s.settle();
+    assert_eq!(s.pixel(960.0, 540.0), before, "the question gone");
+    assert!(!s.dir.join(".local/state/stroma/allowed.toml").exists(), "once is not kept");
+}
+
+#[test]
+fn a_virtual_pointer_waits_and_its_movements_go_in_once_allowed() {
+    let mut s = Stroma::start_config(ASK);
+    let first = s.window();
+    let second = s.window();
+    assert_eq!(s.focused(), Some(second));
+    let w = s.windows().into_iter().find(|w| w.id == first).unwrap().place;
+    let (x, y) = ((w[0] + w[2] / 2.0) as u32, (w[1] + w[3] / 2.0) as u32);
+    let events = s.events();
+    let mut seen = Seen::default();
+    let c = s.client(&["--bar", "10", "--zone", "0", "--clear", "--point", &x.to_string(), &y.to_string()]);
+    c.wait_for("pointed", Duration::from_secs(5));
+    seen.until(&events, "a question", |s| s.permissions.iter().any(|q| q.power == stroma_ipc::Power::Input));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.focused(), Some(second), "nothing moved while it waits");
+    let id = seen.permissions[0].id;
+    s.ask(Request::ShowingPermission(id));
+    s.ask(Request::AnswerPermission { id, answer: stroma_ipc::PermissionAnswer::Once });
+    let until = Instant::now() + Duration::from_secs(2);
+    while s.focused() != Some(first) {
+        assert!(Instant::now() < until, "the held movement went in and moved the focus");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

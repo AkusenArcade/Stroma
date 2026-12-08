@@ -44,7 +44,7 @@ fn serve(app: &mut App, stream: UnixStream) -> std::io::Result<()> {
             app.subscribers.add(stream);
             return Ok(());
         }
-        Ok(r) => app.answer(r),
+        Ok(r) => app.answer_peer(r, crate::permissions::peer_pid(&stream)),
         Err(e) => Err(format!("not a request: {e}")),
     };
     let mut out = serde_json::to_string(&answer).map_err(std::io::Error::other)?;
@@ -59,7 +59,7 @@ pub struct Subscribers {
     streams: Vec<UnixStream>,
     /// Joined since the last telling: they are told everything.
     new: Vec<UnixStream>,
-    told: [String; 5],
+    told: [String; 6],
 }
 
 impl Subscribers {
@@ -78,6 +78,7 @@ impl App {
         if self.subscribers.streams.is_empty() && self.subscribers.new.is_empty() {
             return;
         }
+        self.forget_ended_questions();
         let keyboard = self.keyboard_record();
         let events = [
             stroma_ipc::Event::Rooms(self.room_records()),
@@ -85,6 +86,7 @@ impl App {
             stroma_ipc::Event::Focus(self.keyboard_window()),
             stroma_ipc::Event::Keyboard(keyboard),
             stroma_ipc::Event::Layout { gap: self.space.settings.gap },
+            stroma_ipc::Event::Permissions(self.permissions.records()),
         ];
         let s = &mut self.subscribers;
         let mut changed = String::new();
@@ -117,7 +119,7 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> [monitor] | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording>";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> [monitor] | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording> | answer <question> once|always|deny";
 
 /// One request to the Stroma at `path`, its answer back.
 fn send(path: &Path, request: &Request) -> Result<Answer, String> {
@@ -207,6 +209,24 @@ pub fn client(args: &[String]) -> i32 {
                     1
                 }
             };
+        }
+        Some("answer") if args.len() == 3 => {
+            let answer = match args[2].as_str() {
+                "once" => stroma_ipc::PermissionAnswer::Once,
+                "always" => stroma_ipc::PermissionAnswer::Always,
+                "deny" => stroma_ipc::PermissionAnswer::Deny,
+                w => {
+                    eprintln!("`{w}`: once, always or deny");
+                    return 2;
+                }
+            };
+            match args[1].parse() {
+                Ok(id) => Request::AnswerPermission { id, answer },
+                Err(_) => {
+                    eprintln!("`{}`: a question's number", args[1]);
+                    return 2;
+                }
+            }
         }
         Some("action") => match args[1..].join(" ").parse() {
             Ok(a) => Request::Action(a),

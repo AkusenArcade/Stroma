@@ -437,7 +437,8 @@ Stroma instead of niri/Umbriel, and the first public test package.
   GlobalShortcuts, its picker drawn by Bioma; **hidden windows captured at
   60 fps at least**, at their own size; obs-vkcapture and per-app audio
   checked; libei, wayvnc, lan-mouse work.
-- Permissions (capture, input injection, clipboard) asked by dialogs Bioma
+- Permissions (capture, input injection; clipboard left free by his choice,
+  2026-12-08: managers read it all the time) asked by dialogs Bioma
   draws, like its polkit agent; Stroma's own when Bioma is absent.
 - Optional session restore (applications and places).
 - **Arriving from the greeter** (Akusen, 2026-12-02): today Stroma and
@@ -674,6 +675,37 @@ Stroma instead of niri/Umbriel, and the first public test package.
   switch): where it is from the source's corner and its picture (a
   theme's shape, or a client's cursor read back once per change), a
   picture of none off the source; window casts sent a frame when it moves.
+- Progress (2026-12-08): **permissions** (`crate::permissions`, his
+  choices: capture and input ask, the clipboard does not; the shell and
+  what it starts are trusted). A program asks at its first wlr-screencopy
+  frame (`capture`) or its first virtual pointer or keyboard (`input`):
+  the frame waits for its buffer, the input is kept (a program that has
+  ended having typed keeps its question), and both go on once allowed —
+  a capture 400 ms later, the dialog gone from the picture. Answers:
+  ALLOW ONCE (until the program ends), ALWAYS (by path, in
+  `$XDG_STATE_HOME/stroma/allowed.toml`, Stroma's file, apart from the
+  user's config), DENY (the frame fails; not asked again while it runs).
+  `[permissions] capture/input = "ask"|"allow"|"deny"` and `programs = {
+  NAME or PATH = { capture, input } }` say it ahead. The shell reads the
+  open questions on the event stream (`permissions`), says it shows one
+  (`showing-permission`) and answers (`answer-permission`); answers are
+  taken only from a process under Bioma's (SO_PEERCRED, parents walked to
+  `bioma` on Genoma), so a program cannot answer itself over the socket,
+  and `stroma msg input` and `screenshot` are gated the same way (free
+  headless, for tests). Unshown within 1 s, Stroma draws its own dialog on
+  the focused monitor (Return once, Escape deny, three buttons). Bioma:
+  the PERMISSION cell (`cells/permission.luau`), summoned as
+  AUTHENTICATION is; Genoma: `compositor.permissions`,
+  `:answer_permission`, `:showing_permission`. A guard against programs
+  doing it unnoticed, not a sandbox: X11 programs do it inside Xwayland,
+  unasked, and a program of the same user can still write the config.
+  Checked headless (grim held, allowed for good, denied; Stroma's own
+  dialog answered by Return; a virtual pointer's movement held then
+  replayed) and end to end with an isolated Bioma on headless Stroma
+  (grim asked, Bioma's cell shown, Return, Escape, Bioma's own screenshot
+  unasked). Bioma's Settings → Stroma → PERMISSIONS lists `allowed.toml`
+  and takes a line out (FORGET); Stroma reads the file again when it
+  changes.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

@@ -240,6 +240,8 @@ pub struct App {
     pub subscribers: crate::ipc::Subscribers,
     pub popups: crate::popups::Popups,
     pub protocols: crate::protocols::Protocols,
+    /// Programs' questions: capture and input (crate::permissions).
+    pub permissions: crate::permissions::Permissions,
     pub lock: crate::lock::Lock,
     pub effects: crate::effects::Effects,
     pub output_management: crate::output_management::OutputManagement,
@@ -420,6 +422,7 @@ impl App {
             last_frame: None,
             rendered_tx: None,
             subscribers: Default::default(),
+            permissions: Default::default(),
             popups: Default::default(),
             protocols,
             lock,
@@ -1418,6 +1421,11 @@ impl App {
             if sym == Keysym::Escape && app.moving.is_some() {
                 return FilterResult::Intercept(Took::PutBack);
             }
+            // Stroma's own question (crate::permissions): Return allows
+            // once, Escape denies.
+            if app.permissions.own.is_some() && !app.lock.is_locked() && matches!(sym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape) {
+                return FilterResult::Intercept(Took::Question(sym != Keysym::Escape));
+            }
             match app.bound(m, Trigger::Key(sym)) {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 // A program's shortcut (the GlobalShortcuts portal).
@@ -1434,6 +1442,7 @@ impl App {
                 Took::Shortcut(session, id) => self.shortcut_pressed(code, session, id, time),
                 Took::Overview(sym) => self.overview_key(sym),
                 Took::PutBack => self.move_cancel(),
+                Took::Question(allow) => self.own_question_key(allow),
                 Took::Terminal(n) => {
                     if let Backend::Tty(t) = &mut self.backend {
                         t.change_vt(n);
@@ -1469,6 +1478,7 @@ impl App {
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
         let from = std::mem::replace(&mut self.pointer, (x, y));
+        self.own_question_hover(x, y);
         self.casts_follow_pointer();
         if let Some((id, _)) = self.dragging {
             self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
@@ -1645,6 +1655,11 @@ impl App {
             return;
         }
         if !pressed && self.suppressed_buttons.remove(&button) {
+            return;
+        }
+        // Stroma's own question takes a press on it, and its release.
+        if pressed && !self.lock.is_locked() && self.own_question_press(x, y) {
+            self.suppressed_buttons.insert(button);
             return;
         }
         // The overview's, but over a bar. A drag of data let go there
@@ -2174,6 +2189,37 @@ impl App {
         }
     }
 
+    /// A request from the process `peer` on the socket: a question answered
+    /// only by the shell (crate::permissions), and input and screenshots
+    /// only by the shell or a program allowed them, so the socket is no way
+    /// around asking. Headless (tests, benches) the socket is free.
+    pub fn answer_peer(&mut self, request: Request, peer: Option<i32>) -> Answer {
+        let free = matches!(self.backend, Backend::Headless(_));
+        let shell = peer.is_some_and(crate::permissions::under_shell);
+        let may = |app: &mut App, power: stroma_ipc::Power| {
+            free || shell || peer.is_some_and(|p| {
+                let path = std::fs::read_link(format!("/proc/{p}/exe")).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                app.config.config().permissions.policy(&path, power) == stroma_config::Policy::Allow
+            })
+        };
+        match request {
+            Request::AnswerPermission { id, answer } if free || shell => self.answer_permission(id, answer).map(|()| Reply::Done),
+            Request::AnswerPermission { .. } => Err("a question is answered by the shell, or on Stroma's own dialog".into()),
+            Request::ShowingPermission(id) if free || shell => {
+                self.showing_permission(id);
+                Ok(Reply::Done)
+            }
+            Request::ShowingPermission(_) => Err("only the shell shows questions".into()),
+            Request::Input(_) if !may(self, stroma_ipc::Power::Input) => {
+                Err("input over the socket: only the shell, or a program `[permissions]` allows `input`".into())
+            }
+            Request::Screenshot(_) | Request::ScreenshotOf { .. } if !may(self, stroma_ipc::Power::Capture) => {
+                Err("a screenshot over the socket: only the shell, or a program `[permissions]` allows `capture`".into())
+            }
+            r => self.answer(r),
+        }
+    }
+
     pub fn answer(&mut self, request: Request) -> Answer {
         match request {
             Request::Version => Ok(Reply::Version(env!("CARGO_PKG_VERSION").to_owned())),
@@ -2216,6 +2262,11 @@ impl App {
             }
             Request::Input(i) => {
                 self.input(i);
+                Ok(Reply::Done)
+            }
+            Request::AnswerPermission { id, answer } => self.answer_permission(id, answer).map(|()| Reply::Done),
+            Request::ShowingPermission(id) => {
+                self.showing_permission(id);
                 Ok(Reply::Done)
             }
         }
@@ -2388,6 +2439,7 @@ impl App {
             self.draw_layers(&mut list, head, over);
         }
         self.draw_fed(&mut list, head);
+        self.draw_own_question(&mut list, head);
         self.draw_drag_icon(&mut list, head);
         if cursor {
             self.draw_cursor(&mut list, head);
@@ -2915,6 +2967,8 @@ enum Took {
     End,
     /// Escape while a window is moved by hand.
     PutBack,
+    /// Return (true) or Escape on Stroma's own question.
+    Question(bool),
 }
 
 /// The config's word for a layout, as the space has it.

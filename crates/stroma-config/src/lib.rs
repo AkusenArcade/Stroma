@@ -27,6 +27,7 @@ pub struct Config {
     pub scratchpad: Scratchpad,
     pub input: Input,
     pub hot_corners: HotCorners,
+    pub permissions: Permissions,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -226,6 +227,129 @@ impl HotCorners {
     /// The corners hot on the monitor of this name.
     pub fn on(&self, monitor: &str) -> &[Corner] {
         self.monitors.get(monitor).unwrap_or(&self.corners)
+    }
+}
+
+/// `[permissions]`: what a program asks before it copies the screen
+/// (`capture`: wlr-screencopy, as grim does) or types and moves the pointer
+/// as a device would (`input`: virtual keyboards and pointers, as wtype,
+/// wayvnc and lan-mouse do). Asked by a dialog the shell draws (Bioma), or
+/// Stroma's own; the shell and what it starts never ask. `programs` says it
+/// for one program, by its path (`/usr/bin/wayvnc`) or its name (`wayvnc`):
+///
+/// ```toml
+/// [permissions]
+/// capture = "ask"
+/// programs = { wayvnc = { capture = "allow", input = "allow" } }
+/// ```
+///
+/// A guard against a program doing it unnoticed, not a sandbox: a program
+/// of the same user can still change this file.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Permissions {
+    pub capture: Policy,
+    pub input: Policy,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub programs: BTreeMap<String, ProgramPolicy>,
+}
+
+impl Default for Permissions {
+    fn default() -> Permissions {
+        Permissions { capture: Policy::Ask, input: Policy::Ask, programs: BTreeMap::new() }
+    }
+}
+
+impl Permissions {
+    /// What a program at `path` is answered for `power` before anyone is
+    /// asked: its own line by path, then by name, then the default.
+    pub fn policy(&self, path: &str, power: Power) -> Policy {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let own = self.programs.get(path).or_else(|| self.programs.get(name));
+        let said = own.and_then(|p| match power {
+            Power::Capture => p.capture,
+            Power::Input => p.input,
+        });
+        said.unwrap_or(match power {
+            Power::Capture => self.capture,
+            Power::Input => self.input,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Policy {
+    #[default]
+    Ask,
+    Allow,
+    Deny,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ProgramPolicy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Policy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Policy>,
+}
+
+pub use stroma_ipc::Power;
+
+/// The programs allowed for good from the dialog (ALWAYS), by path, in
+/// `$XDG_STATE_HOME/stroma/allowed.toml`: Stroma's to write, apart from the
+/// configuration, which is the user's. A line taken out asks again.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Allowed {
+    pub capture: Vec<String>,
+    pub input: Vec<String>,
+}
+
+impl Allowed {
+    pub fn path() -> Option<PathBuf> {
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".local/state")))?;
+        Some(state.join("stroma/allowed.toml"))
+    }
+
+    /// What the file says; nothing when it is not there or cannot be read.
+    pub fn load(path: &Path) -> Allowed {
+        std::fs::read_to_string(path).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut text = String::from("# Programs allowed for good from Stroma's question (ALWAYS), by path.\n# Take a line out to be asked again.\n");
+        text.push_str(&toml::to_string(self).map_err(|e| e.to_string())?);
+        let tmp = path.with_extension("toml.new");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn has(&self, path: &str, power: Power) -> bool {
+        self.list(power).iter().any(|p| p == path)
+    }
+
+    pub fn add(&mut self, path: &str, power: Power) {
+        if !self.has(path, power) {
+            match power {
+                Power::Capture => self.capture.push(path.to_owned()),
+                Power::Input => self.input.push(path.to_owned()),
+            }
+        }
+    }
+
+    fn list(&self, power: Power) -> &[String] {
+        match power {
+            Power::Capture => &self.capture,
+            Power::Input => &self.input,
+        }
     }
 }
 

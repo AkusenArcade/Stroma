@@ -1,7 +1,9 @@
 //! `wlr-screencopy`: the screen, or part of it, copied into a client's
 //! shared-memory buffer (grim, Genoma's capture, a colour picker). The frame
 //! is drawn again as it stands and read back; locked, that is the locked
-//! frame, so nothing of the session leaves through a capture.
+//! frame, so nothing of the session leaves through a capture. A program
+//! asks first (crate::permissions, `capture`): its frame is offered a
+//! buffer once it is allowed, and fails when it is not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -39,7 +41,7 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for App {
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
-    fn request(app: &mut App, _: &Client, _: &ZwlrScreencopyManagerV1, request: zwlr_screencopy_manager_v1::Request, _: &(), _: &DisplayHandle, data: &mut DataInit<'_, App>) {
+    fn request(app: &mut App, client: &Client, _: &ZwlrScreencopyManagerV1, request: zwlr_screencopy_manager_v1::Request, _: &(), _: &DisplayHandle, data: &mut DataInit<'_, App>) {
         let (frame, rect, cursor, output) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
@@ -73,10 +75,24 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
             frame.failed();
             return;
         }
-        frame.buffer(wl_shm::Format::Xrgb8888, rect[2], rect[3], rect[2] * 4);
-        if frame.version() >= 3 {
-            frame.buffer_done();
+        match app.may(client, stroma_ipc::Power::Capture) {
+            crate::permissions::May::Yes => offer(&frame),
+            crate::permissions::May::No => frame.failed(),
+            crate::permissions::May::Wait(id) => app.hold(id, crate::permissions::Held::Frame(frame)),
         }
+    }
+}
+
+/// The buffer a frame is to be copied into, told: the capture goes on.
+pub fn offer(frame: &ZwlrScreencopyFrameV1) {
+    if !frame.is_alive() {
+        return;
+    }
+    let Some(data) = frame.data::<FrameData>() else { return };
+    let rect = data.rect;
+    frame.buffer(wl_shm::Format::Xrgb8888, rect[2], rect[3], rect[2] * 4);
+    if frame.version() >= 3 {
+        frame.buffer_done();
     }
 }
 

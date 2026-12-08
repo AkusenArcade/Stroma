@@ -321,7 +321,26 @@ impl smithay::wayland::text_input::TextInputActivation for App {}
 /// focused window and never Stroma's binds. Stroma's own keymap comes back
 /// at the next key of a real keyboard (`App::key`).
 impl VirtualKeyboardHandler for App {
+    /// A program's keyboard asks first (crate::permissions, `input`): its
+    /// keys are kept until it is answered, and dropped when it is denied.
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        let client = match &event {
+            InputEvent::Keyboard { event } => smithay::backend::input::Event::device(event).client(),
+            InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers { device, .. } | VirtualKeyboardSpecialEvent::KeymapChanged { device }) => device.client(),
+            _ => None,
+        };
+        let Some(client) = client else { return };
+        match self.may(&client, stroma_ipc::Power::Input) {
+            crate::permissions::May::Yes => self.virtual_key(event),
+            crate::permissions::May::No => {}
+            crate::permissions::May::Wait(id) => self.hold(id, crate::permissions::Held::Key(event)),
+        }
+    }
+}
+
+impl App {
+    /// A program's key, allowed.
+    pub fn virtual_key(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
         use smithay::backend::input::{Event, KeyboardKeyEvent};
         let Some(k) = self.server.seat.get_keyboard() else { return };
         match event {
