@@ -21,6 +21,7 @@ mod into;
 mod ipc;
 mod cast;
 mod casting;
+mod colour;
 mod cursor;
 mod dividers;
 mod dnd;
@@ -171,7 +172,8 @@ fn run(o: Options) -> Result<(), String> {
     let (backend, heads) = match (o.headless, seat) {
         (_, Some(seat)) => {
             let asked = config.config().monitors.iter().filter_map(|m| Some((m.name.clone(), m.mode_asked()?))).collect();
-            let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer, asked)?;
+            let hdr = config.config().monitors.iter().filter_map(|m| Some((m.name.clone(), m.hdr_asked()?))).collect();
+            let tty = backend::tty::Tty::open(&events.handle(), seat, &renderer, asked, hdr)?;
             let specs = tty.screens().iter().map(backend::tty::Screen::spec).collect();
             (backend::Backend::Tty(Box::new(tty)), specs)
         }

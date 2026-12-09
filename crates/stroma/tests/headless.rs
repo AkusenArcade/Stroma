@@ -4028,3 +4028,21 @@ fn a_window_asking_unasked_is_urgent_not_focused() {
     s.settle();
     seen.until(&events, "the urgency gone", |e| e.windows.iter().any(|w| w.id == chat_id && !w.urgent));
 }
+
+/// A window whose pixels it says are PQ over BT.2020 (color-management-v1)
+/// is decoded as it is drawn: bytes of 148, PQ's 203 cd/m² (its reference
+/// white), are near SDR white on an SDR screen (compressed under it, as
+/// Umbriel does), where the same bytes untagged are mid grey.
+#[test]
+fn a_window_in_pq_is_decoded_onto_the_screen() {
+    let mut s = Stroma::start();
+    s.client(&["--colour", "949494", "--pq"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let tagged = s.pixel(w.place[0] + 100.0, w.place[1] + 100.0);
+    assert!(tagged.iter().all(|c| (238..=248).contains(c)), "PQ reference white drawn as {tagged:?}");
+    s.client(&["--colour", "949494"]);
+    s.settle();
+    let plain = s.windows().into_iter().find(|x| x.id != w.id).unwrap();
+    assert_eq!(s.pixel(plain.place[0] + 100.0, plain.place[1] + 100.0), [0x94; 3], "untagged, as its bytes are");
+}

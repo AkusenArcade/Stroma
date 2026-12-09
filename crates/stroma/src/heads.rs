@@ -94,6 +94,8 @@ pub struct Head {
     /// The mode its config asked, as last told to the backend: asked
     /// again only when the config says another.
     pub mode_asked: Option<Option<stroma_config::ModeAsked>>,
+    /// HDR as its config asked it, as last told to the backend.
+    pub hdr_asked: Option<Option<stroma_config::HdrAsked>>,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -297,6 +299,7 @@ impl App {
             refresh: spec.refresh,
             modes: spec.modes,
             mode_asked: None,
+            hdr_asked: None,
             target,
             origin,
             camera,
@@ -470,16 +473,42 @@ impl App {
                 told.push((h.name.clone(), asked));
             }
         }
+        let mut hdr = Vec::new();
+        for h in &mut self.heads {
+            let asked = self.config.config().monitors.iter().find(|m| m.name == h.name).and_then(stroma_config::MonitorConfig::hdr_asked);
+            if h.hdr_asked != Some(asked) {
+                h.hdr_asked = Some(asked);
+                hdr.push((h.name.clone(), asked));
+            }
+        }
         if let crate::backend::Backend::Tty(t) = &mut self.backend {
             for (name, asked) in told {
                 t.want_mode(&name, asked);
             }
+            for (name, asked) in hdr {
+                t.want_hdr(&name, asked);
+            }
         }
+        // A new SDR white is a new description at once.
+        self.colour_changed();
     }
 
     /// A mode waiting on a terminal's monitor switched to, its head made
     /// that size and refresh: before a frame, which is the one that sets it.
     pub fn switch_modes(&mut self) {
+        // A monitor driven again for HDR on or off: its old buffers let go.
+        let mut redriven = false;
+        if let crate::backend::Backend::Tty(t) = &mut self.backend {
+            while let Some(kept) = t.redrive() {
+                redriven = true;
+                for k in kept {
+                    self.renderer.forget_target(k);
+                }
+            }
+        }
+        if redriven {
+            self.colour_changed();
+        }
         loop {
             let crate::backend::Backend::Tty(t) = &mut self.backend else { return };
             let Some(screen) = t.switch_mode(&self.renderer) else { return };

@@ -87,6 +87,7 @@ impl App {
 
     /// Heads came, went, or changed size or place: every manager told.
     pub fn outputs_changed(&mut self) {
+        self.colour_changed();
         let now = self.told_heads();
         let dh = self.server.handle.clone();
         let m = &mut self.output_management;

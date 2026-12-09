@@ -227,6 +227,9 @@ impl Surfaces {
             match self.import(renderer, &d) {
                 Ok(b) => {
                     renderer.name(key, b, before.as_ref().map(|x| x.key));
+                    if let Some(c) = crate::colour::of_surface(surface) {
+                        renderer.describe(key, Some(c));
+                    }
                     Shown {
                         key,
                         size: (d.width() as f32 / s, d.height() as f32 / s),
@@ -255,6 +258,9 @@ impl Surfaces {
                 return;
             }
             renderer.name(key, b, before.as_ref().map(|x| x.key));
+            if let Some(c) = crate::colour::of_surface(surface) {
+                renderer.describe(key, Some(c));
+            }
             Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None }
         } else {
             let got = with_buffer_contents(&buffer, |ptr, len, data| {
@@ -279,6 +285,9 @@ impl Surfaces {
                 return;
             }
             renderer.name(key, b, before.as_ref().map(|x| x.key));
+            if let Some(c) = crate::colour::of_surface(surface) {
+                renderer.describe(key, Some(c));
+            }
             Shown {
                 key,
                 size: (w as f32 / s, h as f32 / s),

@@ -547,7 +547,60 @@ pub struct MonitorConfig {
     /// preferred mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// High dynamic range, where the monitor can: `"off"` or `"on"` (PQ
+    /// over BT.2020, 10 bits), as Umbriel's `hdr`.
+    #[serde(default, skip_serializing_if = "Hdr::is_off")]
+    pub hdr: Hdr,
+    /// In HDR, how bright SDR white is shown, in cd/m² (nits): the desktop,
+    /// every SDR window, and the reference white HDR programs are told.
+    /// 203 (ITU-R BT.2408) when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdr_white: Option<f64>,
+    /// In HDR, the curve SDR content is decoded with: `"gamma22"` (its
+    /// look on an SDR monitor; the default) or `"srgb"` (the piecewise
+    /// curve, lighter shadows), as Umbriel's `sdr_transfer`.
+    #[serde(default, skip_serializing_if = "SdrTransfer::is_gamma22")]
+    pub sdr_transfer: SdrTransfer,
 }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hdr {
+    #[default]
+    Off,
+    On,
+}
+
+impl Hdr {
+    fn is_off(&self) -> bool {
+        *self == Hdr::Off
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SdrTransfer {
+    #[default]
+    Gamma22,
+    Srgb,
+}
+
+impl SdrTransfer {
+    fn is_gamma22(&self) -> bool {
+        *self == SdrTransfer::Gamma22
+    }
+}
+
+/// A monitor asked to run in HDR: SDR white in cd/m², and whether SDR is
+/// decoded with the piecewise sRGB curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrAsked {
+    pub sdr_white: f32,
+    pub srgb: bool,
+}
+
+/// SDR white in HDR when the config names none (ITU-R BT.2408).
+pub const SDR_WHITE: f64 = 203.0;
 
 /// A monitor's mode as its config asks it: a size, and a refresh in mHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +640,15 @@ impl MonitorConfig {
     /// one that is not).
     pub fn mode_asked(&self) -> Option<ModeAsked> {
         self.mode.as_deref().and_then(ModeAsked::parse)
+    }
+
+    /// HDR as its config asks it: None for SDR. SDR white is kept between
+    /// 80 and 1000 cd/m².
+    pub fn hdr_asked(&self) -> Option<HdrAsked> {
+        (self.hdr == Hdr::On).then(|| HdrAsked {
+            sdr_white: self.sdr_white.unwrap_or(SDR_WHITE).clamp(80.0, 1000.0) as f32,
+            srgb: self.sdr_transfer == SdrTransfer::Srgb,
+        })
     }
 }
 

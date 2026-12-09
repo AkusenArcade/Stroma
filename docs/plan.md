@@ -787,6 +787,39 @@ Stroma instead of niri/Umbriel, and the first public test package.
   rebuilt and every client buffer re-imported on the switch (to be measured
   on the RTX 3060 laptop, whose panel hangs off the iGPU). NVIDIA.
 
+**How it is built (decided 2026-12-09, from Umbriel's design notes; his to
+overrule).** One composition space for every screen: what Genoma draws is
+blended as on an SDR screen (gamma-encoded BT.709, SDR white at 1), so the
+desktop looks the same in HDR, only at the brightness asked. An HDR screen
+draws it in half floats, room above 1 for HDR content, and a last pass
+writes PQ over BT.2020 into 10-bit buffers: SDR decoded with gamma 2.2
+(Umbriel's default; `sdr-transfer = "srgb"` for the piecewise curve), SDR
+white at `sdr-white` cd/m² (203 unless set; his Umbriel has 345). HDR
+clients will be decoded into the same space, their reference white on SDR
+white, and compressed (a Reinhard shoulder, as Umbriel) where a screen is
+SDR. Captures draw the scene again into SDR buffers, so they look as the
+screen does without a tone-mapping pass of their own.
+
+**Progress.**
+- 2026-12-09: Genoma b82ad7f: pipelines by format (one renderer draws an
+  HDR screen beside an SDR one); `Renderer::encode(owner, Encoding::Pq)`,
+  the half-float canvas and the PQ pass; tests/encode.rs checks codes
+  against the curve. Stroma: `[[monitor]] hdr = "off" | "on"`,
+  `sdr-white`, `sdr-transfer`; the EDID read (CTA-861.3 HDR static
+  metadata, colorimetry, primaries); a monitor asked and able driven with
+  Colorspace BT2020_RGB, HDR_OUTPUT_METADATA (its own primaries and peak)
+  and max bpc 10, XB30 buffers, frames encoded PQ; SDR on any refusal;
+  on or off at a config reload drives it again; the cursor plane's pixels
+  encoded too. `color-management-v1` (version 1, parametric: sRGB,
+  gamma 2.2, PQ, extended linear and Windows scRGB; any primaries): a
+  screen described as it is driven (PQ / BT.2020, reference white its SDR
+  white, its panel as target), clients told when that changes; a
+  surface's description goes with its buffers to Genoma (4991b58), which
+  decodes them (headless `a_window_in_pq_is_decoded_onto_the_screen`).
+  Not yet: `auto` / `fullscreen` as Umbriel's, Bioma's settings rows,
+  direct scanout of an HDR game, ICC, GPUs. On his DP-1 only after his
+  relog: headless cannot drive KMS.
+
 ### 5. Bioma's look on windows — 3 weeks
 
 - Windows drawn as cells: frosted glass, the lit coloured border, Bioma's

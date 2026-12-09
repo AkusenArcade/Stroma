@@ -181,6 +181,11 @@ impl CompositorHandler for App {
         while let Some(p) = get_parent(&root) {
             root = p;
         }
+        // A colour description set or unset: in force with its buffers.
+        if self.colour.commit(surface) {
+            self.touch(&root);
+            self.backend.redraw();
+        }
         // What a surface shows changed: the head showing it drawn again.
         if self.effects.commit(surface) {
             self.touch(&root);

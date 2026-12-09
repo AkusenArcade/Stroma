@@ -2,6 +2,7 @@
 //! (nested), nowhere at all (headless, for tests), or the screens themselves,
 //! from a virtual terminal (tty).
 
+pub mod edid;
 pub mod headless;
 pub mod nested;
 pub mod tty;
@@ -37,6 +38,15 @@ impl Backend {
         match self {
             Backend::Tty(t) => t.power(on),
             _ => log::info!("power-monitors {}: no monitors of Stroma's own here", if on { "on" } else { "off" }),
+        }
+    }
+
+    /// A monitor in HDR: its SDR white and what its EDID says. None for
+    /// SDR, and for every monitor nested or headless.
+    pub fn hdr_of(&self, name: &str) -> Option<(f32, edid::Hdr)> {
+        match self {
+            Backend::Tty(t) => t.hdr_of(name),
+            _ => None,
         }
     }
 

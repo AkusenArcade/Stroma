@@ -7,7 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
-//!                      [--drag] [--wallpaper]
+//!                      [--drag] [--wallpaper] [--pq]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!
@@ -340,6 +340,8 @@ struct Client {
     fixed: Option<(u32, u32)>,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
+    /// `--pq`: its pixels said to be PQ over BT.2020 (color-management-v1).
+    pq: Option<smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_management_surface_v1::WpColorManagementSurfaceV1>,
     /// `--rooms`: the workspaces as told (handle, name, shown, place), and
     /// the one to activate.
     rooms: Vec<(ExtWorkspaceHandleV1, String, bool, u32)>,
@@ -846,6 +848,7 @@ fn main() {
         stripes: value("--stripes").and_then(|n| n.parse().ok()),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
+        pq: None,
         rooms: Vec::new(),
         rooms_want: None,
         ime: None,
@@ -930,6 +933,17 @@ fn main() {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
         let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");
         client.blur = Some(manager.get_background_effect(client.shell.wl_surface(), &qh, Ignore));
+    }
+    if args.iter().any(|a| a == "--pq") && !matches!(client.shell, Shell::Lock(..)) {
+        use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_manager_v1::{Primaries, RenderIntent, TransferFunction, WpColorManagerV1};
+        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_color_manager_v1");
+        let params = manager.create_parametric_creator(&qh, Ignore);
+        params.set_tf_named(TransferFunction::St2084Pq);
+        params.set_primaries_named(Primaries::Bt2020);
+        let description = params.create(&qh, Ignore);
+        let colour = manager.get_surface(client.shell.wl_surface(), &qh, Ignore);
+        colour.set_image_description(&description, RenderIntent::Perceptual);
+        client.pq = Some(colour);
     }
     if let Some(ms) = value("--activate-after") {
         let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_activation_v1");

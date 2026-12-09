@@ -48,10 +48,14 @@ use smithay::{
 };
 use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::reexports::drm::control::Mode;
-use stroma_config::ModeAsked;
+use genoma_render::Encoding;
+use stroma_config::{HdrAsked, ModeAsked};
 use stroma_ipc::Input;
 
-use crate::{App, backend::Backend};
+use crate::{
+    App,
+    backend::{Backend, edid},
+};
 
 /// What a monitor driven is called and is.
 #[derive(Clone)]
@@ -149,6 +153,15 @@ struct Out {
     modes: Vec<Mode>,
     mode: Mode,
     mode_wanted: Option<Mode>,
+    /// How its frames are encoded (SDR, or PQ in HDR), and what the
+    /// renderer was last told of it.
+    encoding: Encoding,
+    told: Option<Encoding>,
+    /// What its EDID says of HDR, while it is driven in HDR.
+    caps: Option<edid::Hdr>,
+    /// HDR asked on or off: driven again, with buffers of the other
+    /// depth, before its next frame.
+    redrive: bool,
 }
 
 impl Out {
@@ -182,6 +195,8 @@ pub struct Tty {
     /// Each monitor's mode as its config asks it: what a monitor plugged in
     /// is driven at.
     asked: HashMap<String, ModeAsked>,
+    /// The monitors asked to run in HDR, and how.
+    hdr_asked: HashMap<String, HdrAsked>,
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -215,7 +230,13 @@ impl Fence for FrameFence {
 
 impl Tty {
     /// `asked`: each monitor's mode as its config asks it.
-    pub fn open(events: &LoopHandle<'static, App>, mut seat: Seat, renderer: &genoma_render::Renderer, asked: HashMap<String, ModeAsked>) -> Result<Tty, String> {
+    pub fn open(
+        events: &LoopHandle<'static, App>,
+        mut seat: Seat,
+        renderer: &genoma_render::Renderer,
+        asked: HashMap<String, ModeAsked>,
+        hdr_asked: HashMap<String, HdrAsked>,
+    ) -> Result<Tty, String> {
         let fd = seat
             .session
             .open(&seat.card, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
@@ -390,6 +411,7 @@ impl Tty {
             cursor_size: None,
             powered: true,
             asked,
+            hdr_asked,
         };
         if std::env::var_os("STROMA_SOFTWARE_CURSOR").is_none() {
             use smithay::reexports::drm::{Device as _, DriverCapability};
@@ -450,11 +472,41 @@ impl Tty {
         let used: Vec<crtc::Handle> = self.outs.iter().map(|o| o.crtc).collect();
         let mode = chosen(conn.modes(), self.asked.get(&name_of(conn)).copied());
         let crtc = crtc_for(&self.drm, conn, &used).ok_or("no CRTC free for it")?;
-        plain_colour(&self.drm, crtc, conn.handle());
-        let drm_surface = self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
-        let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-        let surface = GbmBufferedSurface::new(drm_surface, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.formats.iter().copied())
-            .map_err(|e| format!("buffers: {e}"))?;
+        let name = name_of(conn);
+        // HDR where asked and the monitor takes it: PQ over BT.2020 told
+        // to the monitor, buffers of ten bits a channel, frames encoded
+        // so. Anything refused on the way leaves it in SDR.
+        let mut hdr = None;
+        if let Some(asked) = self.hdr_asked.get(&name).copied() {
+            match edid_of(&self.drm, conn.handle()).as_deref().and_then(edid::hdr) {
+                Some(caps) if caps.usable() => match hdr_colour(&self.drm, crtc, conn.handle(), &caps) {
+                    Ok(()) => match self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| e.to_string()).and_then(|s| {
+                        let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+                        GbmBufferedSurface::new(s, allocator, &[Fourcc::Xbgr2101010, Fourcc::Abgr2101010], self.formats.iter().copied()).map_err(|e| e.to_string())
+                    }) {
+                        Ok(s) => {
+                            log::info!("{name}: HDR, PQ over BT.2020, SDR white at {} cd/m² (its peak {:.0})", asked.sdr_white, caps.max);
+                            hdr = Some((s, Encoding::Pq { sdr_white: asked.sdr_white, srgb: asked.srgb }, Some(caps)));
+                        }
+                        Err(e) => log::warn!("{name}: no 10-bit buffers for HDR ({e}); SDR"),
+                    },
+                    Err(e) => log::warn!("{name}: HDR refused ({e}); SDR"),
+                },
+                Some(_) => log::warn!("{name}: HDR asked, but its EDID says it takes no PQ over BT.2020; SDR"),
+                None => log::warn!("{name}: HDR asked, but it has no readable EDID; SDR"),
+            }
+        }
+        let (surface, encoding, caps) = match hdr {
+            Some(h) => h,
+            None => {
+                plain_colour(&self.drm, crtc, conn.handle());
+                let drm_surface = self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| format!("KMS surface: {e}"))?;
+                let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+                let surface = GbmBufferedSurface::new(drm_surface, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.formats.iter().copied())
+                    .map_err(|e| format!("buffers: {e}"))?;
+                (surface, Encoding::Sdr, None)
+            }
+        };
         let (w, h) = mode.size();
         let (pw, ph) = conn.size().unwrap_or((0, 0));
         let screen = Screen {
@@ -489,6 +541,10 @@ impl Tty {
             modes: conn.modes().to_vec(),
             mode,
             mode_wanted: None,
+            encoding,
+            told: None,
+            caps,
+            redrive: false,
         })
     }
 
@@ -505,6 +561,74 @@ impl Tty {
         if o.mode_wanted.is_some() {
             self.wanted = true;
         }
+    }
+
+    /// A monitor driven in HDR: its SDR white and its EDID's HDR.
+    pub fn hdr_of(&self, name: &str) -> Option<(f32, edid::Hdr)> {
+        let o = self.outs.iter().find(|o| o.screen.name == name)?;
+        match (o.encoding, o.caps) {
+            (Encoding::Pq { sdr_white, .. }, Some(caps)) => Some((sdr_white, caps)),
+            _ => None,
+        }
+    }
+
+    /// A monitor's HDR as its config asks it (None: SDR). On or off, it is
+    /// driven again before its next frame (`redrive`); a new SDR white or
+    /// curve only changes how its frames are encoded.
+    pub fn want_hdr(&mut self, name: &str, asked: Option<HdrAsked>) {
+        // As it was driven: nothing to do (a monitor that refused HDR is
+        // not driven again until the config changes).
+        if self.hdr_asked.get(name).copied() == asked {
+            return;
+        }
+        match asked {
+            Some(a) => self.hdr_asked.insert(name.to_owned(), a),
+            None => self.hdr_asked.remove(name),
+        };
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return };
+        match (o.encoding, asked) {
+            (Encoding::Sdr, None) => {}
+            (Encoding::Pq { .. }, Some(a)) => {
+                o.encoding = Encoding::Pq { sdr_white: a.sdr_white, srgb: a.srgb };
+                o.cursor_shape = None;
+            }
+            _ => o.redrive = true,
+        }
+        self.wanted = true;
+    }
+
+    /// The first monitor waiting to be driven again (HDR on or off) with
+    /// no frame in flight, let go of and driven anew on the same
+    /// connector: its buffers' keys, for the renderer to forget. It keeps
+    /// its name and size, so its head does not change.
+    pub fn redrive(&mut self) -> Option<Vec<u64>> {
+        if !self.active {
+            return None;
+        }
+        let i = self.outs.iter().position(|o| o.redrive && o.free() && !o.dark)?;
+        let old = self.outs.remove(i);
+        let kept: Vec<u64> = old.kept.values().copied().collect();
+        let (connector, vrr_wanted, mode_asked) = (old.connector, old.vrr_wanted, old.mode);
+        drop(old);
+        let conn = match self.drm.get_connector(connector, false) {
+            Ok(c) => c,
+            Err(e) => {
+                log::error!("a monitor driven again: {e}");
+                return Some(kept);
+            }
+        };
+        match self.drive(&conn) {
+            Ok(mut o) => {
+                o.vrr_wanted = vrr_wanted;
+                if o.mode != mode_asked {
+                    o.mode_wanted = Some(mode_asked);
+                }
+                self.outs.insert(i, o);
+            }
+            Err(e) => log::error!("{}: not driven again ({e})", name_of(&conn)),
+        }
+        self.wanted = true;
+        Some(kept)
     }
 
     /// The first monitor with a mode waiting and no frame in flight
@@ -594,6 +718,11 @@ impl Tty {
                 let from = y * plane.size.0 as usize * 4;
                 let to = y * cw as usize * 4;
                 pixels[to..to + plane.size.0 as usize * 4].copy_from_slice(&plane.bgra[from..from + plane.size.0 as usize * 4]);
+            }
+            // In HDR the display blends the plane in PQ: its pixels
+            // encoded as the frames are.
+            if let Encoding::Pq { sdr_white, srgb } = o.encoding {
+                pq_pixels(&mut pixels, sdr_white, srgb);
             }
             let set = bo.write(&pixels).map_err(|e| e.to_string()).and_then(|()| self.drm.set_cursor2(o.crtc, Some(&*bo), plane.hot).map_err(|e| e.to_string()));
             if let Err(e) = set {
@@ -716,6 +845,11 @@ impl Tty {
         if o.vrr_capable && o.vrr_on != o.vrr_wanted {
             set_vrr(o);
         }
+        let owner = 0x01_0000 | (u32::from(o.crtc) & 0xffff);
+        if o.told != Some(o.encoding) {
+            renderer.encode(owner, o.encoding);
+            o.told = Some(o.encoding);
+        }
         let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
         let id = {
             let fd = buffer.handles().next().ok_or("a buffer without planes")?;
@@ -728,7 +862,7 @@ impl Tty {
                 self.next_key += 1;
                 let k = (0x5754 << 48) | self.next_key;
                 // Its buffers one owner, apart from the other screens'.
-                renderer.keep_target(k, external(&buffer)?, 0x01_0000 | (u32::from(o.crtc) & 0xffff))?;
+                renderer.keep_target(k, external(&buffer)?, owner)?;
                 o.kept.insert(id, k);
                 log::debug!("{name}: buffer {k:#x} kept ({} in all)", o.kept.len());
                 k
@@ -818,6 +952,93 @@ fn plain_colour(drm: &DrmDevice, crtc: crtc::Handle, connector: connector::Handl
         Ok(()) => log::info!("monitor colour made plain: {}", cleared.join(", ")),
         Err(e) => log::warn!("monitor colour left as found ({}): {e}", cleared.join(", ")),
     }
+}
+
+/// A monitor told to take PQ over BT.2020, ten bits a channel: its
+/// connector's Colorspace, HDR_OUTPUT_METADATA (`edid::output_metadata`)
+/// and max bpc, set as `plain_colour` sets them back, in one commit that
+/// may change the mode. Refused when the connector lacks any of them.
+fn hdr_colour(drm: &DrmDevice, crtc: crtc::Handle, connector: connector::Handle, caps: &edid::Hdr) -> Result<(), String> {
+    let props = drm.get_properties(connector).map_err(|e| e.to_string())?;
+    let find = |name: &str| {
+        props.iter().find_map(|(h, _)| drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == name.as_bytes()).map(|i| (*h, i)))
+    };
+    let (colorspace, info) = find("Colorspace").ok_or("no Colorspace property")?;
+    let bt2020 = match info.value_type() {
+        property::ValueType::Enum(values) => {
+            let (raw, named) = values.values();
+            named.iter().position(|v| v.name().to_bytes() == b"BT2020_RGB").map(|i| raw[i]).ok_or("no BT2020_RGB colorspace")?
+        }
+        _ => return Err("Colorspace is not an enum".into()),
+    };
+    let (metadata, _) = find("HDR_OUTPUT_METADATA").ok_or("no HDR_OUTPUT_METADATA property")?;
+    let blob = drm.create_property_blob(&edid::output_metadata(caps)).map_err(|e| format!("metadata blob: {e}"))?;
+    let blob = match blob {
+        property::Value::Blob(id) => id,
+        _ => return Err("metadata blob of no id".into()),
+    };
+    let mut req = AtomicModeReq::new();
+    req.add_raw_property(connector.into(), colorspace, bt2020);
+    req.add_raw_property(connector.into(), metadata, blob);
+    if let Some((bpc, info)) = find("max bpc") {
+        let ten = match info.value_type() {
+            property::ValueType::UnsignedRange(lo, hi) => 10u64.clamp(lo, hi),
+            _ => 10,
+        };
+        req.add_raw_property(connector.into(), bpc, ten);
+    }
+    // The CRTC's own colour left plain, as SDR does.
+    let mut cleared = Vec::new();
+    if let Ok(props) = drm.get_properties(crtc) {
+        for (h, v) in props.iter() {
+            let Ok(i) = drm.get_property(*h) else { continue };
+            if matches!(i.name().to_bytes(), b"CTM" | b"DEGAMMA_LUT" | b"GAMMA_LUT") && *v != 0 {
+                req.add_raw_property(crtc.into(), *h, 0);
+                cleared.push(i.name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req).map_err(|e| e.to_string())?;
+    if !cleared.is_empty() {
+        log::info!("monitor colour made plain: {}", cleared.join(", "));
+    }
+    Ok(())
+}
+
+/// Premultiplied BGRA, SDR, encoded as an HDR screen's frames are
+/// (genoma-render's `encode`): decoded, BT.709 to BT.2020, SDR white at
+/// `sdr_white` cd/m², PQ; premultiplied again. For a cursor plane.
+fn pq_pixels(bgra: &mut [u8], sdr_white: f32, srgb: bool) {
+    let decode: Vec<f64> = (0..256)
+        .map(|v| {
+            let e = f64::from(v) / 255.0;
+            if srgb {
+                if e <= 0.04045 { e / 12.92 } else { ((e + 0.055) / 1.055).powf(2.4) }
+            } else {
+                e.powf(2.2)
+            }
+        })
+        .collect();
+    let white = f64::from(sdr_white) / 10_000.0;
+    // BT.709 to BT.2020 (ITU-R BT.2087), by rows.
+    const M: [[f64; 3]; 3] = [[0.627404, 0.329283, 0.043313], [0.069097, 0.919540, 0.011362], [0.016391, 0.088013, 0.895595]];
+    for px in bgra.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            continue;
+        }
+        let straight = |c: u8| decode[usize::from(((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8)];
+        let rgb = [straight(px[2]), straight(px[1]), straight(px[0])];
+        let out: Vec<u8> =
+            M.iter().map(|row| (genoma_render::pq((row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]) * white) * f64::from(a)).round() as u8).collect();
+        (px[2], px[1], px[0]) = (out[0], out[1], out[2]);
+    }
+}
+
+/// A connector's EDID, as its monitor gave it.
+fn edid_of(drm: &DrmDevice, connector: connector::Handle) -> Option<Vec<u8>> {
+    let id = property_value(drm, connector, "EDID").filter(|v| *v != 0)?;
+    drm.get_property_blob(id).ok()
 }
 
 /// A property's value on a KMS object, by its name.

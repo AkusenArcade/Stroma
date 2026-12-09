@@ -252,6 +252,7 @@ pub struct App {
     pub restore: crate::restore::Restore,
     pub lock: crate::lock::Lock,
     pub effects: crate::effects::Effects,
+    pub colour: crate::colour::Colour,
     pub output_management: crate::output_management::OutputManagement,
     pub cursor: crate::cursor::Cursor,
     pub gamma: crate::gamma::Gamma,
@@ -362,6 +363,7 @@ impl App {
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
+        let colour = crate::colour::Colour::new(&server.handle);
         crate::screencopy::global(&server.handle);
         crate::output_management::global(&server.handle);
         crate::gamma::global(&server.handle);
@@ -437,6 +439,7 @@ impl App {
             protocols,
             lock,
             effects,
+            colour,
             output_management: Default::default(),
             cursor,
             gamma: Default::default(),
