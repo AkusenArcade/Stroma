@@ -296,9 +296,13 @@ impl Surfaces {
         if let Some(older) = self.left.remove(&id) {
             self.give_back(renderer, older);
         }
-        // An X11 surface with an alpha keeps the picture it replaces a
-        // commit longer (`earlier`); the one kept before that goes.
-        let keep = before.as_ref().is_some_and(|b| !b.opaque) && is_x11(surface);
+        // An X11 surface keeps the picture it replaces a commit longer
+        // (`earlier`) when either has an alpha; the one kept before that
+        // goes. Steam's content is an opaque child window whose buffers
+        // Xwayland shows straight; it takes the child away half a second
+        // before closing, and its own window, clear, is what remains
+        // (Akusen, 2026-12-09): opaque, then clear.
+        let keep = is_x11(surface) && keeps_before(before.as_ref().map(|b| b.opaque), opaque_buffer(&buffer));
         let unnamed = if keep { self.earlier.get(&id).map(|e| e.key) } else { before.as_ref().map(|x| x.key) };
         let key = self.id();
         // Xwayland's buffers are in its own space, its scale over the
@@ -437,6 +441,24 @@ impl Surfaces {
     }
 }
 
+/// Whether an X11 surface keeps the picture a commit replaces: when there
+/// is one and either it or the new one has an alpha. Two opaque pictures
+/// (a game's) never hold a buffer longer.
+fn keeps_before(before_opaque: Option<bool>, now_opaque: bool) -> bool {
+    before_opaque.is_some_and(|b| !b || !now_opaque)
+}
+
+/// Whether a buffer has no alpha, from its format alone.
+fn opaque_buffer(buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer) -> bool {
+    if let Ok(d) = get_dmabuf(buffer) {
+        return external::opaque(d.format().code as u32);
+    }
+    if let Ok(px) = smithay::wayland::single_pixel_buffer::get_single_pixel_buffer(buffer) {
+        return px.rgba8888()[3] == 255;
+    }
+    with_buffer_contents(buffer, |_, _, data| matches!(data.format, smithay::reexports::wayland_server::protocol::wl_shm::Format::Xrgb8888)).unwrap_or(true)
+}
+
 /// Whether a surface is Xwayland's: an X11 window's.
 fn is_x11(surface: &WlSurface) -> bool {
     surface.client().is_some_and(|c| c.get_data::<smithay::xwayland::XWaylandClientData>().is_some())
@@ -489,4 +511,20 @@ fn covers(region: Option<&smithay::wayland::compositor::RegionAttributes>, size:
     let (w, h) = (size.0.ceil() as i32, size.1.ceil() as i32);
     r.rects.iter().all(|(k, _)| matches!(k, RectangleKind::Add))
         && r.rects.iter().any(|(_, x)| x.loc.x <= 0 && x.loc.y <= 0 && x.loc.x + x.size.w >= w && x.loc.y + x.size.h >= h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keeps_before;
+
+    /// Steam's dialogs: opaque pictures (its content, an opaque child
+    /// window's buffers shown straight), then its own window, clear.
+    #[test]
+    fn an_x11_picture_is_kept_when_either_it_or_the_next_has_an_alpha() {
+        assert!(keeps_before(Some(true), false), "opaque, then clear: Steam's closing");
+        assert!(keeps_before(Some(false), false), "clear, then clear");
+        assert!(keeps_before(Some(false), true), "with an alpha, then opaque");
+        assert!(!keeps_before(Some(true), true), "a game's opaque frames hold no buffer longer");
+        assert!(!keeps_before(None, false), "nothing before");
+    }
 }
