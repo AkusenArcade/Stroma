@@ -333,8 +333,20 @@ impl Tty {
                         }
                         for o in &mut t.outs {
                             // The compositor on the other terminal may have
-                            // put the monitor in HDR again.
-                            plain_colour(&t.drm, o.crtc, o.connector);
+                            // put the monitor in HDR, or out of it: told
+                            // again what this one drives it in. HDR refused
+                            // now, it is driven again (in SDR, if refused
+                            // again) before its next frame.
+                            match o.caps {
+                                Some(caps) => {
+                                    if let Err(e) = hdr_colour(&t.drm, o.crtc, o.connector, &caps) {
+                                        log::warn!("{}: HDR refused coming back ({e}); driven again", o.screen.name);
+                                        plain_colour(&t.drm, o.crtc, o.connector);
+                                        o.redrive = true;
+                                    }
+                                }
+                                None => plain_colour(&t.drm, o.crtc, o.connector),
+                            }
                             o.surface.reset_buffers();
                             // Buffers made again: the old ones let go of.
                             for (_, key) in o.kept.drain() {
