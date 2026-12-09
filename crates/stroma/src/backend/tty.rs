@@ -228,7 +228,21 @@ impl Fence for FrameFence {
     }
 }
 
+impl Drop for Tty {
+    /// Stroma leaving: its monitors in HDR set plain for whatever follows.
+    fn drop(&mut self) {
+        self.plain_hdr();
+    }
+}
+
 impl Tty {
+    /// The monitors driven in HDR set back to plain colour.
+    fn plain_hdr(&self) {
+        for o in self.outs.iter().filter(|o| o.caps.is_some()) {
+            plain_colour(&self.drm, o.crtc, o.connector);
+        }
+    }
+
     /// `asked`: each monitor's mode as its config asks it.
     pub fn open(
         events: &LoopHandle<'static, App>,
@@ -320,6 +334,10 @@ impl Tty {
                     SessionEvent::PauseSession => {
                         log::info!("session paused (another terminal)");
                         t.libinput.suspend();
+                        // What comes next (a greeter, niri) may know nothing
+                        // of HDR: monitors left in it set plain, if the
+                        // device is still ours to.
+                        t.plain_hdr();
                         t.drm.pause();
                         t.active = false;
                     }
@@ -629,7 +647,19 @@ impl Tty {
                 return Some(kept);
             }
         };
-        match self.drive(&conn) {
+        // Failing, tried once more in SDR: a monitor left undriven stays
+        // black with its head still there.
+        let name = name_of(&conn);
+        let driven = self.drive(&conn).or_else(|e| {
+            log::error!("{name}: not driven again ({e}); trying SDR");
+            let asked = self.hdr_asked.remove(&name);
+            let sdr = self.drive(&conn);
+            if let Some(a) = asked {
+                self.hdr_asked.insert(name.clone(), a);
+            }
+            sdr
+        });
+        match driven {
             Ok(mut o) => {
                 o.vrr_wanted = vrr_wanted;
                 if o.mode != mode_asked {
@@ -637,7 +667,7 @@ impl Tty {
                 }
                 self.outs.insert(i, o);
             }
-            Err(e) => log::error!("{}: not driven again ({e})", name_of(&conn)),
+            Err(e) => log::error!("{name}: not driven at all ({e}): black until it is plugged again"),
         }
         self.wanted = true;
         Some(kept)
@@ -1010,7 +1040,10 @@ fn hdr_colour(drm: &DrmDevice, crtc: crtc::Handle, connector: connector::Handle,
             }
         }
     }
-    drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req).map_err(|e| e.to_string())?;
+    let committed = drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req).map_err(|e| e.to_string());
+    // The connector holds its own reference once committed.
+    let _ = drm.destroy_property_blob(blob);
+    committed?;
     if !cleared.is_empty() {
         log::info!("monitor colour made plain: {}", cleared.join(", "));
     }

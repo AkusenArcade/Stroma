@@ -560,7 +560,8 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, Mutex<Params>> for App {
                 let unit = match tf {
                     // PQ's maximum is its minimum plus 10 000, whatever was set.
                     Tf::Pq => 10_000.0,
-                    Tf::Linear => 80.0,
+                    // Every other curve's 1 at its maximum: 80 cd/m² unless
+                    // set (scRGB's own is `create_windows_scrgb`).
                     _ => luminances[1],
                 };
                 let luminances = if tf == Tf::Pq { [luminances[0], luminances[0] + 10_000.0, luminances[2]] } else { luminances };

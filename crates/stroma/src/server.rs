@@ -183,6 +183,7 @@ impl CompositorHandler for App {
         }
         // A colour description set or unset: in force with its buffers.
         if self.colour.commit(surface) {
+            self.surfaces.describe_again(&self.renderer, surface);
             self.touch(&root);
             self.backend.redraw();
         }

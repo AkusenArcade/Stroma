@@ -194,6 +194,14 @@ impl Surfaces {
         }
     }
 
+    /// A surface's colour description changed with no new buffer: the
+    /// picture it shows decoded as it now says.
+    pub fn describe_again(&self, renderer: &Renderer, surface: &WlSurface) {
+        if let Some(s) = self.shown.get(&surface.id()) {
+            renderer.describe(s.key, crate::colour::of_surface(surface));
+        }
+    }
+
     /// What a surface has attached, taken in.
     fn take(&mut self, renderer: &Renderer, surface: &WlSurface) {
         let (assigned, scale, release) = with_states(surface, |s| {
