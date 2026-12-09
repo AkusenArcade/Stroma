@@ -356,6 +356,9 @@ struct Client {
     seats: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
     clear: bool,
+    /// `--opaque`: its whole surface said opaque (its opaque region), as a
+    /// game's swapchain does, whatever its alpha holds.
+    opaque: bool,
     /// `--stripes N`: black and white stripes N pixels wide across the
     /// picture, for what bends it to show.
     stripes: Option<u32>,
@@ -871,6 +874,7 @@ fn main() {
         seats,
         pointer: None,
         clear: args.iter().any(|a| a == "--clear"),
+        opaque: args.iter().any(|a| a == "--opaque"),
         stripes: value("--stripes").and_then(|n| n.parse().ok()),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
@@ -1034,6 +1038,11 @@ impl Client {
             let region = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
             region.add(0, 0, w as i32, h as i32);
             effect.set_blur_region(Some(region.wl_region()));
+        }
+        if self.opaque {
+            let region = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
+            region.add(0, 0, w as i32, h as i32);
+            surface.set_opaque_region(Some(region.wl_region()));
         }
         if self.input_later && self.animate.is_some() {
             let none = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");

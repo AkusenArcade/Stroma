@@ -66,6 +66,11 @@ pub struct Surfaces {
     next: u64,
     /// Buffers the GPU is done with, given back on the loop.
     done: channel::Sender<Given>,
+    /// Imports a monitor shows straight (direct scanout), by how many
+    /// flips hold them, and the pictures replaced meanwhile: given back
+    /// once their buffer is off screen.
+    on_screen: HashMap<u64, usize>,
+    after_screen: Vec<Shown>,
 }
 
 /// A buffer given back: released, and its release point signalled.
@@ -83,7 +88,17 @@ pub fn give(buffer: &WlBuffer, release: Option<&DrmSyncPoint>) {
 
 impl Surfaces {
     pub fn new(done: channel::Sender<Given>) -> Surfaces {
-        Surfaces { shown: HashMap::new(), left: HashMap::new(), pinned: HashSet::new(), doomed: HashSet::new(), buffers: HashMap::new(), next: 0, done }
+        Surfaces {
+            shown: HashMap::new(),
+            left: HashMap::new(),
+            pinned: HashSet::new(),
+            doomed: HashSet::new(),
+            buffers: HashMap::new(),
+            next: 0,
+            done,
+            on_screen: HashMap::new(),
+            after_screen: Vec::new(),
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -174,7 +189,42 @@ impl Surfaces {
         }
     }
 
+    /// The client's buffer a picture shows, for a monitor to show it
+    /// straight (direct scanout): its surface, the dmabuf, and its import.
+    pub fn scanout_buffer(&self, key: u64) -> Result<(ObjectId, Dmabuf, u64), &'static str> {
+        let (id, s) = self.shown.iter().find(|(_, s)| s.key == key).ok_or("not a client's picture")?;
+        let (Some(held), Some(import)) = (&s.held, s.import) else { return Err("its buffer is not a dmabuf") };
+        let d = get_dmabuf(held).map_err(|_| "its buffer is not a dmabuf")?;
+        Ok((id.clone(), d.clone(), import))
+    }
+
+    /// A monitor's flip holds this import on screen.
+    pub fn hold_on_screen(&mut self, import: u64) {
+        *self.on_screen.entry(import).or_default() += 1;
+    }
+
+    /// A monitor no longer shows this import: the pictures that showed it
+    /// and were replaced meanwhile given back when none holds it.
+    pub fn off_screen(&mut self, renderer: &Renderer, import: u64) {
+        let Some(n) = self.on_screen.get_mut(&import) else { return };
+        *n -= 1;
+        if *n > 0 {
+            return;
+        }
+        self.on_screen.remove(&import);
+        let (free, kept): (Vec<Shown>, Vec<Shown>) = std::mem::take(&mut self.after_screen).into_iter().partition(|s| s.import == Some(import));
+        self.after_screen = kept;
+        for s in free {
+            self.give_back(renderer, s);
+        }
+    }
+
     fn give_back(&mut self, renderer: &Renderer, before: Shown) {
+        // Shown straight on a monitor: given back once off it.
+        if before.import.is_some_and(|i| self.on_screen.contains_key(&i)) {
+            self.after_screen.push(before);
+            return;
+        }
         // Its buffer destroyed while it was shown: let go now.
         if let Some(i) = before.import
             && !self.pinned.contains(&i)

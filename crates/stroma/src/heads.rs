@@ -108,6 +108,9 @@ pub struct Head {
     /// `HDR_OFF_AFTER`), with a timer set to look again.
     hdr_since: Option<std::time::Instant>,
     hdr_waking: bool,
+    /// Its last frame shown straight from a client's buffer ("direct"), or
+    /// why not (crate::scanout): told by `stroma msg monitors`.
+    pub scanout: Option<String>,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -314,6 +317,7 @@ impl App {
             hdr_asked: None,
             hdr_since: None,
             hdr_waking: false,
+            scanout: None,
             target,
             origin,
             camera,

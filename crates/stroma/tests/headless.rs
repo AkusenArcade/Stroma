@@ -4130,6 +4130,45 @@ fn an_auto_hdr_monitor_follows_hdr_content_fullscreen() {
     s.until_hdr(Some(300.0), Duration::from_secs(5));
 }
 
+/// Direct scanout is chosen from the frame composed: a fullscreen window
+/// alone on a head is a client's picture covering it (here a shared-memory
+/// one, so it is drawn: the reason says the rest held); one not said
+/// opaque, the cursor drawn over it, or `direct-scanout = false`, keeps
+/// it drawn too; the cursor of a pointer elsewhere does not; with no
+/// window fullscreen nothing is said.
+#[test]
+fn direct_scanout_is_chosen_from_the_frame() {
+    let scanout = |s: &Stroma| s.monitors()[0].scanout.clone();
+    let mut s = Stroma::start();
+    s.client(&[]);
+    s.settle();
+    assert_eq!(scanout(&s), None, "no window fullscreen");
+    s.client(&["--fullscreen", "--app-id", "full"]);
+    s.settle();
+    // The pointer away from this head: no cursor drawn over it.
+    s.input(Input::Motion { x: 5000.0, y: 5000.0 });
+    s.settle();
+    // Not said opaque: what is under would show through its alpha.
+    s.client(&["--fullscreen", "--app-id", "see-through"]);
+    s.settle();
+    assert_eq!(scanout(&s).as_deref(), Some("the picture on top is not opaque"));
+    s.client(&["--fullscreen", "--opaque", "--app-id", "again", "--colour", "102030"]);
+    s.settle();
+    assert_eq!(scanout(&s).as_deref(), Some("its buffer is not a dmabuf"), "{:?}", s.windows());
+    // The pointer over it: its cursor, drawn with the frame (headless has
+    // no cursor plane), lies over the picture.
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    s.settle();
+    assert_eq!(scanout(&s).as_deref(), Some("the picture on top does not cover the screen"));
+    std::fs::write(s.dir.join("config.toml"), "[[monitor]]\nname = \"STROMA-1\"\ndirect-scanout = false\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while scanout(&s).as_deref() != Some("off in its config") {
+        assert!(Instant::now() < until, "still {:?}", scanout(&s));
+        s.client(&["--fullscreen", "--opaque", "--app-id", "more"]);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// A client asking what its screen is (color-management-v1's
 /// `get_information`, which a terminal does as it opens) is told, and
 /// Stroma lives on: `done` sent inside that request panicked

@@ -533,6 +533,12 @@ pub struct MonitorConfig {
     /// can: off, always on, or only while a window is fullscreen on it.
     #[serde(default)]
     pub vrr: Vrr,
+    /// A fullscreen window's buffer shown straight, not drawn again by
+    /// Stroma (direct scanout), where nothing else shows over it and its
+    /// colour needs no converting: true unless set false, as Umbriel's
+    /// `direct_scanout`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_scanout: Option<bool>,
     /// How its rooms lay out their windows, over `[layout] mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<RoomLayout>,

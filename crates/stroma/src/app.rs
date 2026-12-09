@@ -2339,6 +2339,7 @@ impl App {
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
                         frames: self.heads.iter().find(|h| h.monitor == m.id).map_or(0, |h| h.frames),
                         hdr: self.backend.hdr_of(&m.name).map(|(white, _)| white),
+                        scanout: self.heads.iter().position(|h| h.monitor == m.id).filter(|i| self.fullscreen_on(*i)).and_then(|i| self.heads[i].scanout.clone()),
                     })
                     .collect(),
             )),
@@ -2820,6 +2821,10 @@ impl App {
         // Onto the panel as it stands: composed upright, turned there.
         let mut list = list;
         list.turn = self.heads[head].turn();
+        // A fullscreen window alone on it: its buffer shown straight.
+        if self.scan_out(head, &list) {
+            return;
+        }
         let (w, h) = self.heads[head].mode;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();
@@ -2862,6 +2867,7 @@ impl App {
     /// frame, and the loop goes back to sleep.
     pub fn frame(&mut self) {
         let now = Instant::now();
+        self.give_back_off_screen();
         self.switch_modes();
         self.sweep_closing(now);
         let mut motion = self.scene.advance(now, 1.0);

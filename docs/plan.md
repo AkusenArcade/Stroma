@@ -831,8 +831,30 @@ screen does without a tone-mapping pass of their own.
   (`apply_hdr`, heads.rs). Headless screens can say they are HDR
   (`STROMA_HEADLESS_HDR`) for the tests. Untagged X11 content cannot be
   told apart: `on`, as on Umbriel.
-  Not yet: `auto` / `fullscreen` in Bioma's page, direct scanout of an
-  HDR game, ICC, GPUs.
+  Bioma's page offers OFF / ON / AUTO / FULLSCREEN (Hyprland OFF / ON /
+  AUTO, its `cm_auto_hdr` being global).
+- 2026-12-09: **direct scanout** (crate::scanout, phase 2's leftover too):
+  a head whose composed frame is nothing but one client's picture shows
+  that buffer straight. Read off the frame, not a list of cases: layers
+  from the top, those painting nothing on the screen passed (a window
+  scrolled away, its rim and shadow, the cursor of a pointer elsewhere);
+  the first that paints must be one opaque image covering the screen at
+  its pixels, unrounded, unfiltered, unfaded, nothing over it (the cursor
+  drawn with the frame, Bioma's overlay, a dialog, the gamma ramps all
+  are); a client's dmabuf of the screen's size; its colour the screen's
+  (SDR on SDR; PQ over BT.2020 at the screen's SDR white on HDR: a game's
+  reference white of 203 on a screen whose SDR white is 300 is drawn, as
+  Umbriel does). The flip goes through the KMS surface under Smithay's
+  GbmBufferedSurface (its `frame_submitted` is a no-op for a flip it did
+  not make); framebuffers made once a buffer (four kept), a format tested
+  once (TEST_ONLY), refused for good if the test or the flip fails. The
+  client's buffer is held until another flip has replaced it on screen
+  (`Surfaces::hold_on_screen` / `off_screen`), then given back.
+  `[[monitor]] direct-scanout = false` turns it off; `stroma msg
+  monitors` says "direct" or why not while a window is fullscreen.
+  Headless tests the choice (`direct_scanout_is_chosen_from_the_frame`);
+  the KMS flip only on his machine.
+  Not yet: ICC, GPUs; tearing (Smithay 0.7 has no `tearing-control`).
 
 ### 5. Bioma's look on windows — 3 weeks
 

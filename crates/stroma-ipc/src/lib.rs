@@ -559,6 +559,11 @@ pub struct Monitor {
     /// Driven in HDR (PQ over BT.2020): its SDR white, cd/m². None: SDR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<f32>,
+    /// While a window is fullscreen on it: "direct" when its buffer is
+    /// shown straight (direct scanout), else why not, as its last frame
+    /// found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanout: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

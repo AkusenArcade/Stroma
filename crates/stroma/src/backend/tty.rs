@@ -16,7 +16,8 @@
 //! terminals, Ctrl+Alt+Backspace ends Stroma.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    sync::Arc,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::Duration,
@@ -164,11 +165,26 @@ struct Out {
     /// HDR asked on or off: driven again, with buffers of the other
     /// depth, before its next frame.
     redrive: bool,
+    /// Direct scanout: the client's buffer on its way to the screen, the
+    /// one on it, the framebuffers of a few lately shown (a game's
+    /// swapchain, made once), and the formats its plane took or refused.
+    flip: Option<Direct>,
+    direct: Option<Direct>,
+    fbs: Vec<(u64, Arc<smithay::backend::drm::gbm::GbmFramebuffer>)>,
+    took: HashSet<(u32, u64)>,
+    refused: HashSet<(u32, u64)>,
 }
 
 impl Out {
     fn free(&self) -> bool {
         !self.waiting && !self.drawing
+    }
+
+    /// Every client's buffer it holds for direct scanout let go: their
+    /// imports, to be given back.
+    fn let_go_direct(&mut self) -> Vec<u64> {
+        self.fbs.clear();
+        [self.flip.take(), self.direct.take()].into_iter().flatten().map(|d| d.import).collect()
     }
 }
 
@@ -199,6 +215,18 @@ pub struct Tty {
     asked: HashMap<String, ModeAsked>,
     /// The monitors asked to run in HDR, and how.
     hdr_asked: HashMap<String, HdrAsked>,
+    /// Clients' buffers shown straight (direct scanout) that no monitor
+    /// shows any more, by their import: for Stroma to give back
+    /// (`take_off_screen`).
+    off_screen: Vec<u64>,
+}
+
+/// A client's buffer a monitor shows straight from where it lies (direct
+/// scanout): its framebuffer, and the import Stroma holds it by.
+struct Direct {
+    /// Held while it is flipping or shown: dropped, its framebuffer goes.
+    _fb: Arc<smithay::backend::drm::gbm::GbmFramebuffer>,
+    import: u64,
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -272,6 +300,7 @@ impl Tty {
             .insert_source(drm_events, |event, meta, app: &mut App| match event {
                 DrmEvent::VBlank(crtc) => {
                     let mut shown = None;
+                    let mut app_gives_back = false;
                     if let Backend::Tty(t) = &mut app.backend
                         && let Some(o) = t.outs.iter_mut().find(|o| o.crtc == crtc)
                     {
@@ -279,6 +308,16 @@ impl Tty {
                             log::warn!("flip on {}: {e}", o.screen.name);
                         }
                         o.waiting = false;
+                        // A client's buffer flipped onto the screen, or a
+                        // frame of Stroma's: the buffer shown before let go.
+                        let before = match o.flip.take() {
+                            Some(d) => o.direct.replace(d),
+                            None => o.direct.take(),
+                        };
+                        if let Some(d) = before {
+                            t.off_screen.push(d.import);
+                        }
+                        app_gives_back = true;
                         // A head that waited for this one wakes the loop.
                         t.wanted = true;
                         shown = Some((o.screen.name.clone(), o.screen.refresh, o.vrr_on));
@@ -301,6 +340,9 @@ impl Tty {
                             None => (None, 0),
                         };
                         app.head_presented(&name, time, seq, refresh, variable, time.is_some());
+                    }
+                    if app_gives_back {
+                        app.give_back_off_screen();
                     }
                 }
                 DrmEvent::Error(e) => log::error!("KMS: {e}"),
@@ -340,6 +382,13 @@ impl Tty {
                         // of HDR: monitors left in it set plain, if the
                         // device is still ours to.
                         t.plain_hdr();
+                        // What comes back draws anew: clients' buffers
+                        // shown straight given back, their framebuffers
+                        // gone while the device is still ours.
+                        for o in &mut t.outs {
+                            let gone = o.let_go_direct();
+                            t.off_screen.extend(gone);
+                        }
                         t.drm.pause();
                         t.active = false;
                     }
@@ -439,6 +488,7 @@ impl Tty {
             wanted: true,
             active: true,
             next_key: 0,
+            off_screen: Vec::new(),
             drawn,
             cursor_size: None,
             powered: true,
@@ -473,11 +523,13 @@ impl Tty {
             .filter(|c| self.only.as_ref().is_none_or(|w| &name_of(c) == w))
             .collect();
         let mut gone = Vec::new();
-        self.outs.retain(|o| {
+        let off_screen = &mut self.off_screen;
+        self.outs.retain_mut(|o| {
             let keep = connected.iter().any(|c| c.handle() == o.connector);
             if !keep {
                 log::info!("{} unplugged", o.screen.name);
                 gone.push((o.screen.name.clone(), o.kept.values().copied().collect()));
+                off_screen.extend(o.let_go_direct());
             }
             keep
         });
@@ -580,6 +632,11 @@ impl Tty {
             caps,
             able,
             redrive: false,
+            flip: None,
+            direct: None,
+            fbs: Vec::new(),
+            took: HashSet::new(),
+            refused: HashSet::new(),
         })
     }
 
@@ -646,8 +703,9 @@ impl Tty {
             return None;
         }
         let i = self.outs.iter().position(|o| o.redrive && o.free() && !o.dark)?;
-        let old = self.outs.remove(i);
+        let mut old = self.outs.remove(i);
         let kept: Vec<u64> = old.kept.values().copied().collect();
+        self.off_screen.extend(old.let_go_direct());
         let (connector, vrr_wanted, mode_asked) = (old.connector, old.vrr_wanted, old.mode);
         drop(old);
         let conn = match self.drm.get_connector(connector, false) {
@@ -926,6 +984,93 @@ impl Tty {
         renderer.draw_kept_fenced(key, list, move |r| {
             let _ = drawn.send((name, r));
         });
+        Ok(())
+    }
+
+    /// Clients' buffers no monitor shows any more, since last asked.
+    pub fn take_off_screen(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.off_screen)
+    }
+
+    /// A monitor that can take a frame of a client's buffer shown straight
+    /// (direct scanout): driven as it is asked (no mode, HDR switch or mode
+    /// set waiting), its last frame on screen. Its encoding, for the
+    /// buffer's colour to match.
+    pub fn may_scan_out(&self, name: &str) -> Result<Encoding, &'static str> {
+        let o = self.outs.iter().find(|o| o.screen.name == name).ok_or("no such monitor")?;
+        if !self.active || !self.powered || o.dark {
+            return Err("not shown");
+        }
+        if o.mode_wanted.is_some() || o.redrive || o.surface.surface().commit_pending() {
+            return Err("a mode set waits");
+        }
+        Ok(o.encoding)
+    }
+
+    /// A client's buffer shown straight on a monitor (direct scanout), at
+    /// its next vertical blank, instead of a frame drawn by Stroma: a
+    /// framebuffer made of it (once: kept for a few buffers), the plane
+    /// asked first whether it takes that format (asked once a format; one
+    /// refused, at the test or at the flip, is drawn for good). Its buffer
+    /// is held by `import` until another frame replaces it on screen.
+    pub fn scan_out(&mut self, name: &str, buffer: &Dmabuf, import: u64) -> Result<(), String> {
+        use smithay::backend::drm::{PlaneConfig, PlaneState};
+        use smithay::utils::{Rectangle, Transform};
+        let drm_fd = self.drm.device_fd().clone();
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
+        let format = (buffer.format().code as u32, u64::from(buffer.format().modifier));
+        if o.refused.contains(&format) {
+            return Err("its format refused before".into());
+        }
+        let (w, h) = o.mode.size();
+        if buffer.size() != (i32::from(w), i32::from(h)).into() {
+            return Err("not the screen's size".into());
+        }
+        let fb = match o.fbs.iter().find(|(k, _)| *k == import) {
+            Some((_, f)) => f.clone(),
+            None => {
+                let f = smithay::backend::drm::gbm::framebuffer_from_dmabuf(&drm_fd, &self.gbm, buffer, true, false).map_err(|e| {
+                    o.refused.insert(format);
+                    format!("no framebuffer of it: {e}")
+                })?;
+                let f = Arc::new(f);
+                o.fbs.push((import, f.clone()));
+                if o.fbs.len() > 4 {
+                    o.fbs.remove(0);
+                }
+                f
+            }
+        };
+        let plane = PlaneState {
+            handle: o.surface.plane(),
+            config: Some(PlaneConfig {
+                src: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
+                dst: Rectangle::from_size((i32::from(w), i32::from(h)).into()),
+                transform: Transform::Normal,
+                alpha: 1.0,
+                damage_clips: None,
+                fb: *(*fb).as_ref(),
+                fence: None,
+            }),
+        };
+        if !o.took.contains(&format) {
+            if let Err(e) = o.surface.surface().test_state([plane.clone()], false) {
+                o.refused.insert(format);
+                return Err(format!("its plane does not take {:?} {:#x}: {e}", buffer.format().code, format.1));
+            }
+            o.took.insert(format);
+            log::info!("{name}: direct scanout of {:?} {:#x} buffers", buffer.format().code, format.1);
+        }
+        // Its last flip is done: a change of refresh goes in now.
+        if o.vrr_capable && o.vrr_on != o.vrr_wanted {
+            set_vrr(o);
+        }
+        if let Err(e) = o.surface.surface().page_flip([plane], true) {
+            o.refused.insert(format);
+            return Err(format!("flip refused: {e}"));
+        }
+        o.flip = Some(Direct { _fb: fb, import });
+        o.waiting = true;
         Ok(())
     }
 

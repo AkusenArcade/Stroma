@@ -42,6 +42,7 @@ mod remote;
 mod restore;
 mod resize;
 mod scene;
+mod scanout;
 mod scratchpad;
 mod screencopy;
 mod server;
