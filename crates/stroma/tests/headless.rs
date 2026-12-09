@@ -3779,3 +3779,67 @@ fn the_session_comes_back_where_it_was() {
     drop(s);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The windows of a room come back laid out as they were: two stacked in
+/// one column, a third in the column beside it, whatever order their
+/// programs bring them in.
+#[test]
+fn a_room_comes_back_with_its_columns() {
+    let home = std::env::temp_dir().join(format!("stroma-test-home-cols-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let client = env!("CARGO_BIN_EXE_stroma-test-client");
+    let ids = [("col.c", "4060c0"), ("col.d", "c06040"), ("col.e", "40c060")];
+    for (id, colour) in ids {
+        std::fs::write(apps.join(format!("{id}.desktop")), format!("[Desktop Entry]\nType=Application\nName={id}\nExec={client} --app-id {id} --colour {colour}\n")).unwrap();
+    }
+    let config = "[session]\nrestore = true\n";
+    // (column, row) of each, from 1.
+    let layout = |w: &[stroma_ipc::Window]| -> Vec<(String, u64, usize, usize)> {
+        let mut l: Vec<_> = w.iter().filter_map(|x| Some((x.app_id.clone()?, x.room, x.column, x.row))).filter(|x| x.0.starts_with("col.")).collect();
+        l.sort();
+        l
+    };
+    let before = {
+        CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+        let mut s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+        for (id, colour) in ids {
+            s.client(&["--app-id", id, "--colour", colour]);
+            let until = Instant::now() + Duration::from_secs(5);
+            while !s.windows().iter().any(|w| w.app_id.as_deref() == Some(id) && w.focused) {
+                assert!(Instant::now() < until, "{id} never focused");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // c | d | e  ->  [c, d] | e
+        s.act(Action::FocusColumn(-1));
+        s.settle();
+        s.act(Action::JoinColumn(-1));
+        s.settle();
+        let before = layout(&s.windows());
+        let cr: Vec<_> = before.iter().map(|x| (x.2, x.3)).collect();
+        assert_eq!(cr, vec![(1, 1), (1, 2), (2, 1)], "laid out before:\n{}", s.log());
+        let saved = home.join(".local/state/stroma/session.toml");
+        let until = Instant::now() + Duration::from_secs(8);
+        while !std::fs::read_to_string(&saved).is_ok_and(|t| t.matches("spot = ").count() == 3) {
+            assert!(Instant::now() < until, "never written down:\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        before
+    };
+    CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+    let s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+    let until = Instant::now() + Duration::from_secs(10);
+    while layout(&s.windows()).len() < 3 {
+        assert!(Instant::now() < until, "not started again:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    s.settle();
+    let after = layout(&s.windows());
+    assert!(after.iter().all(|x| x.1 == after[0].1), "all in one room: {after:?}");
+    let cr = |l: &[(String, u64, usize, usize)]| l.iter().map(|x| (x.0.clone(), x.2, x.3)).collect::<Vec<_>>();
+    assert_eq!(cr(&after), cr(&before), "laid out as before:\n{}", s.log());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&home);
+}

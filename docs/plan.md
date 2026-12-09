@@ -754,9 +754,19 @@ Stroma instead of niri/Umbriel, and the first public test package.
   empty room at the end of the line the first time, and the rooms given
   back are put in their saved order at the head of the line,
   `Space::order_rooms`), floating at their size, columns as wide,
-  fullscreen. Not yet: a column's place in its room, and tabs or several
-  windows of one column. Headless test with two programs started again by
+  fullscreen. Headless test with two programs started again by
   desktop entries; unit test for the rooms' order.
+- Progress (2026-12-09): **a room comes back laid out as it was.** A tiled
+  window's zone, column and row are written down (`spot`); coming back,
+  it goes among the windows of its room already back as it was among
+  them (`App::spot_back`, `Space::open_at`): into the column of one that
+  shared its column, at its row; else a column of its own after those
+  that were before it. The programs' order no longer decides: started
+  again they brought c, d, e as three columns in reverse; now `[c, d] | e`
+  as saved (headless `a_room_comes_back_with_its_columns`). A dwindle
+  room lays out the same order, so it should follow (not tested). Not
+  yet: heights a hand set inside a column (each window back at weight 1);
+  tabs, when Stroma has them.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

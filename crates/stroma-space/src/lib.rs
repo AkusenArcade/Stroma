@@ -23,6 +23,7 @@ pub use dwindle::Layout;
 pub use geometry::{Axis, Point, Rect, Size};
 pub use hold::{Beside, HOLDER};
 pub use log::{Change, Log, Place};
+pub use scrolling::Spot;
 use scrolling::Strip;
 
 pub type WindowId = u64;
@@ -590,6 +591,21 @@ impl Space {
         let zone = r.focused_zone;
         let spot = r.zones[zone].strip.open(w, width);
         let place = Place { room, zone, spot };
+        self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
+        self.focus(w);
+        self.tidy();
+        Some(place)
+    }
+
+    /// A new tiled window at a given spot of a room's zone, focused: a
+    /// column of its own there, or a row of a column that is there (the
+    /// nearest place that exists, as [`Strip::put`] takes it).
+    pub fn open_at(&mut self, w: WindowId, room: RoomId, zone: usize, spot: Spot) -> Option<Place> {
+        let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
+        let r = self.rooms.get_mut(&room)?;
+        let zone = zone.min(r.zones.len() - 1);
+        r.zones[zone].strip.put(w, spot, width);
+        let place = Place { room, zone, spot: r.zones[zone].strip.find(w)? };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
         self.focus(w);
         self.tidy();

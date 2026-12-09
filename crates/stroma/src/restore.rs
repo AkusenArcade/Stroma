@@ -3,7 +3,7 @@
 //! each window back where it was.
 //!
 //! Written down: the windows (program, monitor, room, floating size, column
-//! width, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
+//! width, a tiled one's zone, column and row, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
 //! nothing has changed for [`SETTLE`]. A session ending closes every
 //! program at once and Stroma goes before the wait is over, so the file
 //! keeps the desktop as it was, not as it emptied.
@@ -14,9 +14,13 @@
 //! windows come, each takes the place of a window of its program not yet
 //! given back: its room (a declared one by name; otherwise its monitor's
 //! room of that place, a new one at the end of the line the first time, so
-//! the windows that shared a room share one again — in another order
-//! perhaps), floating at its size, its column as wide, fullscreen. What has
-//! not come within [`WAIT`] is let go.
+//! the windows that shared a room share one again), floating at its size,
+//! its column as wide, fullscreen. A tiled one goes among the windows of
+//! its room already back as it was among them: into the column of one that
+//! shared its column, at its row; else a column of its own, after those
+//! that were before it. Whatever order the programs bring their windows
+//! in, the room is laid out again as it was. What has not come within
+//! [`WAIT`] is let go.
 
 use std::{
     collections::HashMap,
@@ -25,7 +29,7 @@ use std::{
 };
 
 use stroma_config::{Saved, SavedWindow};
-use stroma_space::{RoomId, Size};
+use stroma_space::{RoomId, Size, Spot, WindowId};
 
 use crate::App;
 
@@ -49,6 +53,8 @@ pub struct Restore {
     until: Option<Instant>,
     /// A saved room (monitor, place) and the room it became.
     rooms: HashMap<(String, usize), RoomId>,
+    /// The tiled windows given back, and their saved zone, column and row.
+    given: Vec<(WindowId, [usize; 3])>,
 }
 
 /// Where a window goes back to.
@@ -59,6 +65,8 @@ pub struct Back {
     pub floating: bool,
     pub size: Option<Size>,
     pub width: Option<f64>,
+    /// A tiled window's saved zone, column and row.
+    pub spot: Option<[usize; 3]>,
     pub fullscreen: bool,
 }
 
@@ -185,6 +193,7 @@ impl App {
                     floating: w.floating,
                     size: [w.place[2], w.place[3]],
                     width: (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
+                    spot: if w.floating { None } else { self.space.place(*id).map(|p| [p.zone, p.spot.column, p.spot.row]) },
                     fullscreen: w.fullscreen,
                 })
             })
@@ -285,7 +294,44 @@ impl App {
             floating: w.floating,
             size: w.floating.then_some(Size { w: w.size[0], h: w.size[1] }),
             width: w.width,
+            spot: if w.floating { None } else { w.spot },
             fullscreen: w.fullscreen,
         })
+    }
+
+    /// Where a tiled window coming back goes in `room`, by its saved zone,
+    /// column and row: among the windows of that zone already given back
+    /// and still there, as it was among them. None when none of them is
+    /// there: it opens as any new window.
+    pub(crate) fn spot_back(&mut self, room: RoomId, saved: [usize; 3]) -> Option<(usize, Spot)> {
+        let [zone, column, row] = saved;
+        let space = &self.space;
+        self.restore.given.retain(|(w, _)| space.place(*w).is_some());
+        let here: Vec<(Spot, [usize; 3])> = self
+            .restore
+            .given
+            .iter()
+            .filter_map(|(w, s)| {
+                let p = self.space.place(*w)?;
+                (p.room == room && s[0] == zone).then_some((p.spot, *s))
+            })
+            .collect();
+        // Its column's windows back already: in their column, at its row
+        // among them.
+        if let Some((spot, _)) = here.iter().find(|(_, s)| s[1] == column) {
+            let above = here.iter().filter(|(_, s)| s[1] == column && s[2] < row).count();
+            return Some((zone, Spot { column: spot.column, row: above, alone: false }));
+        }
+        // A column of its own: after the last that was before it, else
+        // before the first that was after it.
+        let before = here.iter().filter(|(_, s)| s[1] < column).map(|(p, _)| p.column).max();
+        let after = here.iter().filter(|(_, s)| s[1] > column).map(|(p, _)| p.column).min();
+        let at = before.map(|c| c + 1).or(after)?;
+        Some((zone, Spot { column: at, row: 0, alone: true }))
+    }
+
+    /// A tiled window given back: the next ones of its room find it.
+    pub(crate) fn given_back(&mut self, w: WindowId, saved: [usize; 3]) {
+        self.restore.given.push((w, saved));
     }
 }

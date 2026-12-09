@@ -788,10 +788,18 @@ impl App {
                 let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
                 area.contains(Point { x: lx + view.x, y: ly + view.y }).then(|| self.space.pad()).flatten()
             });
-            match room.or(pad) {
-                Some(r) => self.space.open_in(id, r),
-                None => self.space.open(id),
+            // A window given back with the session: among its room's
+            // windows back already, as it was among them.
+            let saved = back.as_ref().and_then(|b| b.spot);
+            let at = room.zip(saved).and_then(|(r, s)| Some((r, self.spot_back(r, s)?)));
+            match (at, room.or(pad)) {
+                (Some((r, (zone, spot))), _) => self.space.open_at(id, r, zone, spot),
+                (None, Some(r)) => self.space.open_in(id, r),
+                (None, None) => self.space.open(id),
             };
+            if let Some(s) = saved {
+                self.given_back(id, s);
+            }
             if let Some(w) = width {
                 self.space.set_window_width(id, w);
             }

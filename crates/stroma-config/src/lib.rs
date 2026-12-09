@@ -346,6 +346,10 @@ pub struct SavedWindow {
     /// A tiled window's column width, as a share of its screen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
+    /// A tiled window's place in its room: its zone, its column along the
+    /// zone and its row in that column, each from 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spot: Option<[usize; 3]>,
     pub fullscreen: bool,
 }
 
