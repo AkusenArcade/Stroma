@@ -1011,6 +1011,9 @@ impl App {
         w.images.clear();
         w.mapped = false;
         w.asked = None;
+        // Reset with it, as xdg-shell has an unmapped window: a fullscreen
+        // it wants again it asks for again.
+        w.fullscreen = false;
         self.unlist_window(root);
         self.opening.remove(&id);
         self.space.close(id);

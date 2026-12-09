@@ -215,8 +215,16 @@ impl CompositorHandler for App {
         if let Some(t) = self.server.xdg.toplevel_surfaces().iter().find(|t| t.wl_surface() == &root).cloned()
             && !t.is_initial_configure_sent()
         {
+            // A shown window whose picture this commit takes away is reset
+            // by Smithay in the same commit: unmapped first (out of its
+            // room), then placed again as a new one. The other way round
+            // the placing found it still in its room and did nothing, and
+            // the unmap then took it out for good: gamescope's window, its
+            // game replacing its launcher, stayed a 40 × 28 frame.
+            self.committed(&root);
             self.place_new(&root);
             t.send_configure();
+            return;
         }
         self.committed(&root);
     }

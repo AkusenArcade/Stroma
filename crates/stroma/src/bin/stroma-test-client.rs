@@ -288,6 +288,10 @@ struct Client {
     /// `--input-later`: no input region while animating, the whole surface
     /// after (Bioma's input surfaces grow so to find the pointer).
     input_later: bool,
+    /// `--remap`: once drawn, the window takes its picture away and comes
+    /// back fullscreen, as gamescope does when its game replaces its
+    /// launcher: `remapping`, then configured and drawn again.
+    remap: bool,
     configured: bool,
     exit: bool,
     compositor: CompositorState,
@@ -798,6 +802,7 @@ fn main() {
         animate: None,
         animated: 0,
         input_later: args.iter().any(|a| a == "--input-later"),
+        remap: args.iter().any(|a| a == "--remap"),
         configured: false,
         exit: false,
         compositor,
@@ -943,7 +948,7 @@ impl Client {
         surface.damage_buffer(0, 0, w as i32, h as i32);
         // Animating, the next callback is asked for even past the end: its
         // coming is what says the animation is over.
-        if self.animate.is_some() {
+        if self.animate.is_some() || self.remap {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         }
         if let Some(p) = &self.presentation {
@@ -960,6 +965,22 @@ impl CompositorHandler for Client {
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        // Shown once: the picture taken away (an unmap, which resets the
+        // window), then an empty commit and fullscreen asked, as gamescope
+        // does; the next configure draws it again.
+        if self.remap {
+            self.remap = false;
+            if let Shell::Window(window) = &self.shell {
+                println!("remapping");
+                let surface = window.wl_surface();
+                surface.attach(None, 0, 0);
+                surface.commit();
+                self.configured = false;
+                surface.commit();
+                window.set_fullscreen(None);
+            }
+            return;
+        }
         let Some(until) = self.animate else { return };
         if Instant::now() >= until {
             self.animate = None;

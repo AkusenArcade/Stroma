@@ -1505,6 +1505,25 @@ fn a_window_maximized_before_its_first_commit_is_shown() {
     assert_eq!(s.pixel_of("STROMA-1", x, y), ORANGE, "drawn");
 }
 
+/// A window that takes its picture away and comes back fullscreen, as
+/// gamescope does when its game replaces its launcher (Akusen, 2026-12-09,
+/// Guild Wars 2), is placed again and shown: the unmap, which Smithay
+/// takes as a reset in the same commit, used to be seen after the new
+/// first configure had gone, so the window was never placed again and
+/// stayed a 40 × 28 frame at the pointer.
+#[test]
+fn a_window_unmapped_and_back_fullscreen_is_shown() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_heads("1280x720");
+    let w = s.client(&["--remap", "--colour", "c06040"]);
+    w.wait_for("remapping", Duration::from_secs(5));
+    s.settle();
+    let listed = s.windows().into_iter().next().expect("the window listed again");
+    assert!(listed.fullscreen, "fullscreen as asked: {listed:?}");
+    assert_eq!(listed.rect, [0.0, 0.0, 1280.0, 720.0], "its whole monitor");
+    assert_eq!(s.pixel_of("STROMA-1", 640.0, 360.0), ORANGE, "drawn");
+}
+
 /// A window asking to be fullscreen before it is shown, as a game does,
 /// covers its whole monitor, the bar over it included, and is told the
 /// monitor's size; the other monitor goes on as it was.
