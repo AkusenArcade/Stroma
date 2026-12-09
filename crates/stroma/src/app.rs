@@ -2338,6 +2338,7 @@ impl App {
                         rooms: m.rooms().iter().map(|r| r.0).collect(),
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
                         frames: self.heads.iter().find(|h| h.monitor == m.id).map_or(0, |h| h.frames),
+                        hdr: self.backend.hdr_of(&m.name).map(|(white, _)| white),
                     })
                     .collect(),
             )),

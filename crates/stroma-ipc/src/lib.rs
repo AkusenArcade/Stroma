@@ -556,6 +556,9 @@ pub struct Monitor {
     /// Frames drawn on it since Stroma started.
     #[serde(default)]
     pub frames: u64,
+    /// Driven in HDR (PQ over BT.2020): its SDR white, cd/m². None: SDR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
