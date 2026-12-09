@@ -1716,7 +1716,10 @@ fn x11_on_a_scaled_head_works_in_its_pixels() {
     let x = s.client_x11(&display, &["--colour", "c06040"]);
     x.wait_for("x11 mapped", Duration::from_secs(10));
     s.settle();
-    let w = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window");
+    let ws = s.windows();
+    eprintln!("LOG\n{}", s.log().lines().filter(|l| !l.contains("TRACE")).collect::<Vec<_>>().join("\n"));
+    eprintln!("windows {:?}", ws.iter().map(|w| (w.id, w.app_id.clone(), w.place)).collect::<Vec<_>>());
+    let w = ws.into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window");
     let told = x.wait_for("x11 configured", Duration::from_secs(5));
     assert!(told.ends_with(&format!("{} {}", (w.rect[2] * 2.0) as i32, (w.rect[3] * 2.0) as i32)), "told {told}, laid out {:?}", w.rect);
     s.settle();
@@ -4206,4 +4209,40 @@ fn a_client_asking_what_the_screen_is_is_told() {
     s.client(&[]);
     s.settle();
     assert_eq!(s.windows().len(), 2, "Stroma still there:\n{}", s.log());
+}
+
+/// An X11 window its program paints clear and then closes leaves with what
+/// it showed before: Steam's windows do so, and the window was gone at
+/// once, its frame leaving alone (Akusen, 2026-12-09).
+#[test]
+fn an_x11_window_emptied_before_it_closes_leaves_with_what_it_showed() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    // Eight times slower: the leaving lasts over a second.
+    let mut s = Stroma::start_with(&[("STROMA_XWAYLAND", std::ffi::OsStr::new("1")), ("STROMA_SLOW", std::ffi::OsStr::new("8"))]);
+    let until = Instant::now() + Duration::from_secs(10);
+    let display = loop {
+        if let Some(d) = s.log().lines().find_map(|l| l.split("Xwayland ready: DISPLAY=").nth(1).map(str::to_owned)) {
+            break d.trim().to_owned();
+        }
+        assert!(Instant::now() < until, "Xwayland never ready; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let x = s.client_x11(&display, &["--argb", "--colour", "c06040", "--leave-after", "6000", "--emptied"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).expect("the X11 window");
+    assert_eq!(s.pixel(w.place[0] + 50.0, w.place[1] + 50.0), ORANGE);
+    x.wait_for("x11 left", Duration::from_secs(10));
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("(stroma-x11) closed") {
+        assert!(Instant::now() < until, "the window never closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shot = s.dir.join("leaving.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let leaving = image::open(&shot).unwrap().to_rgba8();
+    let near = |p: &image::Rgba<u8>| p.0[..3].iter().zip(ORANGE).all(|(a, b)| a.abs_diff(b) < 40);
+    assert!(leaving.pixels().filter(|p| near(p)).count() > 1000, "the window seen as it was while it leaves");
+    s.settle();
+    assert_ne!(s.pixel(w.place[0] + 50.0, w.place[1] + 50.0), ORANGE, "the window has left");
 }

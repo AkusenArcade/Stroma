@@ -56,7 +56,10 @@
 //! configure. With `--override X Y` it is an override-redirect window there
 //! (a menu's kind), 200 × 100. With `--menu DX DY` it opens, once placed, a
 //! menu of its own (override-redirect, on the same connection, 120 × 60,
-//! 40c040) DX, DY from its corner, and says `x11 menu`.
+//! 40c040) DX, DY from its corner, and says `x11 menu`. `--argb` makes it of
+//! depth 32 (an alpha, as Steam's windows). `--leave-after MS` unmaps and
+//! destroys it that long after mapping (`x11 left`); with `--emptied`, it is
+//! painted clear first.
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
@@ -548,11 +551,32 @@ fn x11(args: &[String]) {
     let (w, h) = size.unwrap_or(if at.is_some() { (200, 100) } else { (400, 300) });
     let (x, y) = at.unwrap_or((0, 0));
     let win = conn.generate_id().expect("an id");
+    // `--argb`: a window of depth 32, with an alpha, as Steam's are; its
+    // colour opaque.
+    let argb = args.iter().any(|a| a == "--argb").then(|| {
+        let screen = &conn.setup().roots[n];
+        let visual = screen
+            .allowed_depths
+            .iter()
+            .filter(|d| d.depth == 32)
+            .flat_map(|d| d.visuals.iter())
+            .find(|v| v.class == VisualClass::TRUE_COLOR)
+            .expect("a visual of depth 32")
+            .visual_id;
+        let map = conn.generate_id().expect("an id");
+        conn.create_colormap(ColormapAlloc::NONE, map, root, visual).expect("a colormap");
+        (visual, map)
+    });
     let aux = CreateWindowAux::new()
-        .background_pixel(pixel)
+        .background_pixel(if argb.is_some() { 0xff00_0000 | pixel } else { pixel })
         .override_redirect(u32::from(at.is_some()))
         .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION);
-    conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a window");
+    if let Some((visual, map)) = argb {
+        let aux = aux.border_pixel(0).colormap(map);
+        conn.create_window(32, win, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, visual, &aux).expect("a window");
+    } else {
+        conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a window");
+    }
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-x11\0stroma-x11\0").expect("its class");
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Stroma X11 test client").expect("its name");
     let protocols = conn.intern_atom(false, b"WM_PROTOCOLS").expect("asked").reply().expect("an atom").atom;
@@ -737,6 +761,25 @@ fn x11(args: &[String]) {
             Event::MapNotify(_) => {
                 seen_mapped = true;
                 println!("x11 mapped");
+                // `--leave-after MS`: unmapped and destroyed by itself that
+                // long after mapping, as a program closes its own window.
+                // With `--emptied`, painted clear first, as Steam's windows
+                // are a moment before they close.
+                if let Some(ms) = value("--leave-after").and_then(|v| v.parse().ok()) {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    if args.iter().any(|a| a == "--emptied") {
+                        conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().background_pixel(0)).expect("emptied");
+                        conn.clear_area(false, win, 0, 0, 0, 0).expect("cleared");
+                        conn.flush().expect("flushed");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    conn.unmap_window(win).expect("unmapped");
+                    conn.destroy_window(win).expect("destroyed");
+                    conn.flush().expect("flushed");
+                    println!("x11 left");
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    return;
+                }
                 if paste {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     conn.convert_selection(win, clipboard, utf8, into, x11rb::CURRENT_TIME).expect("asked");

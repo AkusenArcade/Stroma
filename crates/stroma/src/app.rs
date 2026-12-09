@@ -1097,7 +1097,7 @@ impl App {
             self.arrange();
             return;
         }
-        self.leave(w.frame, &w.parts);
+        self.leave(w.frame, &w.parts, &w.images, &w.pictures);
         self.surfaces.forget_surface(&self.renderer, surface);
         self.order();
         self.focus_keyboard();
@@ -1111,7 +1111,7 @@ impl App {
         let frame = self.new_frame();
         let Some(w) = self.windows.get_mut(&id) else { return };
         let (old, parts) = (std::mem::replace(&mut w.frame, frame), std::mem::take(&mut w.parts));
-        w.images.clear();
+        let (images, pictures) = (std::mem::take(&mut w.images), w.pictures.clone());
         w.mapped = false;
         w.asked = None;
         // Reset with it, as xdg-shell has an unmapped window: a fullscreen
@@ -1120,7 +1120,7 @@ impl App {
         self.unlist_window(root);
         self.opening.remove(&id);
         self.space.close(id);
-        self.leave(old, &parts);
+        self.leave(old, &parts, &images, &pictures);
         self.order();
         self.focus_keyboard();
         self.arrange();
@@ -1128,9 +1128,15 @@ impl App {
 
     /// A window's frame leaving: the opening the other way, back into the
     /// pointer as its content fades, over the closing time. The pictures it
-    /// shows are kept until it has gone (`sweep_closing`).
-    fn leave(&mut self, frame: Frame, parts: &[smithay::reexports::wayland_server::backend::ObjectId]) {
-        let kept = self.surfaces.detach(parts);
+    /// shows are kept until it has gone (`sweep_closing`); one its program
+    /// emptied first is shown as it was before (`Surfaces::detach`).
+    fn leave(&mut self, frame: Frame, parts: &[smithay::reexports::wayland_server::backend::ObjectId], images: &[NodeId], pictures: &[crate::surfaces::Part]) {
+        let kept = self.surfaces.detach(&self.renderer, parts);
+        for (n, p) in images.iter().zip(pictures) {
+            if let Some((_, before)) = kept.1.iter().find(|(emptied, _)| *emptied == p.key) {
+                text(&mut self.scene, *n, Prop::Src, &format!("genoma:external/{before}/{}", p.opaque as u8));
+            }
+        }
         let close = self.motion.close;
         let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
         let (x, y) = (x as f32, y as f32);

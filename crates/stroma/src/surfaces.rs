@@ -35,10 +35,14 @@ pub struct Shown {
     /// A dmabuf's import, which its client may destroy while a leaving
     /// window still shows it.
     import: Option<u64>,
+    /// When it was committed.
+    at: std::time::Instant,
 }
 
-/// Pictures a leaving window keeps until it has left (`Surfaces::detach`).
-pub struct Kept(Vec<Shown>);
+/// Pictures a leaving window keeps until it has left (`Surfaces::detach`),
+/// and the ones it leaves with in place of those its program emptied:
+/// (emptied, before).
+pub struct Kept(Vec<Shown>, pub Vec<(u64, u64)>);
 
 /// A surface of a window's tree, where it sits in the window, and what it
 /// shows.
@@ -58,6 +62,10 @@ pub struct Surfaces {
     /// (unmapped): kept, in case the window it was is leaving, until the
     /// surface shows something again or is forgotten.
     left: HashMap<ObjectId, Shown>,
+    /// The picture before the one shown, of an X11 surface with an alpha:
+    /// kept one commit longer, so a window its program empties before
+    /// closing it leaves with what it showed (`detach`).
+    earlier: HashMap<ObjectId, Shown>,
     /// Imported buffers a leaving window still shows, and those of them
     /// whose client has destroyed them meanwhile: dropped once let go.
     pinned: HashSet<u64>,
@@ -91,6 +99,7 @@ impl Surfaces {
         Surfaces {
             shown: HashMap::new(),
             left: HashMap::new(),
+            earlier: HashMap::new(),
             pinned: HashSet::new(),
             doomed: HashSet::new(),
             buffers: HashMap::new(),
@@ -143,7 +152,7 @@ impl Surfaces {
         if let Ok(d) = get_dmabuf(b)
             && let Some(id) = self.buffers.remove(d)
         {
-            let shown = self.shown.values().chain(self.left.values()).any(|s| s.import == Some(id));
+            let shown = self.shown.values().chain(self.left.values()).chain(self.earlier.values()).any(|s| s.import == Some(id));
             if shown {
                 log::info!("buffer {id} destroyed while shown: kept until its surface lets it go");
             }
@@ -157,17 +166,29 @@ impl Surfaces {
 
     /// The pictures of these surfaces taken over by a window leaving the
     /// screen: theirs until `release`, whatever the client does meanwhile.
-    pub fn detach(&mut self, surfaces: &[ObjectId]) -> Kept {
-        let mut kept = Vec::new();
+    /// An X11 surface its program emptied before closing it leaves with
+    /// the picture before: Steam paints its windows clear a moment before
+    /// it closes them, and the window was gone at once, its frame leaving
+    /// alone (Akusen, 2026-12-09).
+    pub fn detach(&mut self, renderer: &Renderer, surfaces: &[ObjectId]) -> Kept {
+        let (mut kept, mut instead) = (Vec::new(), Vec::new());
         for id in surfaces {
-            if let Some(s) = self.shown.remove(id).or_else(|| self.left.remove(id)) {
+            let last = self.shown.remove(id).or_else(|| self.left.remove(id));
+            let earlier = self.earlier.remove(id);
+            if let (Some(s), Some(e)) = (&last, &earlier)
+                && empty(renderer, s.key)
+            {
+                log::info!("surface {id:?} emptied {} ms before it left: it leaves with the picture before", s.at.elapsed().as_millis());
+                instead.push((s.key, e.key));
+            }
+            for s in last.into_iter().chain(earlier) {
                 if let Some(i) = s.import {
                     self.pinned.insert(i);
                 }
                 kept.push(s);
             }
         }
-        Kept(kept)
+        Kept(kept, instead)
     }
 
     /// Pictures a leaving window has done with.
@@ -184,7 +205,7 @@ impl Surfaces {
     }
 
     pub fn forget_surface(&mut self, renderer: &Renderer, s: &WlSurface) {
-        for gone in [self.shown.remove(&s.id()), self.left.remove(&s.id())].into_iter().flatten() {
+        for gone in [self.shown.remove(&s.id()), self.left.remove(&s.id()), self.earlier.remove(&s.id())].into_iter().flatten() {
             self.give_back(renderer, gone);
         }
     }
@@ -275,6 +296,10 @@ impl Surfaces {
         if let Some(older) = self.left.remove(&id) {
             self.give_back(renderer, older);
         }
+        // An X11 surface with an alpha keeps the picture it replaces a
+        // commit longer (`earlier`); the one kept before that goes.
+        let keep = before.as_ref().is_some_and(|b| !b.opaque) && is_x11(surface);
+        let unnamed = if keep { self.earlier.get(&id).map(|e| e.key) } else { before.as_ref().map(|x| x.key) };
         let key = self.id();
         // Xwayland's buffers are in its own space, its scale over the
         // layout's (crate::xwayland): its pictures are that much smaller.
@@ -284,7 +309,7 @@ impl Surfaces {
             // (crate::sync).
             match self.import(renderer, &d) {
                 Ok(b) => {
-                    renderer.name(key, b, before.as_ref().map(|x| x.key));
+                    renderer.name(key, b, unnamed);
                     if let Some(c) = crate::colour::of_surface(surface) {
                         renderer.describe(key, Some(c));
                     }
@@ -296,6 +321,7 @@ impl Surfaces {
                         release,
                         copied: None,
                         import: Some(b),
+                        at: std::time::Instant::now(),
                     }
                 }
                 Err(e) => {
@@ -315,11 +341,11 @@ impl Surfaces {
                 log::error!("single pixel: {e}");
                 return;
             }
-            renderer.name(key, b, before.as_ref().map(|x| x.key));
+            renderer.name(key, b, unnamed);
             if let Some(c) = crate::colour::of_surface(surface) {
                 renderer.describe(key, Some(c));
             }
-            Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None }
+            Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None, at: std::time::Instant::now() }
         } else {
             let got = with_buffer_contents(&buffer, |ptr, len, data| {
                 let (w, h) = (data.width as usize, data.height as usize);
@@ -342,7 +368,7 @@ impl Surfaces {
                 log::error!("shm: {e}");
                 return;
             }
-            renderer.name(key, b, before.as_ref().map(|x| x.key));
+            renderer.name(key, b, unnamed);
             if let Some(c) = crate::colour::of_surface(surface) {
                 renderer.describe(key, Some(c));
             }
@@ -354,10 +380,20 @@ impl Surfaces {
                 release: None,
                 copied: Some(b),
                 import: None,
+                at: std::time::Instant::now(),
             }
         };
         if let Some(b) = before {
-            self.give_back(renderer, b);
+            if keep {
+                if let Some(older) = self.earlier.insert(id.clone(), b) {
+                    self.give_back(renderer, older);
+                }
+            } else {
+                self.give_back(renderer, b);
+            }
+        }
+        if !keep && let Some(older) = self.earlier.remove(&id) {
+            self.give_back(renderer, older);
         }
         self.shown.insert(id, shown);
     }
@@ -398,6 +434,43 @@ impl Surfaces {
                 Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque })
             })
             .collect()
+    }
+}
+
+/// Whether a surface is Xwayland's: an X11 window's.
+fn is_x11(surface: &WlSurface) -> bool {
+    surface.client().is_some_and(|c| c.get_data::<smithay::xwayland::XWaylandClientData>().is_some())
+}
+
+/// Whether the picture of `key` holds nothing: drawn small and read back,
+/// no pixel with more than a trace of alpha. Asked once, as a window
+/// leaves; it waits for the GPU.
+fn empty(renderer: &Renderer, key: u64) -> bool {
+    const SIDE: u32 = 64;
+    let mut list = genoma_render::DrawList::default();
+    list.push_image(genoma_render::Image {
+        key,
+        pixels: Default::default(),
+        width: SIDE,
+        height: SIDE,
+        origin: [0.0, 0.0],
+        size: [SIDE as f32, SIDE as f32],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha: 1.0,
+        clip: genoma_render::Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: genoma_render::Rect::IDENTITY,
+        filter: genoma_render::Image::NO_FILTER,
+        mask: None,
+        blend: 0,
+    });
+    match renderer.snapshot(SIDE, SIDE, list) {
+        Ok(px) => px.chunks_exact(4).all(|p| p[3] < 4),
+        Err(e) => {
+            log::warn!("whether a picture is empty: {e}");
+            false
+        }
     }
 }
 
