@@ -342,6 +342,10 @@ struct Client {
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     /// `--pq`: its pixels said to be PQ over BT.2020 (color-management-v1).
     pq: Option<smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_management_surface_v1::WpColorManagementSurfaceV1>,
+    /// `--viewport S`: drawn as a fractional-scale client draws, a buffer
+    /// of round(size × S) pixels shown at its size through wp_viewport
+    /// (Chromium, Electron at 1.5).
+    viewport: Option<(f64, smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport)>,
     /// `--rooms`: the workspaces as told (handle, name, shown, place), and
     /// the one to activate.
     rooms: Vec<(ExtWorkspaceHandleV1, String, bool, u32)>,
@@ -849,6 +853,7 @@ fn main() {
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
         pq: None,
+        viewport: None,
         rooms: Vec::new(),
         rooms_want: None,
         ime: None,
@@ -929,6 +934,11 @@ fn main() {
         let manager: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_fractional_scale_manager_v1");
         let _ = manager.get_fractional_scale(client.shell.wl_surface(), &qh, Fractional);
     }
+    if let Some(s) = value("--viewport").and_then(|s| s.parse::<f64>().ok()) {
+        use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+        let viewporter: WpViewporter = globals.bind(&qh, 1..=1, Ignore).expect("wp_viewporter");
+        client.viewport = Some((s, viewporter.get_viewport(client.shell.wl_surface(), &qh, Ignore)));
+    }
     if args.iter().any(|a| a == "--blur") && !matches!(client.shell, Shell::Lock(..)) {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
         let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");
@@ -971,8 +981,11 @@ fn main() {
 impl Client {
     fn draw(&mut self, qh: &QueueHandle<Client>) {
         let (w, h) = self.size;
-        let stride = w as i32 * 4;
-        let (buffer, canvas) = self.pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888).expect("a buffer");
+        // Through a viewport, the buffer is the size times its scale, in
+        // pixels; the surface stays the size.
+        let (bw, bh) = self.viewport.as_ref().map_or((w, h), |(s, _)| ((f64::from(w) * s).round() as u32, (f64::from(h) * s).round() as u32));
+        let stride = bw as i32 * 4;
+        let (buffer, canvas) = self.pool.create_buffer(bw as i32, bh as i32, stride, wl_shm::Format::Argb8888).expect("a buffer");
         // Animating, the colour's brightness steps each frame: every frame
         // is a different picture.
         let step = (self.animated % 64) as u8;
@@ -989,7 +1002,7 @@ impl Client {
         }
         if let Some(n) = self.stripes.filter(|n| *n > 0) {
             for (i, px) in canvas.chunks_exact_mut(4).enumerate() {
-                let x = i as u32 % w;
+                let x = i as u32 % bw;
                 let v = if (x / n).is_multiple_of(2) { 0 } else { 0xff };
                 px.copy_from_slice(&[v, v, v, 0xff]);
             }
@@ -1004,7 +1017,10 @@ impl Client {
             let none = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
             surface.set_input_region(Some(none.wl_region()));
         }
-        surface.damage_buffer(0, 0, w as i32, h as i32);
+        if let Some((_, viewport)) = &self.viewport {
+            viewport.set_destination(w as i32, h as i32);
+        }
+        surface.damage_buffer(0, 0, bw as i32, bh as i32);
         // Animating, the next callback is asked for even past the end: its
         // coming is what says the animation is over.
         if self.animate.is_some() || self.remap {

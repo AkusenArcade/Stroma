@@ -2781,6 +2781,33 @@ fn casts_on_a_scaled_head_are_in_its_pixels() {
     assert_eq!(format(monitor), (1920, 1080));
 }
 
+/// On a head at scale 1.5, a fractional-scale client's buffer (round(size ×
+/// 1.5) pixels shown through wp_viewport, as Chromium and Electron draw)
+/// lands one to one on the screen's pixels: stripes one pixel wide come
+/// out pure black and white, never resampled grey, wherever the window
+/// stands (gaps of 13 put windows on half pixels: 13 × 1.5 = 19.5).
+#[test]
+fn a_fractional_buffer_lands_one_to_one_on_a_scaled_head() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[layout]\ngap = 13\n\n[[monitor]]\nname = \"STROMA-1\"\nscale = 1.5\n".into()));
+    let mut s = Stroma::start();
+    s.client(&["--viewport", "1.5", "--stripes", "1", "--app-id", "a"]);
+    s.client(&["--viewport", "1.5", "--stripes", "1", "--app-id", "b"]);
+    s.settle();
+    let shot = s.dir.join("stripes.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let picture = image::open(&shot).unwrap().to_rgba8();
+    for w in s.windows() {
+        let [x, y, width, height] = w.place.map(|v| v * 1.5);
+        let (x0, y) = ((x + 24.0).ceil() as u32, (y + height / 2.0) as u32);
+        let x1 = ((x + width - 24.0).floor() as u32).min(picture.width() - 1);
+        let row: Vec<u8> = (x0..x1).map(|x| picture.get_pixel(x, y).0[0]).collect();
+        let greys: Vec<u8> = row.iter().copied().filter(|v| *v != 0 && *v != 0xff).collect();
+        assert!(greys.is_empty(), "window {:?} at {:?}: {} of {} pixels resampled, e.g. {:?}", w.app_id, w.place, greys.len(), row.len(), &greys[..greys.len().min(8)]);
+        assert!(row.len() > 100 && row.windows(2).all(|p| p[0] != p[1]), "window {:?} at {:?}: stripes not one pixel apart: {:?}", w.app_id, w.place, &row[..row.len().min(16)]);
+        eprintln!("window {:?} at {:?}: {} pixels one to one", w.app_id, w.place, row.len());
+    }
+}
+
 /// An X11 program's drop-down (an override-redirect window of its own, as
 /// Steam's) is in its window's cast, where it is over it. Needs Xwayland
 /// and PipeWire.
