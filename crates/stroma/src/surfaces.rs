@@ -119,12 +119,20 @@ impl Surfaces {
         Ok(id)
     }
 
-    /// The last of a buffer: gone once nothing drawn needs it.
+    /// The last of a buffer: gone once nothing drawn needs it. One a
+    /// surface still shows stays until it is replaced or the surface goes:
+    /// Xwayland destroys an X11 window's buffers before its window manager
+    /// hears the window unmapped, and the window's frost stood a moment
+    /// with nothing in it (Akusen, 2026-12-09: Steam's windows closing).
     pub fn forget_buffer(&mut self, renderer: &Renderer, b: &WlBuffer) {
         if let Ok(d) = get_dmabuf(b)
             && let Some(id) = self.buffers.remove(d)
         {
-            if self.pinned.contains(&id) {
+            let shown = self.shown.values().chain(self.left.values()).any(|s| s.import == Some(id));
+            if shown {
+                log::info!("buffer {id} destroyed while shown: kept until its surface lets it go");
+            }
+            if shown || self.pinned.contains(&id) {
                 self.doomed.insert(id);
             } else {
                 renderer.drop_buffer(id);
@@ -166,7 +174,14 @@ impl Surfaces {
         }
     }
 
-    fn give_back(&self, renderer: &Renderer, before: Shown) {
+    fn give_back(&mut self, renderer: &Renderer, before: Shown) {
+        // Its buffer destroyed while it was shown: let go now.
+        if let Some(i) = before.import
+            && !self.pinned.contains(&i)
+            && self.doomed.remove(&i)
+        {
+            renderer.drop_buffer(i);
+        }
         if let Some(h) = before.held {
             let tx = self.done.clone();
             let release = before.release;

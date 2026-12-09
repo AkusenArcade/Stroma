@@ -361,6 +361,10 @@ impl App {
             return;
         }
         if let Some(surface) = self.window_of_x11(window) {
+            // Told, for a window whose frost was seen alone as it closed
+            // (Steam's, 2026-12-09): which came first, this or its buffers
+            // destroyed (crate::surfaces, forget_buffer).
+            log::info!("X11 window {:?} ({}) closed", window.window_id(), window.class());
             self.window_closed(&surface);
         }
     }
