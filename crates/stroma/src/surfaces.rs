@@ -66,6 +66,12 @@ pub struct Surfaces {
     /// kept one commit longer, so a window its program empties before
     /// closing it leaves with what it showed (`detach`).
     earlier: HashMap<ObjectId, Shown>,
+    /// X11 surfaces whose picture went clear over an opaque one: shown
+    /// with the picture before (`earlier`) until they paint again or
+    /// leave. Steam empties a dialog up to half a second before closing
+    /// it, and the frame stood empty that long, then the content came
+    /// back to leave with it (Akusen, 2026-12-09).
+    blank: HashSet<ObjectId>,
     /// Imported buffers a leaving window still shows, and those of them
     /// whose client has destroyed them meanwhile: dropped once let go.
     pinned: HashSet<u64>,
@@ -100,6 +106,7 @@ impl Surfaces {
             shown: HashMap::new(),
             left: HashMap::new(),
             earlier: HashMap::new(),
+            blank: HashSet::new(),
             pinned: HashSet::new(),
             doomed: HashSet::new(),
             buffers: HashMap::new(),
@@ -175,8 +182,9 @@ impl Surfaces {
         for id in surfaces {
             let last = self.shown.remove(id).or_else(|| self.left.remove(id));
             let earlier = self.earlier.remove(id);
+            let blank = self.blank.remove(id);
             if let (Some(s), Some(e)) = (&last, &earlier)
-                && empty(renderer, s.key)
+                && (blank || empty(renderer, s.key))
             {
                 log::info!("surface {id:?} emptied {} ms before it left: it leaves with the picture before", s.at.elapsed().as_millis());
                 instead.push((s.key, e.key));
@@ -205,6 +213,7 @@ impl Surfaces {
     }
 
     pub fn forget_surface(&mut self, renderer: &Renderer, s: &WlSurface) {
+        self.blank.remove(&s.id());
         for gone in [self.shown.remove(&s.id()), self.left.remove(&s.id()), self.earlier.remove(&s.id())].into_iter().flatten() {
             self.give_back(renderer, gone);
         }
@@ -284,6 +293,7 @@ impl Surfaces {
         let Some(assigned) = assigned else { return };
         let id = surface.id();
         let before = self.shown.remove(&id);
+        let was_blank = self.blank.remove(&id);
         let BufferAssignment::NewBuffer(buffer) = assigned else {
             // Taken away: kept aside, for the window's leaving.
             if let Some(b) = before
@@ -302,7 +312,12 @@ impl Surfaces {
         // Xwayland shows straight; it takes the child away half a second
         // before closing, and its own window, clear, is what remains
         // (Akusen, 2026-12-09): opaque, then clear.
-        let keep = is_x11(surface) && keeps_before(before.as_ref().map(|b| b.opaque), opaque_buffer(&buffer));
+        // A blank surface (`blank`) keeps the picture before it went clear
+        // whatever comes: the clear one it shows goes.
+        let x11 = is_x11(surface);
+        let now_opaque = opaque_buffer(&buffer);
+        let before_opaque = before.as_ref().map(|b| b.opaque);
+        let keep = x11 && !was_blank && keeps_before(before_opaque, now_opaque);
         let unnamed = if keep { self.earlier.get(&id).map(|e| e.key) } else { before.as_ref().map(|x| x.key) };
         let key = self.id();
         // Xwayland's buffers are in its own space, its scale over the
@@ -396,8 +411,21 @@ impl Surfaces {
                 self.give_back(renderer, b);
             }
         }
-        if !keep && let Some(older) = self.earlier.remove(&id) {
+        if !keep
+            && !was_blank
+            && let Some(older) = self.earlier.remove(&id)
+        {
             self.give_back(renderer, older);
+        }
+        // Clear over opaque, or clear again while blank: read back (the
+        // GPU waited for), so only then.
+        if self.earlier.contains_key(&id) && x11 && may_be_blank(was_blank, before_opaque, now_opaque) && empty(renderer, shown.key) {
+            if !was_blank {
+                log::info!("surface {id:?} emptied while shown: it shows the picture before until it paints again or leaves");
+            }
+            self.blank.insert(id.clone());
+        } else if was_blank {
+            log::info!("surface {id:?} painted again after it emptied");
         }
         self.shown.insert(id, shown);
     }
@@ -428,6 +456,7 @@ impl Surfaces {
         tree.iter()
             .filter_map(|(s, at)| {
                 let b = self.shown.get(&s.id())?;
+                let b = if self.blank.contains(&s.id()) { self.earlier.get(&s.id()).unwrap_or(b) } else { b };
                 let to = with_states(s, |st| st.cached_state.get::<ViewportCachedState>().current().dst);
                 let size = to.map_or(b.size, |d| (d.w as f32, d.h as f32));
                 // Said opaque by its client (its opaque region covers it):
@@ -446,6 +475,15 @@ impl Surfaces {
 /// (a game's) never hold a buffer longer.
 fn keeps_before(before_opaque: Option<bool>, now_opaque: bool) -> bool {
     before_opaque.is_some_and(|b| !b || !now_opaque)
+}
+
+/// Whether an X11 surface's new picture is read back to see if it holds
+/// nothing (`Surfaces::blank`): a clear one over an opaque one (Steam
+/// taking its content away), or a clear one again while blank. Never a
+/// clear one after a clear one: a window with an alpha would be read
+/// back every frame, the GPU waited for each time.
+fn may_be_blank(was_blank: bool, before_opaque: Option<bool>, now_opaque: bool) -> bool {
+    !now_opaque && (was_blank || before_opaque == Some(true))
 }
 
 /// Whether a buffer has no alpha, from its format alone.
@@ -515,7 +553,19 @@ fn covers(region: Option<&smithay::wayland::compositor::RegionAttributes>, size:
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_before;
+    use super::{keeps_before, may_be_blank};
+
+    /// Only Steam's turn (opaque content, then its window clear) and the
+    /// commits of a window already blank are read back.
+    #[test]
+    fn only_a_clear_picture_over_an_opaque_one_is_read_back() {
+        assert!(may_be_blank(false, Some(true), false), "opaque, then clear: Steam's closing");
+        assert!(may_be_blank(true, Some(false), false), "blank, then clear again");
+        assert!(!may_be_blank(true, Some(false), true), "blank, then opaque: painted again");
+        assert!(!may_be_blank(false, Some(false), false), "clear after clear: every frame of a window with an alpha");
+        assert!(!may_be_blank(false, Some(true), true), "a game's opaque frames");
+        assert!(!may_be_blank(false, None, false), "nothing before");
+    }
 
     /// Steam's dialogs: opaque pictures (its content, an opaque child
     /// window's buffers shown straight), then its own window, clear.
