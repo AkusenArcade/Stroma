@@ -4074,6 +4074,62 @@ fn a_window_in_pq_is_decoded_onto_the_screen() {
     assert_eq!(s.pixel(plain.place[0] + 100.0, plain.place[1] + 100.0), [0x94; 3], "untagged, as its bytes are");
 }
 
+impl Stroma {
+    /// Until the first monitor's HDR is `want` (its SDR white, None for
+    /// SDR): how long that took.
+    fn until_hdr(&self, want: Option<f32>, within: Duration) -> Duration {
+        let start = Instant::now();
+        while self.monitors()[0].hdr != want {
+            assert!(start.elapsed() < within, "HDR never {want:?}: {:?}\n{}", self.monitors()[0].hdr, self.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        start.elapsed()
+    }
+}
+
+/// `hdr = "fullscreen"`: a monitor goes HDR while a window is fullscreen
+/// on it, once it has stayed so half a second, and back to SDR two
+/// seconds after it is gone (each switch blanks most monitors).
+#[test]
+fn a_fullscreen_hdr_monitor_follows_a_fullscreen_window() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nhdr = \"fullscreen\"\n".into()));
+    let mut s = Stroma::start_full(&[("STROMA_HEADLESS_HDR", "1".as_ref())], "--headless");
+    s.client(&[]);
+    s.settle();
+    assert_eq!(s.monitors()[0].hdr, None, "SDR with no window fullscreen");
+    s.client(&["--fullscreen"]);
+    let on = s.until_hdr(Some(203.0), Duration::from_secs(5));
+    assert!(on >= Duration::from_millis(400), "on at once: {on:?}");
+    s.act(Action::CloseWindow(None));
+    let off = s.until_hdr(None, Duration::from_secs(5));
+    assert!(off >= Duration::from_millis(1800), "off at once: {off:?}");
+}
+
+/// `hdr = "auto"`: the screen is told as PQ while it runs in SDR; a
+/// fullscreen window of SDR leaves the monitor in SDR; one whose surface
+/// is described PQ turns it to HDR.
+#[test]
+fn an_auto_hdr_monitor_follows_hdr_content_fullscreen() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nhdr = \"auto\"\nsdr-white = 300\n".into()));
+    let mut s = Stroma::start_full(&[("STROMA_HEADLESS_HDR", "1".as_ref())], "--headless");
+    // Told HDR while it is still SDR, so a game finds it before going
+    // fullscreen.
+    let asking = s.client(&["--describe"]);
+    let tf = asking.wait_for("screen tf", Duration::from_secs(5));
+    assert!(tf.contains("St2084Pq"), "the screen told as {tf}");
+    assert_eq!(asking.wait_for("screen reference", Duration::from_secs(5)), "screen reference 300");
+    s.act(Action::CloseWindow(None));
+    s.settle();
+    s.client(&["--fullscreen"]);
+    s.settle();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(s.monitors()[0].hdr, None, "SDR content fullscreen keeps SDR");
+    s.act(Action::CloseWindow(None));
+    s.settle();
+    s.client(&["--fullscreen", "--pq"]);
+    s.until_hdr(Some(300.0), Duration::from_secs(5));
+}
+
 /// A client asking what its screen is (color-management-v1's
 /// `get_information`, which a terminal does as it opens) is told, and
 /// Stroma lives on: `done` sent inside that request panicked

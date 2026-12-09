@@ -46,7 +46,29 @@ impl Backend {
     pub fn hdr_of(&self, name: &str) -> Option<(f32, edid::Hdr)> {
         match self {
             Backend::Tty(t) => t.hdr_of(name),
-            _ => None,
+            Backend::Headless(h) => h.hdr_of(name),
+            Backend::Nested(_) => None,
+        }
+    }
+
+    /// A monitor that can be driven in HDR, whether it is or not: what
+    /// its EDID says. Headless screens can when `STROMA_HEADLESS_HDR` is
+    /// set (for tests: they then say they are, drawing as before).
+    pub fn hdr_able(&self, name: &str) -> Option<edid::Hdr> {
+        match self {
+            Backend::Tty(t) => t.hdr_able(name),
+            Backend::Headless(h) => h.hdr_able(),
+            Backend::Nested(_) => None,
+        }
+    }
+
+    /// A monitor's HDR as asked now (None: SDR): driven again where it
+    /// changes on or off.
+    pub fn want_hdr(&mut self, name: &str, asked: Option<stroma_config::HdrAsked>) {
+        match self {
+            Backend::Tty(t) => t.want_hdr(name, asked),
+            Backend::Headless(h) => h.want_hdr(name, asked),
+            Backend::Nested(_) => {}
         }
     }
 

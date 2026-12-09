@@ -143,6 +143,14 @@ impl Description {
         }
     }
 
+    /// HDR content, as `hdr = "auto"` turns a screen to HDR for: PQ or
+    /// linear light (scRGB), brighter than its reference white, or of a
+    /// peak it does not tell (Umbriel's rule: a MaxCLL at or below
+    /// reference white stays SDR; none or zero is unknown).
+    pub fn is_hdr(&self) -> bool {
+        matches!(self.tf, Tf::Pq | Tf::Linear) && self.max_cll.is_none_or(|c| c <= 0.0 || c > self.luminances[2])
+    }
+
     /// Its buffers as Genoma decodes them: nothing to do for SDR in sRGB
     /// primaries, else the curve, the primaries taken to BT.709, and the
     /// light scaled so its reference white lands on SDR white.
@@ -281,10 +289,36 @@ impl Colour {
 }
 
 impl App {
-    /// The screen a description is asked for: its head's, as driven.
+    /// The screen a description is asked for: its head's, as driven; a
+    /// monitor in `hdr = "auto"` that can take HDR is told as HDR while it
+    /// still runs in SDR, as Umbriel does, so a game (Proton) finds HDR
+    /// before it goes fullscreen with it. Its HDR content meanwhile is
+    /// compressed into SDR, as every HDR window on an SDR screen.
     fn screen_description(&self, head: Option<usize>) -> Description {
         let Some(h) = head.and_then(|i| self.heads.get(i)) else { return Description::SDR };
-        Description::of_screen(self.backend.hdr_of(&h.name))
+        if let Some(driven) = self.backend.hdr_of(&h.name) {
+            return Description::of_screen(Some(driven));
+        }
+        let m = self.config.config().monitors.iter().find(|m| m.name == h.name);
+        match (m.filter(|m| m.hdr == stroma_config::Hdr::Auto).and_then(stroma_config::MonitorConfig::hdr_params), self.backend.hdr_able(&h.name)) {
+            (Some(p), Some(caps)) => Description::of_screen(Some((p.sdr_white, caps))),
+            _ => Description::SDR,
+        }
+    }
+
+    /// A head's fullscreen window shows HDR content: its surface, or one
+    /// of its subsurfaces, described so (`Description::is_hdr`).
+    pub fn hdr_shown(&self, head: usize) -> bool {
+        let Some(win) = self.fullscreen_window(head).and_then(|id| self.windows.get(&id)) else { return false };
+        let hdr = std::cell::Cell::new(false);
+        smithay::wayland::compositor::with_surface_tree_downward(
+            win.toplevel.wl_surface(),
+            (),
+            |_, _, ()| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+            |s, _, ()| hdr.set(hdr.get() || self.colour.current.get(&s.id()).is_some_and(Description::is_hdr)),
+            |_, _, ()| !hdr.get(),
+        );
+        hdr.get()
     }
 
     /// The head a surface shows on: its window's, its layer's, else the

@@ -186,6 +186,8 @@ impl CompositorHandler for App {
             self.surfaces.describe_again(&self.renderer, surface);
             self.touch(&root);
             self.backend.redraw();
+            // HDR content shown fullscreen, or gone: `hdr = "auto"` follows.
+            self.apply_hdr();
         }
         // What a surface shows changed: the head showing it drawn again.
         if self.effects.commit(surface) {

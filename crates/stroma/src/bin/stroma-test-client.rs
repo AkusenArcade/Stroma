@@ -193,6 +193,28 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
     }
 }
 
+/// `--describe`: what the screen is said to be, told: `screen tf NAME`
+/// and `screen reference W` (cd/m²).
+struct Told;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_info_v1::WpImageDescriptionInfoV1, Client> for Told {
+    fn event(
+        &self,
+        _: &mut Client,
+        _: &smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_info_v1::WpImageDescriptionInfoV1,
+        event: smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_info_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Client>,
+    ) {
+        use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_info_v1::Event;
+        match event {
+            Event::TfNamed { tf } => println!("screen tf {tf:?}"),
+            Event::Luminances { reference_lum, .. } => println!("screen reference {reference_lum}"),
+            _ => {}
+        }
+    }
+}
+
 /// `--lock-pointer`: the pointer locked on the client's surface once it
 /// enters, and every movement told: what a game asks.
 struct Held;
@@ -961,7 +983,7 @@ fn main() {
         let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_color_manager_v1");
         let feedback = manager.get_surface_feedback(client.shell.wl_surface(), &qh, Ignore);
         let preferred = feedback.get_preferred(&qh, Ignore);
-        let _ = preferred.get_information(&qh, Ignore);
+        let _ = preferred.get_information(&qh, Told);
     }
     if let Some(ms) = value("--activate-after") {
         let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_activation_v1");

@@ -19,12 +19,48 @@ pub struct Headless {
     in_flight: usize,
     /// Frames built since the start.
     pub frames: u64,
+    /// `STROMA_HEADLESS_HDR`: what its screens say of HDR (a panel of
+    /// 1000 cd/m² that takes PQ over BT.2020), and the ones in HDR now,
+    /// with their SDR white. Only told: frames are drawn as in SDR.
+    able: Option<super::edid::Hdr>,
+    hdr: std::collections::HashMap<String, f32>,
 }
 
 impl Headless {
     /// At `hz` refreshes a second (60 unless `STROMA_HEADLESS_HZ` says).
     pub fn new(sizes: Vec<(u32, u32)>, hz: f64) -> Headless {
-        Headless { sizes, interval: Duration::from_secs_f64(1.0 / hz.max(1.0)), wanted: true, next: None, in_flight: 0, frames: 0 }
+        let able = std::env::var_os("STROMA_HEADLESS_HDR").map(|_| super::edid::Hdr {
+            pq: true,
+            bt2020: true,
+            max: 1000.0,
+            max_average: 400.0,
+            min: 0.05,
+            primaries: [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06], [0.3127, 0.329]],
+        });
+        Headless { sizes, interval: Duration::from_secs_f64(1.0 / hz.max(1.0)), wanted: true, next: None, in_flight: 0, frames: 0, able, hdr: std::collections::HashMap::new() }
+    }
+
+    pub fn hdr_able(&self) -> Option<super::edid::Hdr> {
+        self.able
+    }
+
+    pub fn want_hdr(&mut self, name: &str, asked: Option<stroma_config::HdrAsked>) {
+        match (asked, self.able) {
+            (Some(a), Some(_)) => {
+                if self.hdr.insert(name.to_owned(), a.sdr_white) != Some(a.sdr_white) {
+                    log::info!("{name}: HDR, SDR white at {} cd/m² (headless)", a.sdr_white);
+                }
+            }
+            _ => {
+                if self.hdr.remove(name).is_some() {
+                    log::info!("{name}: SDR (headless)");
+                }
+            }
+        }
+    }
+
+    pub fn hdr_of(&self, name: &str) -> Option<(f32, super::edid::Hdr)> {
+        Some((*self.hdr.get(name)?, self.able?))
     }
 
     pub fn redraw(&mut self) {

@@ -159,6 +159,8 @@ struct Out {
     told: Option<Encoding>,
     /// What its EDID says of HDR, while it is driven in HDR.
     caps: Option<edid::Hdr>,
+    /// What its EDID says of HDR where it can be driven so, in HDR or not.
+    able: Option<edid::Hdr>,
     /// HDR asked on or off: driven again, with buffers of the other
     /// depth, before its next frame.
     redrive: bool,
@@ -507,8 +509,10 @@ impl Tty {
         // to the monitor, buffers of ten bits a channel, frames encoded
         // so. Anything refused on the way leaves it in SDR.
         let mut hdr = None;
+        let read = edid_of(&self.drm, conn.handle()).as_deref().and_then(edid::hdr);
+        let able = read.filter(edid::Hdr::usable);
         if let Some(asked) = self.hdr_asked.get(&name).copied() {
-            match edid_of(&self.drm, conn.handle()).as_deref().and_then(edid::hdr) {
+            match read {
                 Some(caps) if caps.usable() => match hdr_colour(&self.drm, crtc, conn.handle(), &caps) {
                     Ok(()) => match self.drm.create_surface(crtc, mode, &[conn.handle()]).map_err(|e| e.to_string()).and_then(|s| {
                         let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
@@ -574,6 +578,7 @@ impl Tty {
             encoding,
             told: None,
             caps,
+            able,
             redrive: false,
         })
     }
@@ -600,6 +605,11 @@ impl Tty {
             (Encoding::Pq { sdr_white, .. }, Some(caps)) => Some((sdr_white, caps)),
             _ => None,
         }
+    }
+
+    /// A monitor that can be driven in HDR, as its EDID says.
+    pub fn hdr_able(&self, name: &str) -> Option<edid::Hdr> {
+        self.outs.iter().find(|o| o.screen.name == name)?.able
     }
 
     /// A monitor's HDR as its config asks it (None: SDR). On or off, it is

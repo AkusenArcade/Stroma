@@ -547,8 +547,11 @@ pub struct MonitorConfig {
     /// preferred mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// High dynamic range, where the monitor can: `"off"` or `"on"` (PQ
-    /// over BT.2020, 10 bits), as Umbriel's `hdr`.
+    /// High dynamic range, where the monitor can (PQ over BT.2020, 10
+    /// bits), as Umbriel's `hdr`: `"off"`, `"on"`, `"auto"` (on while a
+    /// fullscreen window shows HDR content; the screen is told to programs
+    /// as HDR all along, so a game finds it before it goes fullscreen) or
+    /// `"fullscreen"` (on while any window is fullscreen on it).
     #[serde(default, skip_serializing_if = "Hdr::is_off")]
     pub hdr: Hdr,
     /// In HDR, how bright SDR white is shown, in cd/m² (nits): the desktop,
@@ -569,6 +572,8 @@ pub enum Hdr {
     #[default]
     Off,
     On,
+    Auto,
+    Fullscreen,
 }
 
 impl Hdr {
@@ -642,10 +647,17 @@ impl MonitorConfig {
         self.mode.as_deref().and_then(ModeAsked::parse)
     }
 
-    /// HDR as its config asks it: None for SDR. SDR white is kept between
-    /// 80 and 1000 cd/m².
+    /// HDR as its config asks it from the start: None for SDR, and for
+    /// `auto` and `fullscreen`, which start in SDR and follow what is
+    /// shown (`hdr_params`).
     pub fn hdr_asked(&self) -> Option<HdrAsked> {
-        (self.hdr == Hdr::On).then(|| HdrAsked {
+        (self.hdr == Hdr::On).then(|| self.hdr_params()).flatten()
+    }
+
+    /// How HDR is driven when it is on: None where it never is. SDR white
+    /// is kept between 80 and 1000 cd/m².
+    pub fn hdr_params(&self) -> Option<HdrAsked> {
+        (self.hdr != Hdr::Off).then(|| HdrAsked {
             sdr_white: self.sdr_white.unwrap_or(SDR_WHITE).clamp(80.0, 1000.0) as f32,
             srgb: self.sdr_transfer == SdrTransfer::Srgb,
         })

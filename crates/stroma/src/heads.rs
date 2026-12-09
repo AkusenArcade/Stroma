@@ -26,6 +26,12 @@ use stroma_space::{MonitorId, Point, Size};
 
 use crate::App;
 
+/// How long what a head shows must have asked for HDR before an `auto` or
+/// `fullscreen` monitor is switched to it, and asked for SDR before it is
+/// switched back (each switch blanks most monitors a moment).
+const HDR_ON_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+const HDR_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How far apart heads' windows are put in the scene of windows: more than
 /// any head's line of rooms is wide.
 const APART: f32 = 131_072.0;
@@ -94,8 +100,14 @@ pub struct Head {
     /// The mode its config asked, as last told to the backend: asked
     /// again only when the config says another.
     pub mode_asked: Option<Option<stroma_config::ModeAsked>>,
-    /// HDR as its config asked it, as last told to the backend.
+    /// HDR as last told to the backend (None: not yet): as its config
+    /// asks, or, for `auto` and `fullscreen`, as what it shows asks.
     pub hdr_asked: Option<Option<stroma_config::HdrAsked>>,
+    /// Since when what it shows has asked the other way (`auto`,
+    /// `fullscreen`): followed once that has held (`HDR_ON_AFTER`,
+    /// `HDR_OFF_AFTER`), with a timer set to look again.
+    hdr_since: Option<std::time::Instant>,
+    hdr_waking: bool,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -300,6 +312,8 @@ impl App {
             modes: spec.modes,
             mode_asked: None,
             hdr_asked: None,
+            hdr_since: None,
+            hdr_waking: false,
             target,
             origin,
             camera,
@@ -473,23 +487,77 @@ impl App {
                 told.push((h.name.clone(), asked));
             }
         }
-        let mut hdr = Vec::new();
-        for h in &mut self.heads {
-            let asked = self.config.config().monitors.iter().find(|m| m.name == h.name).and_then(stroma_config::MonitorConfig::hdr_asked);
-            if h.hdr_asked != Some(asked) {
-                h.hdr_asked = Some(asked);
-                hdr.push((h.name.clone(), asked));
-            }
-        }
         if let crate::backend::Backend::Tty(t) = &mut self.backend {
             for (name, asked) in told {
                 t.want_mode(&name, asked);
             }
-            for (name, asked) in hdr {
-                t.want_hdr(&name, asked);
+        }
+        self.apply_hdr();
+    }
+
+    /// Each head's HDR as its monitor's config says: off, on, or on while
+    /// what it shows asks it (`auto`: a fullscreen window with HDR
+    /// content; `fullscreen`: any fullscreen window). Most monitors go
+    /// black a moment at each switch, so what is shown must have held
+    /// before it is followed: on after `HDR_ON_AFTER` (a fullscreen
+    /// toggled past is not), off after `HDR_OFF_AFTER` (a game leaving
+    /// fullscreen a moment, a menu, keeps it). Told to the backend where
+    /// it changes, and to programs as a new screen description.
+    pub fn apply_hdr(&mut self) {
+        let now = std::time::Instant::now();
+        let mut told = Vec::new();
+        let mut wake = Vec::new();
+        for i in 0..self.heads.len() {
+            let m = self.config.config().monitors.iter().find(|m| m.name == self.heads[i].name);
+            let (policy, params) = m.map_or((stroma_config::Hdr::Off, None), |m| (m.hdr, m.hdr_params()));
+            let shows = match policy {
+                stroma_config::Hdr::Off => false,
+                stroma_config::Hdr::On => true,
+                stroma_config::Hdr::Fullscreen => self.fullscreen_on(i),
+                stroma_config::Hdr::Auto => self.hdr_shown(i),
+            };
+            let h = &mut self.heads[i];
+            let was = matches!(h.hdr_asked, Some(Some(_)));
+            let follows = matches!(policy, stroma_config::Hdr::Auto | stroma_config::Hdr::Fullscreen);
+            let on = if follows && h.hdr_asked.is_some() && shows != was {
+                let wait = if shows { HDR_ON_AFTER } else { HDR_OFF_AFTER };
+                let held = now.duration_since(*h.hdr_since.get_or_insert(now));
+                if held >= wait {
+                    h.hdr_since = None;
+                    shows
+                } else {
+                    if !std::mem::replace(&mut h.hdr_waking, true) {
+                        wake.push(wait - held);
+                    }
+                    was
+                }
+            } else {
+                h.hdr_since = None;
+                shows
+            };
+            let asked = if on { params } else { None };
+            if h.hdr_asked != Some(asked) {
+                if h.hdr_asked.is_some() && follows {
+                    log::info!("{}: HDR {} for what it shows", h.name, if on { "on" } else { "off" });
+                }
+                h.hdr_asked = Some(asked);
+                told.push((h.name.clone(), asked));
             }
         }
-        // A new SDR white is a new description at once.
+        for after in wake {
+            let timer = smithay::reexports::calloop::timer::Timer::from_duration(after);
+            let _ = self.server.events.insert_source(timer, |_, _, app: &mut App| {
+                for h in &mut app.heads {
+                    h.hdr_waking = false;
+                }
+                app.apply_hdr();
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            });
+        }
+        for (name, asked) in told {
+            self.backend.want_hdr(&name, asked);
+        }
+        // On or off, or a new SDR white: a new description at once.
         self.colour_changed();
     }
 
@@ -546,6 +614,8 @@ impl App {
                 t.want_vrr(&name, on);
             }
         }
+        // HDR follows a fullscreen window too, where it is asked to.
+        self.apply_hdr();
     }
 
     /// The head under a point of the layout; outside them all, the nearest.

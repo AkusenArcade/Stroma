@@ -816,9 +816,23 @@ screen does without a tone-mapping pass of their own.
   white, its panel as target), clients told when that changes; a
   surface's description goes with its buffers to Genoma (4991b58), which
   decodes them (headless `a_window_in_pq_is_decoded_onto_the_screen`).
-  Not yet: `auto` / `fullscreen` as Umbriel's, Bioma's settings rows,
-  direct scanout of an HDR game, ICC, GPUs. On his DP-1 only after his
-  relog: headless cannot drive KMS.
+  Bioma's MONITORS page has the HDR switch and SDR white (Bioma fb1658c);
+  he saw HDR on DP-1 working (2026-12-09).
+- 2026-12-09: captures of an HDR screen are SDR by construction:
+  screencopy (`renderer.snapshot`) and casts (`keep_target`, no `Pq`)
+  draw the scene again into SDR buffers, HDR windows compressed by
+  Genoma's shoulder as on any SDR screen.
+- 2026-12-09: `hdr = "auto" | "fullscreen"` as Umbriel's. `auto` tells
+  the screen as PQ / BT.2020 while it runs in SDR (a game finds HDR before
+  it goes fullscreen) and drives HDR while a fullscreen window shows HDR
+  content (PQ or linear light, MaxCLL above reference white or untold);
+  `fullscreen` while any window is fullscreen. Most monitors blank at each
+  switch, so what is shown must hold: on after 0.5 s, off after 2 s
+  (`apply_hdr`, heads.rs). Headless screens can say they are HDR
+  (`STROMA_HEADLESS_HDR`) for the tests. Untagged X11 content cannot be
+  told apart: `on`, as on Umbriel.
+  Not yet: `auto` / `fullscreen` in Bioma's page, direct scanout of an
+  HDR game, ICC, GPUs.
 
 ### 5. Bioma's look on windows — 3 weeks
 
