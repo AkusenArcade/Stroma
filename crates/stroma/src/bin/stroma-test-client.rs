@@ -7,7 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
-//!                      [--drag] [--wallpaper] [--pq]
+//!                      [--drag] [--wallpaper] [--pq] [--describe]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!
@@ -944,6 +944,14 @@ fn main() {
         let colour = manager.get_surface(client.shell.wl_surface(), &qh, Ignore);
         colour.set_image_description(&description, RenderIntent::Perceptual);
         client.pq = Some(colour);
+    }
+    if args.iter().any(|a| a == "--describe") && !matches!(client.shell, Shell::Lock(..)) {
+        // What a terminal asks first: what its screen is, field by field.
+        use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_manager_v1::WpColorManagerV1;
+        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_color_manager_v1");
+        let feedback = manager.get_surface_feedback(client.shell.wl_surface(), &qh, Ignore);
+        let preferred = feedback.get_preferred(&qh, Ignore);
+        let _ = preferred.get_information(&qh, Ignore);
     }
     if let Some(ms) = value("--activate-after") {
         let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_activation_v1");

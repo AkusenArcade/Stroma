@@ -4046,3 +4046,17 @@ fn a_window_in_pq_is_decoded_onto_the_screen() {
     let plain = s.windows().into_iter().find(|x| x.id != w.id).unwrap();
     assert_eq!(s.pixel(plain.place[0] + 100.0, plain.place[1] + 100.0), [0x94; 3], "untagged, as its bytes are");
 }
+
+/// A client asking what its screen is (color-management-v1's
+/// `get_information`, which a terminal does as it opens) is told, and
+/// Stroma lives on: `done` sent inside that request panicked
+/// wayland-backend and ended Akusen's session (2026-12-09).
+#[test]
+fn a_client_asking_what_the_screen_is_is_told() {
+    let mut s = Stroma::start();
+    s.client(&["--describe"]);
+    s.settle();
+    s.client(&[]);
+    s.settle();
+    assert_eq!(s.windows().len(), 2, "Stroma still there:\n{}", s.log());
+}

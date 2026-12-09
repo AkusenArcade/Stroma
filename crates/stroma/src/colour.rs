@@ -574,7 +574,7 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, Mutex<Params>> for App {
 }
 
 impl Dispatch<WpImageDescriptionV1, Described> for App {
-    fn request(_: &mut App, _: &Client, object: &WpImageDescriptionV1, request: wp_image_description_v1::Request, d: &Described, _: &DisplayHandle, data: &mut DataInit<'_, App>) {
+    fn request(app: &mut App, _: &Client, object: &WpImageDescriptionV1, request: wp_image_description_v1::Request, d: &Described, _: &DisplayHandle, data: &mut DataInit<'_, App>) {
         use wp_image_description_v1::{Error, Request};
         if let Request::GetInformation { information } = request {
             let Some(desc) = d.desc else {
@@ -584,22 +584,35 @@ impl Dispatch<WpImageDescriptionV1, Described> for App {
                 return object.post_error(Error::NoInformation, "a client's own description");
             }
             let info = data.init(information, ());
-            let c = |v: f32| (v * 1_000_000.0).round() as i32;
-            let [r, g, b, w] = desc.primaries;
-            info.primaries(c(r[0]), c(r[1]), c(g[0]), c(g[1]), c(b[0]), c(b[1]), c(w[0]), c(w[1]));
-            if let Some(n) = desc.named {
-                info.primaries_named(n);
-            }
-            info.tf_named(desc.tf.name());
-            let [min, max, reference] = desc.luminances;
-            info.luminances((min * 10_000.0).round() as u32, max.round() as u32, reference.round() as u32);
-            let (tp, [tmin, tmax]) = desc.target.unwrap_or((desc.primaries, [min, max]));
-            let [r, g, b, w] = tp;
-            info.target_primaries(c(r[0]), c(r[1]), c(g[0]), c(g[1]), c(b[0]), c(b[1]), c(w[0]), c(w[1]));
-            info.target_luminance((tmin * 10_000.0).round() as u32, tmax.round() as u32);
-            info.done();
+            // Told after this request is done with: `done` destroys the
+            // info object, and sent inside the request that creates it, it
+            // is gone before wayland-server hands it its data, which panics
+            // (wayland-backend's common_poll.rs). A terminal asking what the
+            // screen is killed the session that way (Akusen, 2026-12-09).
+            app.server.events.insert_idle(move |_| inform(&info, &desc));
         }
     }
+}
+
+/// A description told, field by field, then `done` (which destroys `info`).
+fn inform(info: &WpImageDescriptionInfoV1, desc: &Description) {
+    if !info.is_alive() {
+        return;
+    }
+    let c = |v: f32| (v * 1_000_000.0).round() as i32;
+    let [r, g, b, w] = desc.primaries;
+    info.primaries(c(r[0]), c(r[1]), c(g[0]), c(g[1]), c(b[0]), c(b[1]), c(w[0]), c(w[1]));
+    if let Some(n) = desc.named {
+        info.primaries_named(n);
+    }
+    info.tf_named(desc.tf.name());
+    let [min, max, reference] = desc.luminances;
+    info.luminances((min * 10_000.0).round() as u32, max.round() as u32, reference.round() as u32);
+    let (tp, [tmin, tmax]) = desc.target.unwrap_or((desc.primaries, [min, max]));
+    let [r, g, b, w] = tp;
+    info.target_primaries(c(r[0]), c(r[1]), c(g[0]), c(g[1]), c(b[0]), c(b[1]), c(w[0]), c(w[1]));
+    info.target_luminance((tmin * 10_000.0).round() as u32, tmax.round() as u32);
+    info.done();
 }
 
 impl Dispatch<WpImageDescriptionInfoV1, ()> for App {
