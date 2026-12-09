@@ -915,8 +915,10 @@ impl App {
         if on {
             self.space.focus(id);
             self.layer_keys = None;
-            self.focus_keyboard();
         }
+        // Back from fullscreen, a top layer surface it covered that keeps
+        // the keys has them again.
+        self.focus_keyboard();
         self.order();
         self.arrange();
         // The size may be the same (a floating window the screen's size):
@@ -943,6 +945,16 @@ impl App {
 
     pub fn fullscreen_on(&self, head: usize) -> bool {
         self.fullscreen_window(head).is_some()
+    }
+
+    /// A top layer surface under a fullscreen window: not seen, so it has
+    /// no keys while it stays there (they come back when the window goes).
+    pub fn layer_covered(&self, surface: &WlSurface) -> bool {
+        let Some(head) = self.head_of_layer(surface) else { return false };
+        self.fullscreen_on(head)
+            && smithay::desktop::layer_map_for_output(&self.heads[head].output)
+                .layer_for_surface(surface, smithay::desktop::WindowSurfaceType::TOPLEVEL)
+                .is_some_and(|l| l.layer() == smithay::wayland::shell::wlr_layer::Layer::Top)
     }
 
     /// The X11 windows among Stroma's, with their surfaces.
@@ -1372,8 +1384,8 @@ impl App {
             }
             return;
         }
-        let surface = self.heads.iter().find_map(|h| crate::layers::keeping_keys(&h.output))
-            .or_else(|| self.layer_keys.clone())
+        let surface = (0..self.heads.len()).find_map(|i| crate::layers::keeping_keys(&self.heads[i].output, self.fullscreen_on(i)))
+            .or_else(|| self.layer_keys.clone().filter(|l| !self.layer_covered(l)))
             .map(crate::focus::Focus::from)
             .or_else(|| self.space.focused().and_then(|id| self.windows.get(&id)).map(|w| w.toplevel.focus()));
         // An X11 window brought over the others in X's own stacking.

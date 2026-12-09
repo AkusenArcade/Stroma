@@ -73,10 +73,14 @@ pub fn under(output: &Output, x: f64, y: f64, layers: &[Layer]) -> Option<(WlSur
 }
 
 /// The layer surface over the windows that keeps the keyboard while it
-/// says so (`exclusive`): the topmost, overlay before top.
-pub fn keeping_keys(output: &Output) -> Option<WlSurface> {
+/// says so (`exclusive`): the topmost, overlay before top. Under a
+/// fullscreen window (`covered`) only the overlay counts: a top surface is
+/// drawn under it, and one hidden there held every key while a game ran,
+/// its cell closed by no press (Akusen, 2026-12-09). niri does the same.
+pub fn keeping_keys(output: &Output, covered: bool) -> Option<WlSurface> {
     let map = layer_map_for_output(output);
-    [Layer::Overlay, Layer::Top].into_iter().find_map(|kind| {
+    let kinds: &[Layer] = if covered { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+    kinds.iter().copied().find_map(|kind| {
         map.layers_on(kind).rev().find(|l| l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive).map(|l| l.wl_surface().clone())
     })
 }

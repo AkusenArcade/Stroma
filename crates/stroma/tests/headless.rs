@@ -490,6 +490,26 @@ fn an_exclusive_layer_surface_keeps_the_keys() {
     assert!(!bar.said("keys gone"), "an exclusive layer surface lost the keys to a window");
 }
 
+/// A fullscreen window covers the top layer, so a top surface keeping the
+/// keys (`exclusive`, as Bioma's membrane does while a cell is open) gives
+/// them to it, and has them back when the window leaves fullscreen. Stroma
+/// once left them under the game: no key reached anything, and the hidden
+/// cell could not be closed by a press (Akusen, GW2, 2026-12-09).
+#[test]
+fn a_fullscreen_window_takes_the_keys_from_a_top_surface_it_covers() {
+    let mut s = Stroma::start();
+    let bar = s.client(&["--bar", "40", "--zone", "0", "--keys", "exclusive"]);
+    bar.wait_for("keys", Duration::from_secs(5));
+    let game = s.client(&["--fullscreen", "--colour", "c06040"]);
+    game.wait_for("keys", Duration::from_secs(5));
+    bar.wait_for("keys gone", Duration::from_secs(5));
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    assert!(s.windows().iter().all(|w| !w.fullscreen), "fullscreen left");
+    game.wait_for("keys gone", Duration::from_secs(5));
+    assert_eq!(bar.wait_for("keys", Duration::from_secs(5)), "keys", "the bar has them back");
+}
+
 /// A press on a layer surface over a window is the layer surface's: Stroma
 /// once found none (their size was Smithay's renderer state, 0×0 under
 /// Stroma), so the pointer went through Bioma to the window under it.
