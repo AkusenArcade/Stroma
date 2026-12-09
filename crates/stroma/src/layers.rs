@@ -85,12 +85,13 @@ pub fn keeping_keys(output: &Output, covered: bool) -> Option<WlSurface> {
     })
 }
 
-/// A shell's glass (`g.glass`) as the frost's blur and its image's filter:
+/// A shell's glass (`g.glass`) as the frost's blur and its image's filter,
+/// its grain with it (against banding on an 8-bit screen, as niri's):
 /// Stroma's own blur where it gives none.
 fn glass_of(glass: [f32; 5]) -> (f32, [f32; 8]) {
-    let [blur, saturation, contrast, brightness, _noise] = glass;
+    let [blur, saturation, contrast, brightness, grain] = glass;
     let sigma = if blur > 0.0 { blur } else { crate::app::GLASS };
-    (sigma, [saturation, contrast, brightness, 0.0, 0.0, 0.0, 0.0, 0.0])
+    (sigma, [saturation, contrast, brightness, grain.max(0.0), 0.0, 0.0, 0.0, 0.0])
 }
 
 impl App {
@@ -318,4 +319,15 @@ pub fn faded(list: &mut DrawList, mut part: DrawList, alpha: f32, bounds: [f32; 
     list.groups.push(Group { key, list: part, bounds, sigma: 0.0, passes: Vec::new(), live: false });
     list.split();
     list.push_image(picture(key, bounds, alpha));
+}
+
+#[cfg(test)]
+mod glass_tests {
+    /// The shell's grain reaches the frost's filter, where Genoma lays it
+    /// (`Image::filter`'s fourth); none asked, none laid.
+    #[test]
+    fn the_shells_grain_is_laid_on_the_frost() {
+        assert_eq!(super::glass_of([12.0, 1.4, 1.0, 1.0, 0.02]), (12.0, [1.4, 1.0, 1.0, 0.02, 0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(super::glass_of([0.0, 1.0, 1.0, 1.0, 0.0]).1[3], 0.0);
+    }
 }
