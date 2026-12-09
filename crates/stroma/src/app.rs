@@ -342,6 +342,11 @@ fn overlay(s: &mut Scene, n: NodeId) {
 /// The frost's Gaussian, physical pixels. A setting, later.
 pub(crate) const GLASS: f32 = 18.0;
 
+/// The alpha of a see-through window's picture from which what is behind
+/// it is frosted whole; less, the frost fades with it, and where the
+/// picture is empty there is none (`App::frost_mask`).
+const FROST_FULL_AT: f32 = 0.5;
+
 impl App {
     #[allow(clippy::too_many_arguments)] // the pieces main.rs made, put together once
     pub fn new(
@@ -688,6 +693,27 @@ impl App {
         let s = &mut self.scene;
         num(s, f.content, Prop::Opacity, opacity, soft);
         col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
+    }
+
+    /// The frost behind a see-through window, cut to where its picture is
+    /// there: a client emptying its window shows what is behind as it is,
+    /// not a frosted pane with nothing on it. Steam's windows (X11, with an
+    /// alpha) go clear before they close, and their frost stood alone a
+    /// moment, on niri and Umbriel too, which frost the window's whole
+    /// shape as Stroma did (Akusen, 2026-12-09). `rect` is the frost's,
+    /// where the frame was measured. A window of one surface only: of
+    /// several, the others may paint where the first is clear (a video in
+    /// a subsurface), and its frost stays whole.
+    fn frost_mask(&self, id: WindowId, rect: [f32; 4], o: (f32, f32)) -> Option<genoma_render::Mask> {
+        let win = self.windows.get(&id)?;
+        let [picture] = win.pictures.as_slice() else { return None };
+        let e = self.scene.extent(*win.images.first()?)?;
+        let (x, y, w, h) = (e[0] - o.0, e[1] - o.1, e[2], e[3]);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let uv = [(rect[0] - x) / w, (rect[1] - y) / h, (rect[0] + rect[2] - x) / w, (rect[1] + rect[3] - y) / h];
+        Some(genoma_render::Mask { key: picture.key, uv: Some(uv), full_at: FROST_FULL_AT })
     }
 
     /// The focused window's ring lit, the one lit before put out: only
@@ -2614,7 +2640,13 @@ impl App {
                 if r[0] >= w || r[1] >= h || r[0] + r[2] <= 0.0 || r[1] + r[3] <= 0.0 {
                     continue;
                 }
+                let before = list.images.len();
                 crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f40_0000_0000 | id);
+                if list.images.len() > before
+                    && let Some(frost) = list.images.last_mut()
+                {
+                    frost.mask = self.frost_mask(*id, r, o);
+                }
                 any = true;
             }
             if any {
@@ -2675,6 +2707,7 @@ impl App {
                             && let Some(frost) = list.images.last_mut()
                         {
                             frost.clip = cut;
+                            frost.mask = self.frost_mask(*id, r, o);
                             any = true;
                         }
                     }

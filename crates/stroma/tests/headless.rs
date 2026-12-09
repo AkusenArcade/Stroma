@@ -2248,6 +2248,31 @@ fn the_scratchpads_lens_bends_the_wallpaper() {
 /// nello scratchpad perdono il frost dietro"): over stripes, the stripes'
 /// edges are soft through the window, where seen straight through they
 /// step at once (a step of 70 between two pixels before, 6 after).
+/// A see-through window whose picture is clear frosts nothing behind it:
+/// Steam's windows go clear before they close, and their frost stood alone
+/// a moment (Akusen, 2026-12-09). The stripes behind are seen sharp
+/// through it; under an opaque picture they are frosted (the scratchpad's
+/// test below).
+#[test]
+fn a_see_through_window_gone_clear_frosts_nothing() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n".into()));
+    let mut s = Stroma::start();
+    let _wall = s.client(&["--wallpaper", "--stripes", "96"]);
+    s.settle();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--clear"]);
+    s.settle();
+    let place = s.windows().into_iter().find(|w| !before.contains(&w.id)).unwrap().place;
+    let shot = s.dir.join("clear-frost.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let p = image::open(&shot).unwrap().to_rgb8();
+    let y = (place[1] + place[3] / 2.0) as u32;
+    let (from, to) = ((place[0] + place[2] * 0.3) as u32, (place[0] + place[2] * 0.7) as u32);
+    let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+    let step = (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap();
+    assert!(step > 300, "the stripes frosted behind a clear window: a step of only {step}");
+}
+
 #[test]
 fn a_see_through_window_on_the_scratchpad_frosts_what_is_behind() {
     CONFIG.with(|c| *c.borrow_mut() = Some("[scratchpad]\nglass = \"lens\"\n\n[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n".into()));
