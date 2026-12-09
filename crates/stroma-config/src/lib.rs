@@ -354,6 +354,14 @@ pub struct SavedWindow {
     /// (logical units, beside the others' of that column).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
+    /// A tiled window's share of what it cuts in dwindle, where a hand
+    /// moved the line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<f64>,
+    /// How its room laid out its windows (`scrolling`, `dwindle`), chosen
+    /// by hand or not: the room comes back so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
     pub fullscreen: bool,
 }
 

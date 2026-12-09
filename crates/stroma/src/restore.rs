@@ -3,7 +3,8 @@
 //! each window back where it was.
 //!
 //! Written down: the windows (program, monitor, room, floating size, column
-//! width, a tiled one's zone, column, row and hand-set height, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
+//! width, a tiled one's zone, column, row, hand-set height or dwindle cut,
+//! its room's layout, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
 //! nothing has changed for [`SETTLE`]. A session ending closes every
 //! program at once and Stroma goes before the wait is over, so the file
 //! keeps the desktop as it was, not as it emptied.
@@ -69,6 +70,10 @@ pub struct Back {
     pub spot: Option<[usize; 3]>,
     /// Its weight in its column, where a hand set the heights.
     pub height: Option<f64>,
+    /// Its share of what it cuts in dwindle, where a hand moved the line.
+    pub split: Option<f64>,
+    /// Its room's layout.
+    pub layout: Option<stroma_space::Layout>,
     pub fullscreen: bool,
 }
 
@@ -197,6 +202,8 @@ impl App {
                     width: (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
                     spot: if w.floating { None } else { self.space.place(*id).map(|p| [p.zone, p.spot.column, p.spot.row]) },
                     height: if w.floating { None } else { self.space.window_height(*id) },
+                    split: if w.floating { None } else { self.space.window_split(*id) },
+                    layout: if w.floating { None } else { self.space.room(room).map(|r| r.layout().name().to_owned()) },
                     fullscreen: w.fullscreen,
                 })
             })
@@ -299,6 +306,8 @@ impl App {
             width: w.width,
             spot: if w.floating { None } else { w.spot },
             height: if w.floating { None } else { w.height },
+            split: if w.floating { None } else { w.split },
+            layout: if w.floating { None } else { w.layout.as_deref().and_then(stroma_space::Layout::from_name) },
             fullscreen: w.fullscreen,
         })
     }

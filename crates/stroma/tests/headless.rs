@@ -3879,6 +3879,82 @@ fn a_room_comes_back_with_its_columns() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A room turned to dwindle by hand comes back in dwindle, its windows in
+/// their order (one moved by hand) and the cut a hand dragged where it was
+/// left, whatever order their programs bring them in.
+#[test]
+fn a_dwindle_room_comes_back_as_it_was() {
+    let home = std::env::temp_dir().join(format!("stroma-test-home-dwindle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let client = env!("CARGO_BIN_EXE_stroma-test-client");
+    let ids = [("dw.f", "4060c0"), ("dw.g", "c06040"), ("dw.h", "40c060")];
+    for (id, colour) in ids {
+        std::fs::write(apps.join(format!("{id}.desktop")), format!("[Desktop Entry]\nType=Application\nName={id}\nExec={client} --app-id {id} --colour {colour}\n")).unwrap();
+    }
+    let config = "[session]\nrestore = true\n";
+    let places = |s: &Stroma| -> Vec<(String, [i64; 4])> {
+        let mut l: Vec<_> = s
+            .windows()
+            .into_iter()
+            .filter_map(|w| Some((w.app_id.clone().filter(|a| a.starts_with("dw."))?, w.place.map(|v| v.round() as i64))))
+            .collect();
+        l.sort();
+        l
+    };
+    let before = {
+        CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+        let mut s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+        for (id, colour) in ids {
+            s.client(&["--app-id", id, "--colour", colour]);
+            let until = Instant::now() + Duration::from_secs(5);
+            while !s.windows().iter().any(|w| w.app_id.as_deref() == Some(id) && w.focused) {
+                assert!(Instant::now() < until, "{id} never focused");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        s.act(Action::RoomLayout("dwindle".into()));
+        s.settle();
+        // h, focused, moved left: it swaps with f.
+        s.act(Action::MoveColumn(-1));
+        s.settle();
+        // The cut of the left half dragged 200 to the right.
+        let left = places(&s).into_iter().map(|(_, p)| p).min_by_key(|p| p[0]).unwrap();
+        let (x, y) = ((left[0] + left[2]) as f64 + 3.0, (left[1] + left[3] / 2) as f64);
+        s.input(Input::Motion { x, y });
+        s.input(Input::Button { button: 272, pressed: true });
+        for i in 1..=10 {
+            s.input(Input::Motion { x: x + 20.0 * f64::from(i), y });
+        }
+        s.input(Input::Button { button: 272, pressed: false });
+        s.settle();
+        let before = places(&s);
+        let wide = before.iter().map(|(_, p)| p[2]).max().unwrap();
+        assert!((wide - (left[2] + 200)).abs() < 4, "the left one wider by the drag: {left:?} → {before:?}");
+        let saved = home.join(".local/state/stroma/session.toml");
+        let until = Instant::now() + Duration::from_secs(8);
+        while !std::fs::read_to_string(&saved).is_ok_and(|t| t.matches("layout = \"dwindle\"").count() == 3 && t.contains("split = ")) {
+            assert!(Instant::now() < until, "never written down:\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        before
+    };
+    CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
+    let s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
+    let until = Instant::now() + Duration::from_secs(10);
+    while places(&s).len() < 3 {
+        assert!(Instant::now() < until, "not started again:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    s.settle();
+    let after = places(&s);
+    let close = before.iter().zip(&after).all(|((a, p), (b, q))| a == b && p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 2));
+    assert!(close, "laid out as before:\n{before:?}\n{after:?}\n{}", s.log());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A window opened over another and closed gives the focus back to the
 /// one it came from, told it is the active window again, and the screen
 /// shows it; a fullscreen one too (Akusen, 2026-12-09: Telegram's picture

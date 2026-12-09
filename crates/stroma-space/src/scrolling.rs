@@ -152,6 +152,11 @@ impl Strip {
         self.splits.get(&w).copied().unwrap_or(0.5)
     }
 
+    /// The share a hand gave `w` in dwindle, if any.
+    pub fn hand_split(&self, w: WindowId) -> Option<f64> {
+        self.splits.get(&w).copied()
+    }
+
     pub fn set_split(&mut self, w: WindowId, share: f64) {
         if self.contains(w) {
             self.splits.insert(w, share);

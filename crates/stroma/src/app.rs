@@ -830,9 +830,20 @@ impl App {
             if let Some(w) = width {
                 self.space.set_window_width(id, w);
             }
-            // Its height in its column, as a hand had set it.
-            if let Some(h) = back.as_ref().and_then(|b| b.height) {
-                self.space.set_column_heights(id, &[(id, h)]);
+            // Its height in its column and its dwindle cut, as a hand had
+            // set them; its room laid out as it was.
+            if let Some(b) = back.as_ref() {
+                if let Some(h) = b.height {
+                    self.space.set_column_heights(id, &[(id, h)]);
+                }
+                if let Some(s) = b.split {
+                    self.space.set_window_split(id, s);
+                }
+                if let (Some(l), Some(r)) = (b.layout, self.space.place(id).map(|p| p.room))
+                    && self.space.room(r).is_some_and(|x| x.layout() != l)
+                {
+                    self.space.set_room_layout(r, l);
+                }
             }
         }
         // Fullscreen asked for before it was placed: the space learns it now.

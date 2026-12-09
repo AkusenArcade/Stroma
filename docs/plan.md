@@ -763,10 +763,13 @@ Stroma instead of niri/Umbriel, and the first public test package.
   shared its column, at its row; else a column of its own after those
   that were before it. The programs' order no longer decides: started
   again they brought c, d, e as three columns in reverse; now `[c, d] | e`
-  as saved (headless `a_room_comes_back_with_its_columns`). A dwindle
-  room lays out the same order, so it should follow (not tested). Not
-  yet: heights a hand set inside a column (each window back at weight 1);
-  tabs, when Stroma has them.
+  as saved (headless `a_room_comes_back_with_its_columns`). Since
+  2026-12-09 also the heights a hand set inside a column (`height`, the
+  window's weight), a dwindle cut a hand dragged (`split`) and the room's
+  layout, chosen by hand or not (`layout`): a room turned to dwindle comes
+  back in dwindle, its windows in order (headless
+  `a_dwindle_room_comes_back_as_it_was`). Not yet: tabs, when Stroma has
+  them.
 - **Done when** the five things of round 1 work: games hold their frame rate
   and the mouse natively; a file dragged through the overview lands where he
   means; a vertical strip on a vertical screen; touch lands on the touch

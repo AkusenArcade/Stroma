@@ -979,6 +979,20 @@ impl Space {
         self.rooms.get(&place.room)?.zones[place.zone].strip.height_of(w)
     }
 
+    /// The share of what it cuts a hand gave a tiled window in dwindle.
+    pub fn window_split(&self, w: WindowId) -> Option<f64> {
+        let place = self.place(w)?;
+        self.rooms.get(&place.room)?.zones[place.zone].strip.hand_split(w)
+    }
+
+    /// A tiled window's share of what it cuts in dwindle, as a hand left it.
+    pub fn set_window_split(&mut self, w: WindowId, share: f64) {
+        let Some(place) = self.place(w) else { return };
+        if let Some(r) = self.rooms.get_mut(&place.room) {
+            r.zones[place.zone].strip.set_split(w, share);
+        }
+    }
+
     /// The windows of a tiled window's column weighed across its zone's
     /// axis (each takes its weight over their sum).
     pub fn set_column_heights(&mut self, w: WindowId, weights: &[(WindowId, f64)]) {
