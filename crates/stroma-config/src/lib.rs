@@ -29,6 +29,8 @@ pub struct Config {
     pub hot_corners: HotCorners,
     pub permissions: Permissions,
     pub session: Session,
+    pub background: Background,
+    pub timing: Timing,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -315,6 +317,99 @@ pub use stroma_ipc::Power;
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Session {
     pub restore: bool,
+}
+
+/// Stroma's own motion, for a session without a shell that tells its
+/// timing: a shell that does (Bioma, its timing set) is the one source for
+/// both while it runs, and wins entry by entry.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Timing {
+    /// Every duration multiplied by it, as Bioma's `timing.speed`: 2 is
+    /// twice as slow, 0 no motion at all.
+    pub speed: f64,
+    /// A window growing from the pointer, milliseconds.
+    pub window_open: u32,
+    /// A window leaving toward it, milliseconds.
+    pub window_close: u32,
+}
+
+impl Default for Timing {
+    fn default() -> Timing {
+        // Bioma's open and close.
+        Timing { speed: 1.0, window_open: 250, window_close: 150 }
+    }
+}
+
+/// What a screen shows under everything, where no shell draws a wallpaper
+/// (Stroma works without Bioma): a colour, and a picture over it. Bioma's
+/// wallpaper covers it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Background {
+    /// `#rrggbb`: one colour; none, Stroma's own dark blue, lighter at
+    /// the top.
+    #[serde(deserialize_with = "colour", serialize_with = "colour_out", skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[f32; 4]>,
+    /// A picture's file (PNG, JPEG, WebP, SVG); `~` is the home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    pub fit: Fit,
+}
+
+/// How the background picture fills a screen.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Fit {
+    /// The whole screen, the picture cropped about its centre.
+    #[default]
+    Cover,
+    /// The whole picture, inside the screen, on the colour.
+    Contain,
+    /// Stretched to the screen.
+    Fill,
+}
+
+impl Fit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Fit::Cover => "cover",
+            Fit::Contain => "contain",
+            Fit::Fill => "fill",
+        }
+    }
+}
+
+impl Background {
+    /// The picture's path, `~` and `$HOME` read as the home folder.
+    pub fn image_path(&self) -> Option<PathBuf> {
+        let i = self.image.as_deref()?.trim();
+        if i.is_empty() {
+            return None;
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Some(if let Some(rest) = i.strip_prefix("~/").or_else(|| i.strip_prefix("$HOME/")) { home.join(rest) } else { PathBuf::from(i) })
+    }
+}
+
+/// `#rrggbb` (or `#rrggbbaa`) as four values from 0 to 1, sRGB as written.
+pub fn parse_colour(text: &str) -> Option<[f32; 4]> {
+    let h = text.trim().strip_prefix('#')?;
+    if !(h.len() == 6 || h.len() == 8) || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let at = |k: usize| u8::from_str_radix(&h[k..k + 2], 16).map(|v| f32::from(v) / 255.0).ok();
+    Some([at(0)?, at(2)?, at(4)?, if h.len() == 8 { at(6)? } else { 1.0 }])
+}
+
+fn colour_out<S: serde::Serializer>(c: &Option<[f32; 4]>, s: S) -> Result<S::Ok, S::Error> {
+    let [r, g, b, a] = c.unwrap_or([0.0, 0.0, 0.0, 1.0]).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    s.serialize_str(&if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") })
+}
+
+fn colour<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 4]>, D::Error> {
+    let text = String::deserialize(d)?;
+    parse_colour(&text).map(Some).ok_or_else(|| serde::de::Error::custom(format!("`{text}` is not a colour: write #rrggbb")))
 }
 
 /// The windows of the last session (`session.toml`), Stroma's to write.

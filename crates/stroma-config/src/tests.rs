@@ -306,3 +306,29 @@ fn the_scratchpad_is_a_lens_unless_frost_is_asked_for() {
     assert_eq!(c.scratchpad.glass, PadGlass::Frost);
     assert!(load(&d.write("config.toml", "[scratchpad]\nglass = \"marble\"\n")).is_err());
 }
+
+#[test]
+fn a_background_is_read_and_a_wrong_colour_refused() {
+    let d = Dir::new("background");
+    let p = d.write("config.toml", "[background]\ncolour = \"#203040\"\nimage = \"~/Pictures/w.jpg\"\nfit = \"contain\"\n");
+    let c = load(&p).unwrap().config;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let got = c.background.colour.unwrap();
+    assert!(near(got[0], 32.0 / 255.0) && near(got[1], 48.0 / 255.0) && near(got[2], 64.0 / 255.0) && got[3] == 1.0, "{got:?}");
+    assert_eq!(c.background.fit, Fit::Contain);
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(c.background.image_path().unwrap(), PathBuf::from(home).join("Pictures/w.jpg"));
+    let bad = d.write("bad.toml", "[background]\ncolour = \"blue\"\n");
+    let e = load(&bad).err().expect("refused").to_string();
+    assert!(e.contains("not a colour"), "{e}");
+    assert_eq!(Background::default().image_path(), None);
+}
+
+#[test]
+fn timing_is_read_with_bioma_s_defaults() {
+    let d = Dir::new("timing");
+    assert_eq!(Timing::default(), Timing { speed: 1.0, window_open: 250, window_close: 150 });
+    let p = d.write("config.toml", "[timing]\nspeed = 1.5\nwindow-close = 120\n");
+    let t = load(&p).unwrap().config.timing;
+    assert_eq!(t, Timing { speed: 1.5, window_open: 250, window_close: 120 });
+}

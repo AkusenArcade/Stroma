@@ -4246,3 +4246,30 @@ fn an_x11_window_emptied_before_it_closes_leaves_with_what_it_showed() {
     s.settle();
     assert_ne!(s.pixel(w.place[0] + 50.0, w.place[1] + 50.0), ORANGE, "the window has left");
 }
+
+/// With no shell, a screen shows the config's background: its colour, and
+/// its picture over it once decoded (`[background]`); at rest after.
+#[test]
+fn a_screen_without_a_shell_shows_the_configured_background() {
+    let dir = std::env::temp_dir().join(format!("stroma-background-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let picture = dir.join("halves.png");
+    image::RgbImage::from_fn(64, 32, |x, _| if x < 32 { image::Rgb([200, 40, 40]) } else { image::Rgb([40, 200, 40]) }).save(&picture).unwrap();
+    CONFIG.with(|c| *c.borrow_mut() = Some("[background]\ncolour = \"#203040\"\n".into()));
+    let s = Stroma::start();
+    s.settle();
+    assert_eq!(s.pixel(960.0, 540.0), [0x20, 0x30, 0x40], "the colour, flat");
+    drop(s);
+    CONFIG.with(|c| *c.borrow_mut() = Some(format!("[background]\ncolour = \"#203040\"\nimage = \"{}\"\nfit = \"fill\"\n", picture.display())));
+    let s = Stroma::start();
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.pixel(480.0, 540.0) != [200, 40, 40] {
+        assert!(Instant::now() < until, "the picture never showed: {:?}", s.pixel(480.0, 540.0));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.pixel(1440.0, 540.0), [40, 200, 40], "stretched over the screen");
+    s.settle();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest once shown: {r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

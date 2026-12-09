@@ -122,6 +122,10 @@ pub struct Head {
     /// Stroma's own background, until a shell's wallpaper covers it.
     pub ground: Scene,
     back: NodeId,
+    /// The background's picture over its colour (`[background] image`).
+    picture: NodeId,
+    /// A look again is armed for the picture still being decoded.
+    ground_waking: bool,
     /// Black, under the lock surface.
     pub black: Scene,
     black_node: NodeId,
@@ -181,10 +185,75 @@ impl Head {
 
     fn lay_out(&mut self) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        for (scene, node) in [(&mut self.ground, self.back), (&mut self.black, self.black_node)] {
-            let _ = scene.set(node, Prop::Width, Value::Number(w), None);
-            let _ = scene.set(node, Prop::Height, Value::Number(h), None);
+        for (scene, nodes) in [(&mut self.ground, [self.back, self.picture]), (&mut self.black, [self.black_node; 2])] {
+            for node in nodes {
+                let _ = scene.set(node, Prop::Width, Value::Number(w), None);
+                let _ = scene.set(node, Prop::Height, Value::Number(h), None);
+            }
             scene.layout(Some(w), Some(h));
+        }
+    }
+}
+
+/// Stroma's own background: dark blue, lighter at the top.
+const GROUND: ([f32; 4], [f32; 4]) = ([0.11, 0.13, 0.20, 1.0], [0.05, 0.055, 0.08, 1.0]);
+
+impl Head {
+    /// Its background as the config says: a colour, a picture over it.
+    fn set_ground(&mut self, top: [f32; 4], bottom: [f32; 4], picture: Option<&str>, fit: &str) {
+        let s = &mut self.ground;
+        let _ = s.set(self.back, Prop::Fill, Value::Color(top), None);
+        let _ = s.set(self.back, Prop::FillBottom, Value::Color(bottom), None);
+        match picture {
+            Some(src) => {
+                let _ = s.set(self.picture, Prop::Fit, Value::Text(fit.into()), None);
+                let _ = s.set(self.picture, Prop::Src, Value::Text(src.into()), None);
+                let _ = s.set(self.picture, Prop::Present, Value::Bool(true), None);
+            }
+            None => {
+                let _ = s.set(self.picture, Prop::Present, Value::Bool(false), None);
+            }
+        }
+        self.lay_out();
+    }
+}
+
+impl App {
+    /// Every head's background as the config says (`[background]`): what
+    /// a screen shows where no shell draws a wallpaper, so Stroma works
+    /// without Bioma.
+    pub fn apply_background(&mut self) {
+        let b = self.config.config().background.clone();
+        let (top, bottom) = b.colour.map_or(GROUND, |c| (c, c));
+        let src = b.image_path().map(|p| p.to_string_lossy().into_owned());
+        for h in &mut self.heads {
+            h.set_ground(top, bottom, src.as_deref(), b.fit.name());
+        }
+    }
+
+    /// A background picture still being decoded is looked at again on a
+    /// short beat, until it shows; at rest nothing wakes.
+    pub fn watch_grounds(&mut self) {
+        for h in &mut self.heads {
+            let Some(after) = h.ground.images_pending() else { continue };
+            if h.ground_waking {
+                continue;
+            }
+            h.ground_waking = true;
+            log::debug!("{}: background picture pending, looked at again in {after:?}", h.name);
+            let name = h.name.clone();
+            let timer = smithay::reexports::calloop::timer::Timer::from_duration(after);
+            let _ = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
+                if let Some(h) = app.heads.iter_mut().find(|h| h.name == name) {
+                    h.ground_waking = false;
+                    // What the decoding threads finished, taken in: the
+                    // ground is to be drawn again when it is news.
+                    h.ground.advance(std::time::Instant::now(), 1.0);
+                    app.backend.redraw();
+                }
+                app.watch_grounds();
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            });
         }
     }
 }
@@ -288,7 +357,13 @@ impl App {
         if !matches!(self.backend, crate::backend::Backend::Nested(_)) {
             self.renderer.offscreen(target);
         }
-        let (ground, back) = filled(&self.fonts, [0.11, 0.13, 0.20, 1.0], [0.05, 0.055, 0.08, 1.0]);
+        let (mut ground, back) = filled(&self.fonts, GROUND.0, GROUND.1);
+        let picture = ground.create(Kind::Image, Role::None);
+        let _ = ground.set(picture, Prop::Overlay, Value::Bool(true), None);
+        let _ = ground.set(picture, Prop::Attach, Value::Text("corner".into()), None);
+        let _ = ground.set(picture, Prop::Present, Value::Bool(false), None);
+        let root = ground.root();
+        ground.set_children(root, &[back, picture]);
         let (black, black_node) = filled(&self.fonts, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
         // In the middle of its part: the rooms above, below and beside the
         // one shown (all seen at once in the overview) stay inside the
@@ -323,6 +398,8 @@ impl App {
             camera,
             ground,
             back,
+            picture,
+            ground_waking: false,
             black,
             black_node,
             into: None,
@@ -337,6 +414,7 @@ impl App {
         head.lay_out();
         self.heads.push(head);
         let i = self.heads.len() - 1;
+        self.apply_background();
         self.place_heads();
         self.heads[i].set_mode();
         let head = &self.heads[i];

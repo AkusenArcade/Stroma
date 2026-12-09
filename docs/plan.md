@@ -864,19 +864,27 @@ screen does without a tone-mapping pass of their own.
 - Windows grow from the pointer and leave toward it; content leaves before
   its shape.
 - One timing source shared with Bioma; settable in Stroma's config alone.
+  Done: Bioma tells its open, close and move through stroma-scene-v1
+  (`timing`); without a shell, `[timing] speed`, `window-open`,
+  `window-close` (2026-12-09), which a shell's entries override one by one.
 - **The glass is Bioma's** (done 2026-12-01): its strength and tone come with
   each list (`g.glass`: Bioma's blur slider, `--glass-saturation`,
   `--glass-grain`), frosted over the whole shape, the very transparent
   cells included (his choice: frosted, not see-through as Umbriel's
   `blur_ignore_alpha` leaves them).
-- **To do: grain in Genoma's frost.** Bioma already sends it (0.02, as niri
-  has it); Genoma's blur has none yet. Without it a wide soft gradient shows
-  bands on an 8-bit screen; Umbriel and niri add it for that reason. A hash
-  per pixel in the last pass of the frost chain, its amount from the glass.
+- **Grain in Genoma's frost** (done 2026-12-09): Bioma's glass grain (0.02,
+  as niri has it) laid on the frost against banding on an 8-bit screen.
+  Genoma 1bcee36 draws `Image::filter[3]` as grain (a hash per screen
+  pixel, still at rest); Stroma 80412ee puts the shell's there.
 - **Resize trials (question 24)**: stretched old frame, crossfade, hold, and
   shape-first with content fading in, side by side; he chooses.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
-  texture); a plain image or colour without Bioma.
+  texture): so it is, through stroma-scene-v1. Without Bioma (done
+  2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =
+  "cover" | "contain" | "fill"`, drawn in each head's ground under every
+  layer; a shell's wallpaper covers it. The picture is decoded off the
+  frame and looked at again on a short beat until it shows; at rest
+  nothing wakes.
 
 ### 6. Gestures, touch, zoom — 2 weeks
 

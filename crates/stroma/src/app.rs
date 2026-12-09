@@ -366,6 +366,8 @@ impl App {
         let (pad_plate, pad_lens) = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
+        let mut motion = Motion::default();
+        motion.configured(&c.timing);
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
         let colour = crate::colour::Colour::new(&server.handle);
@@ -422,7 +424,7 @@ impl App {
             pad_took_pointer: false,
             exit: false,
             start: Instant::now(),
-            motion: Motion::default().slowed(),
+            motion,
             opening: HashSet::new(),
             closing: Vec::new(),
             look: Look::default(),
@@ -568,6 +570,8 @@ impl App {
         }
         self.bind_keys();
         self.apply_numlock();
+        self.apply_background();
+        self.motion.configured(&c.timing);
         self.cursor.configure(&c.input.cursor);
         self.announce_xsettings();
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
@@ -2961,6 +2965,7 @@ impl App {
             self.heads[head].frames += 1;
         }
         self.scene.end_parts();
+        self.watch_grounds();
         if self.lifted_shrinking() {
             self.backend.redraw();
         }
@@ -3092,6 +3097,9 @@ pub struct Motion {
     pub open: Timing,
     pub close: Timing,
     pub moving: Timing,
+    /// The entries a shell has told (open, close, move): the config's
+    /// `[timing]` no longer sets them.
+    told: [bool; 3],
 }
 
 impl Default for Motion {
@@ -3100,15 +3108,38 @@ impl Default for Motion {
         // Bioma's open_flat (a large form does not overshoot) and close.
         let (flat, close) = ([0.2, 0.9, 0.3, 1.0], [0.5, 0.0, 0.9, 0.5]);
         let spring = Spring { stiffness: 800.0, damping: 2.0 * 800f64.sqrt(), mass: 1.0 };
-        Motion { open: t(250.0, flat), close: t(150.0, close), moving: Timing { spring: Some(spring), ..t(0.0, flat) } }
+        Motion { open: t(250.0, flat), close: t(150.0, close), moving: Timing { spring: Some(spring), ..t(0.0, flat) }, told: [false; 3] }
     }
 }
 
 impl Motion {
-    /// `STROMA_SLOW=N`: every motion N times slower, to see what it does
-    /// (a debugging aid).
-    pub fn slowed(self) -> Motion {
-        Motion { open: slow(self.open), close: slow(self.close), moving: slow(self.moving) }
+    /// The config's `[timing]`, for the entries no shell has told: a
+    /// session without Bioma sets its motion there. `STROMA_SLOW=N` (a
+    /// debugging aid) makes every motion N times slower on top.
+    pub fn configured(&mut self, c: &stroma_config::Timing) {
+        let base = Motion::default();
+        let speed = c.speed.max(0.0);
+        let scaled = |mut t: Timing, ms: Option<u32>| {
+            if let Some(ms) = ms {
+                t.duration = f64::from(ms) / 1000.0;
+            }
+            t.duration *= speed;
+            t.spring = if speed > 0.0 {
+                t.spring.map(|s| Spring { stiffness: s.stiffness / (speed * speed), damping: s.damping / speed, mass: s.mass })
+            } else {
+                None
+            };
+            slow(t)
+        };
+        if !self.told[0] {
+            self.open = scaled(base.open, Some(c.window_open));
+        }
+        if !self.told[1] {
+            self.close = scaled(base.close, Some(c.window_close));
+        }
+        if !self.told[2] {
+            self.moving = scaled(base.moving, None);
+        }
     }
 
     /// An entry the shell told (`timing` in stroma-scene-v1).
@@ -3116,9 +3147,9 @@ impl Motion {
         let spring = (stiffness > 0.0).then_some(Spring { stiffness, damping, mass: if mass > 0.0 { mass } else { 1.0 } });
         let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring };
         match name {
-            "window_open" => self.open = slow(t),
-            "window_close" => self.close = slow(t),
-            "window_move" => self.moving = slow(t),
+            "window_open" => (self.open, self.told[0]) = (slow(t), true),
+            "window_close" => (self.close, self.told[1]) = (slow(t), true),
+            "window_move" => (self.moving, self.told[2]) = (slow(t), true),
             _ => return,
         }
         match spring {
@@ -3209,3 +3240,27 @@ pub(crate) fn lens_reads_the_frame(scene: &mut genoma_render::DrawList, below: &
 }
 
 
+
+#[cfg(test)]
+mod motion_tests {
+    use super::Motion;
+
+    /// The config's timing sets what no shell told, scaled by its speed;
+    /// what the shell told stays; speed 0 is no motion.
+    #[test]
+    fn the_configs_timing_yields_to_the_shells() {
+        let c = |speed: f64| stroma_config::Timing { speed, window_open: 300, window_close: 100 };
+        let mut m = Motion::default();
+        m.configured(&c(2.0));
+        assert!((m.open.duration - 0.6).abs() < 1e-9 && (m.close.duration - 0.2).abs() < 1e-9);
+        let base = Motion::default().moving.spring.unwrap();
+        assert!((m.moving.spring.unwrap().stiffness - base.stiffness / 4.0).abs() < 1e-9, "a spring twice as slow");
+        m.told("window_open", 400, [0.2, 0.9, 0.3, 1.0], [0.0; 3]);
+        m.configured(&c(1.0));
+        assert!((m.open.duration - 0.4).abs() < 1e-9, "the shell's stays");
+        assert!((m.close.duration - 0.1).abs() < 1e-9);
+        m.configured(&c(0.0));
+        assert_eq!(m.close.duration, 0.0);
+        assert!(m.moving.spring.is_none(), "no motion at all");
+    }
+}
