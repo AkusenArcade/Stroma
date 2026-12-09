@@ -647,6 +647,10 @@ impl Space {
         if self.focused == Some(w) {
             self.focused = self.rooms.get(&from.room).and_then(Room::focus_here);
         }
+        // The column that takes its place seen whole: a fullscreen one
+        // closed had scrolled the strip to itself, and left it showing
+        // nothing (Akusen, 2026-12-09: Telegram's picture viewer).
+        self.keep_in_view(from.room);
         self.tidy();
     }
 
@@ -768,24 +772,28 @@ impl Space {
             self.pads.home = self.pads.on;
             self.pads.shown = i;
         }
-        let gap = self.settings.gap;
-        let pad = self.pad_monitor().filter(|_| self.is_pad(place.room)).and_then(|m| self.pad_area(m, true));
-        let size = match pad {
-            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
-            None => self.room_home(place.room).map(|(m, _)| self.monitors[m].usable),
-        };
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
         r.focused_zone = place.zone;
-        let zone = &mut r.zones[place.zone];
-        zone.strip.focus(w);
-        if let Some(size) = size {
-            let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
-            zone.strip.keep_in_view(length, gap);
-        }
+        r.zones[place.zone].strip.focus(w);
+        self.keep_in_view(place.room);
         // The room it is in becomes its monitor's active one.
         if let Some((m, i)) = self.room_home(place.room) {
             self.monitors[m].active = i;
         }
+    }
+
+    /// A room's focused zone scrolled so its focused column is seen whole.
+    fn keep_in_view(&mut self, room: RoomId) {
+        let gap = self.settings.gap;
+        let pad = self.pad_monitor().filter(|_| self.is_pad(room)).and_then(|m| self.pad_area(m, true));
+        let size = match pad {
+            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
+            None => self.room_home(room).map(|(m, _)| self.monitors[m].usable),
+        };
+        let (Some(size), Some(r)) = (size, self.rooms.get_mut(&room)) else { return };
+        let zone = &mut r.zones[r.focused_zone];
+        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
+        zone.strip.keep_in_view(length, gap);
     }
 
     /// The focused column in the middle of its zone.

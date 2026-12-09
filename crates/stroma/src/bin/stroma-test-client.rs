@@ -117,6 +117,31 @@ impl Shell {
 /// User data for objects whose events say nothing the client needs.
 struct Ignore;
 
+use smithay_client_toolkit::reexports::protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
+
+/// `--activate-after MS`: a token asked with no input's serial, as a
+/// program the person is not on asks one (a chat at a message), and that
+/// long after it comes its own window asked to be activated with it
+/// (`activation asked`).
+struct Activation {
+    activation: XdgActivationV1,
+    surface: wl_surface::WlSurface,
+    after: Duration,
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<XdgActivationTokenV1, Client> for Activation {
+    fn event(&self, _: &mut Client, _: &XdgActivationTokenV1, event: xdg_activation_token_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            std::thread::sleep(self.after);
+            self.activation.activate(token, &self.surface);
+            println!("activation asked");
+        }
+    }
+}
+
 use smithay_client_toolkit::reexports::protocols::wp::{
     pointer_constraints::zv1::client::{
         zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
@@ -292,6 +317,9 @@ struct Client {
     /// back fullscreen, as gamescope does when its game replaces its
     /// launcher: `remapping`, then configured and drawn again.
     remap: bool,
+    /// Whether the window was last told it is the active one (xdg
+    /// `activated`): each change said (`active yes`, `active no`).
+    active: Option<bool>,
     configured: bool,
     exit: bool,
     compositor: CompositorState,
@@ -803,6 +831,7 @@ fn main() {
         animated: 0,
         input_later: args.iter().any(|a| a == "--input-later"),
         remap: args.iter().any(|a| a == "--remap"),
+        active: None,
         configured: false,
         exit: false,
         compositor,
@@ -901,6 +930,14 @@ fn main() {
         use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
         let manager: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_background_effect_manager_v1");
         client.blur = Some(manager.get_background_effect(client.shell.wl_surface(), &qh, Ignore));
+    }
+    if let Some(ms) = value("--activate-after") {
+        let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_activation_v1");
+        let surface = client.shell.wl_surface().clone();
+        let after = Duration::from_millis(ms.parse().expect("--activate-after MS"));
+        let token = activation.get_activation_token(&qh, Activation { activation: activation.clone(), surface: surface.clone(), after });
+        token.set_surface(&surface);
+        token.commit();
     }
     while !client.exit {
         if queue.blocking_dispatch(&mut client).is_err() {
@@ -1023,6 +1060,11 @@ impl WindowHandler for Client {
         let w = configure.new_size.0.map_or(own.0, |v| v.get());
         let h = configure.new_size.1.map_or(own.1, |v| v.get());
         self.configured(qh, w, h);
+        let active = configure.is_activated();
+        if self.active != Some(active) {
+            self.active = Some(active);
+            println!("active {}", if active { "yes" } else { "no" });
+        }
     }
 }
 

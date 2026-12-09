@@ -3843,3 +3843,77 @@ fn a_room_comes_back_with_its_columns() {
     drop(s);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A window opened over another and closed gives the focus back to the
+/// one it came from, told it is the active window again, and the screen
+/// shows it; a fullscreen one too (Akusen, 2026-12-09: Telegram's picture
+/// viewer closed left Telegram taking no keys, and the screen empty when
+/// it was fullscreen).
+#[test]
+fn a_window_closed_gives_back_the_focus_and_the_screen() {
+    const BLUE: [u8; 3] = [0x20, 0x60, 0xc0];
+    for fullscreen in [false, true] {
+        let mut s = Stroma::start();
+        // Another column before it, as Steam beside Telegram: the strip
+        // scrolls to the viewer's column and must come back.
+        s.client(&["--app-id", "other", "--colour", "40c060"]);
+        s.settle();
+        let chat_client = s.client(&["--app-id", "chat", "--colour", "2060c0"]);
+        s.settle();
+        let chat = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("chat")).expect("the chat").id;
+        chat_client.wait_for("active yes", Duration::from_secs(5));
+        let mut args = vec!["--app-id", "viewer", "--colour", "c06040"];
+        if fullscreen {
+            args.push("--fullscreen");
+        }
+        let viewer = s.client(&args);
+        s.settle();
+        assert!(s.windows().iter().any(|w| w.app_id.as_deref() == Some("viewer") && w.focused), "the viewer focused (fullscreen {fullscreen})");
+        chat_client.wait_for("active no", Duration::from_secs(5));
+        s.act(Action::CloseWindow(None));
+        viewer.wait_for("closed", Duration::from_secs(5));
+        let until = Instant::now() + Duration::from_secs(3);
+        while s.windows().iter().any(|w| w.app_id.as_deref() == Some("viewer")) {
+            assert!(Instant::now() < until, "the viewer never closed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s.settle();
+        assert_eq!(s.focused(), Some(chat), "the focus back on the chat (fullscreen {fullscreen}):\n{}", s.log());
+        // And told it is the active window again: a program with two
+        // windows (Qt's) takes keys in the one it hears is active.
+        let mut said = chat_client.wait_for("active ", Duration::from_secs(5));
+        while said != "active yes" {
+            said = chat_client.wait_for("active ", Duration::from_secs(5));
+        }
+        let w = s.windows().into_iter().find(|w| w.id == chat).unwrap();
+        let (cx, cy) = (w.place[0] + w.place[2] / 2.0, w.place[1] + w.place[3] / 2.0);
+        assert!(cx > 0.0 && cx < 1920.0, "the chat in view (fullscreen {fullscreen}): {:?}", w.place);
+        assert_eq!(s.pixel_of("STROMA-1", cx, cy), BLUE, "and seen (fullscreen {fullscreen})");
+    }
+}
+
+/// A program the person is not on asking to come forward (a chat at a
+/// message, with a token made from no input of the person's) takes
+/// nothing: the focus stays where it was, the window and its room are
+/// told urgent, and back on it the urgency goes (Akusen, 2026-12-09:
+/// Telegram took the focus at every message).
+#[test]
+fn a_window_asking_unasked_is_urgent_not_focused() {
+    let mut s = Stroma::start();
+    let events = s.events();
+    let chat = s.client(&["--app-id", "chat", "--colour", "2060c0", "--activate-after", "1500"]);
+    s.settle();
+    s.client(&["--app-id", "work", "--colour", "c06040"]);
+    s.settle();
+    let id = |s: &Stroma, app: &str| s.windows().into_iter().find(|w| w.app_id.as_deref() == Some(app)).unwrap().id;
+    let (chat_id, work_id) = (id(&s, "chat"), id(&s, "work"));
+    assert_eq!(s.focused(), Some(work_id), "on the work");
+    chat.wait_for("activation asked", Duration::from_secs(5));
+    let mut seen = Seen::default();
+    seen.until(&events, "the chat urgent", |e| e.windows.iter().any(|w| w.id == chat_id && w.urgent));
+    assert!(seen.rooms.iter().any(|r| r.urgent), "its room urgent too");
+    assert_eq!(s.focused(), Some(work_id), "the focus kept:\n{}", s.log());
+    s.act(Action::FocusWindow(chat_id));
+    s.settle();
+    seen.until(&events, "the urgency gone", |e| e.windows.iter().any(|w| w.id == chat_id && !w.urgent));
+}

@@ -88,6 +88,9 @@ pub(crate) struct Win {
     pub(crate) asked_place: Option<(i32, i32)>,
     /// Over its whole monitor (xdg fullscreen, or `toggle-fullscreen`).
     pub(crate) fullscreen: bool,
+    /// It asked to come forward unasked by the person (an activation not
+    /// earned): told as urgent until it has the focus.
+    pub(crate) urgent: bool,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -215,6 +218,9 @@ pub struct App {
     /// How the windows are drawn, and the one whose ring is lit now.
     pub(crate) look: Look,
     lit: Option<WindowId>,
+    /// The window told it is the active one (xdg `activated`): the focused
+    /// one, whatever the overview lights.
+    active: Option<WindowId>,
     /// Every room seen at once (crate::overview).
     pub overview: crate::overview::Overview,
     /// Windows sent to another head, until they have arrived: each head
@@ -414,6 +420,7 @@ impl App {
             closing: Vec::new(),
             look: Look::default(),
             lit: None,
+            active: None,
             overview: Default::default(),
             crossing: HashMap::new(),
             frames: 0,
@@ -580,7 +587,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false });
         self.order();
     }
 
@@ -683,6 +690,7 @@ impl App {
     /// The focused window's ring lit, the one lit before put out: only
     /// when the focus moved, so a frame at rest stays at rest.
     pub(crate) fn relight(&mut self) {
+        self.reactivate();
         // In the overview, the window under the pointer is the one lit.
         let focused = if self.overview.open { self.overview.hovered.or(self.space.focused()) } else { self.space.focused() };
         let now = focused.filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
@@ -694,6 +702,25 @@ impl App {
             self.ring_of(id);
         }
         self.backend.redraw();
+    }
+
+    /// The focused window told it is the active one, the one before told it
+    /// no longer is. Every window opens told it is (it opens focused); left
+    /// so, a program with two windows (Telegram and its picture viewer)
+    /// never heard its first was active again when the second closed, and
+    /// took no keys there (Akusen, 2026-12-09).
+    fn reactivate(&mut self) {
+        let now = self.space.focused().filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        if now == self.active {
+            return;
+        }
+        let before = std::mem::replace(&mut self.active, now);
+        if let Some(w) = before.and_then(|id| self.windows.get(&id)) {
+            w.toplevel.set_activated(false);
+        }
+        if let Some(w) = now.and_then(|id| self.windows.get(&id)) {
+            w.toplevel.set_activated(true);
+        }
     }
 
     /// How the shell would have the windows drawn (`window_look`): every
@@ -831,6 +858,18 @@ impl App {
             self.shade(id);
             let (title, app_id) = self.title_of(surface);
             self.list_window(surface, &title, &app_id);
+        }
+    }
+
+    /// A window that asked to come forward and was not let: urgent, for
+    /// the shell to tell, until it has the focus.
+    pub fn mark_urgent(&mut self, surface: &WlSurface) {
+        let Some(id) = self.window_of(surface) else { return };
+        if self.space.focused() == Some(id) {
+            return;
+        }
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.urgent = true;
         }
     }
 
@@ -1345,6 +1384,10 @@ impl App {
         }
         if let Some(k) = self.server.seat.get_keyboard() {
             k.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+        // The window the person is on is no longer urgent.
+        if let Some(w) = self.space.focused().and_then(|id| self.windows.get_mut(&id)) {
+            w.urgent = false;
         }
         self.relight();
     }
@@ -2350,7 +2393,7 @@ impl App {
                     row: spot.map_or(0, |s| s.row + 1),
                     pid,
                     floating: p.floating,
-                    urgent: false,
+                    urgent: w.urgent,
                     fullscreen: w.fullscreen,
                 })
             })
@@ -2375,7 +2418,7 @@ impl App {
                         shown,
                         focused: shown && active == Some(m.id),
                         vacant: room.is_vacant(),
-                        urgent: false,
+                        urgent: room.windows().any(|x| self.windows.get(&x).is_some_and(|w| w.urgent)),
                         focused_window: self.space.room_focus(*id),
                     })
                 })

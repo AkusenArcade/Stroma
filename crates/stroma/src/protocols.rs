@@ -259,18 +259,54 @@ impl ForeignToplevelListHandler for App {
     }
 }
 
+/// A token made from what the person did: asked with an input event's
+/// serial no older than the keyboard's last move, by the program the keys
+/// go to or by the shell (a program with a layer surface: Bioma's
+/// launcher, its dock, a notification clicked).
+struct Earned(bool);
+
 // A program started with a token (Bioma's launcher asks one) comes to the
-// front: its window focused, its room shown.
+// front: its window focused, its room shown. A token the person did not
+// earn (a program unfocused asking for itself: Telegram at a message,
+// Akusen 2026-12-09) brings nothing forward: the window is marked urgent,
+// for the shell to say so, as niri has it.
 impl XdgActivationHandler for App {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.protocols.activation
     }
+
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        let earned = self.earned(&data);
+        data.user_data.insert_if_missing(|| Earned(earned));
+        true
+    }
+
     fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
         // A token older than ten seconds is a stale one.
-        if data.timestamp.elapsed().as_secs() < 10 {
+        let earned = data.user_data.get::<Earned>().is_some_and(|e| e.0);
+        if earned && data.timestamp.elapsed().as_secs() < 10 {
             self.activate(&surface);
+        } else {
+            log::info!("activation of {} not earned: marked urgent", data.app_id.as_deref().unwrap_or("a window"));
+            self.mark_urgent(&surface);
         }
         self.protocols.activation.remove_token(&token);
+    }
+}
+
+impl App {
+    fn earned(&self, data: &XdgActivationTokenData) -> bool {
+        let Some((serial, seat)) = &data.serial else { return false };
+        let Some(seat) = smithay::input::Seat::<App>::from_resource(seat) else { return false };
+        let Some(keyboard) = seat.get_keyboard() else { return false };
+        if !keyboard.last_enter().is_some_and(|enter| serial.is_no_older_than(&enter)) {
+            return false;
+        }
+        let Some(client) = data.client_id.clone() else { return false };
+        let of = |s: &WlSurface| s.client().map(|c| c.id());
+        let focused = keyboard.current_focus().and_then(|f| f.surface()).is_some_and(|s| of(&s) == Some(client.clone()));
+        let shell = self.heads.iter().any(|h| smithay::desktop::layer_map_for_output(&h.output).layers().any(|l| of(l.wl_surface()) == Some(client.clone())));
+        focused || shell
     }
 }
 
