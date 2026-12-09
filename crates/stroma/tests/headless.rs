@@ -3801,8 +3801,8 @@ fn the_session_comes_back_where_it_was() {
 }
 
 /// The windows of a room come back laid out as they were: two stacked in
-/// one column, a third in the column beside it, whatever order their
-/// programs bring them in.
+/// one column, at the heights a hand gave them, a third in the column
+/// beside it, whatever order their programs bring them in.
 #[test]
 fn a_room_comes_back_with_its_columns() {
     let home = std::env::temp_dir().join(format!("stroma-test-home-cols-{}", std::process::id()));
@@ -3840,14 +3840,27 @@ fn a_room_comes_back_with_its_columns() {
         let before = layout(&s.windows());
         let cr: Vec<_> = before.iter().map(|x| (x.2, x.3)).collect();
         assert_eq!(cr, vec![(1, 1), (1, 2), (2, 1)], "laid out before:\n{}", s.log());
+        // The edge between c and d dragged down: c taller.
+        let upper = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("col.c")).unwrap().place;
+        let from = (upper[0] + upper[2] / 2.0, upper[1] + upper[3] + 3.0);
+        s.input(Input::Motion { x: from.0, y: from.1 });
+        s.input(Input::Button { button: 272, pressed: true });
+        for i in 1..=10 {
+            s.input(Input::Motion { x: from.0, y: from.1 + 20.0 * f64::from(i) });
+        }
+        s.input(Input::Button { button: 272, pressed: false });
+        s.settle();
+        let tall = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("col.c")).unwrap().place[3];
+        assert!((tall - (upper[3] + 200.0)).abs() < 20.0, "c taller by the drag: {} → {tall}", upper[3]);
         let saved = home.join(".local/state/stroma/session.toml");
         let until = Instant::now() + Duration::from_secs(8);
-        while !std::fs::read_to_string(&saved).is_ok_and(|t| t.matches("spot = ").count() == 3) {
+        while !std::fs::read_to_string(&saved).is_ok_and(|t| t.matches("spot = ").count() == 3 && t.matches("height = ").count() == 2) {
             assert!(Instant::now() < until, "never written down:\n{}", s.log());
             std::thread::sleep(Duration::from_millis(100));
         }
-        before
+        (before, tall)
     };
+    let (before, tall) = before;
     CONFIG.with(|c| *c.borrow_mut() = Some(config.to_owned()));
     let s = Stroma::start_full(&[("HOME", home.as_os_str())], "--headless");
     let until = Instant::now() + Duration::from_secs(10);
@@ -3860,6 +3873,8 @@ fn a_room_comes_back_with_its_columns() {
     assert!(after.iter().all(|x| x.1 == after[0].1), "all in one room: {after:?}");
     let cr = |l: &[(String, u64, usize, usize)]| l.iter().map(|x| (x.0.clone(), x.2, x.3)).collect::<Vec<_>>();
     assert_eq!(cr(&after), cr(&before), "laid out as before:\n{}", s.log());
+    let height = |id: &str| s.windows().into_iter().find(|w| w.app_id.as_deref() == Some(id)).unwrap().place[3];
+    assert!((height("col.c") - tall).abs() < 2.0, "c as tall as the hand made it: {tall} → {}", height("col.c"));
     drop(s);
     let _ = std::fs::remove_dir_all(&home);
 }

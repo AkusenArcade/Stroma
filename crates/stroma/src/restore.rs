@@ -3,7 +3,7 @@
 //! each window back where it was.
 //!
 //! Written down: the windows (program, monitor, room, floating size, column
-//! width, a tiled one's zone, column and row, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
+//! width, a tiled one's zone, column, row and hand-set height, fullscreen) go into `$XDG_STATE_HOME/stroma/session.toml` once
 //! nothing has changed for [`SETTLE`]. A session ending closes every
 //! program at once and Stroma goes before the wait is over, so the file
 //! keeps the desktop as it was, not as it emptied.
@@ -67,6 +67,8 @@ pub struct Back {
     pub width: Option<f64>,
     /// A tiled window's saved zone, column and row.
     pub spot: Option<[usize; 3]>,
+    /// Its weight in its column, where a hand set the heights.
+    pub height: Option<f64>,
     pub fullscreen: bool,
 }
 
@@ -194,6 +196,7 @@ impl App {
                     size: [w.place[2], w.place[3]],
                     width: (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
                     spot: if w.floating { None } else { self.space.place(*id).map(|p| [p.zone, p.spot.column, p.spot.row]) },
+                    height: if w.floating { None } else { self.space.window_height(*id) },
                     fullscreen: w.fullscreen,
                 })
             })
@@ -295,6 +298,7 @@ impl App {
             size: w.floating.then_some(Size { w: w.size[0], h: w.size[1] }),
             width: w.width,
             spot: if w.floating { None } else { w.spot },
+            height: if w.floating { None } else { w.height },
             fullscreen: w.fullscreen,
         })
     }

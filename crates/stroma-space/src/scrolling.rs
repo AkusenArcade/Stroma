@@ -297,6 +297,11 @@ impl Strip {
         self.find(w).map(|s| self.columns[s.column].windows.clone()).unwrap_or_default()
     }
 
+    /// The weight a hand gave `w` across the axis in its column, if any.
+    pub fn height_of(&self, w: WindowId) -> Option<f64> {
+        self.heights.get(&w).copied()
+    }
+
     /// Windows' weights across the axis, in their column (any unit: each
     /// takes its weight over the column's sum).
     pub fn set_heights(&mut self, weights: &[(WindowId, f64)]) {

@@ -972,6 +972,13 @@ impl Space {
         self.rooms.get(&place.room).map(|r| r.zones[place.zone].strip.column_of(w)).unwrap_or_default()
     }
 
+    /// The weight a hand gave a tiled window across its zone's axis, in
+    /// its column (logical units, as `set_column_heights` takes them).
+    pub fn window_height(&self, w: WindowId) -> Option<f64> {
+        let place = self.place(w)?;
+        self.rooms.get(&place.room)?.zones[place.zone].strip.height_of(w)
+    }
+
     /// The windows of a tiled window's column weighed across its zone's
     /// axis (each takes its weight over their sum).
     pub fn set_column_heights(&mut self, w: WindowId, weights: &[(WindowId, f64)]) {

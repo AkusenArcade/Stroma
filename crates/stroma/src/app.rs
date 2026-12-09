@@ -830,6 +830,10 @@ impl App {
             if let Some(w) = width {
                 self.space.set_window_width(id, w);
             }
+            // Its height in its column, as a hand had set it.
+            if let Some(h) = back.as_ref().and_then(|b| b.height) {
+                self.space.set_column_heights(id, &[(id, h)]);
+            }
         }
         // Fullscreen asked for before it was placed: the space learns it now.
         if self.windows.get(&id).is_some_and(|w| w.fullscreen) {

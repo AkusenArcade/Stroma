@@ -350,6 +350,10 @@ pub struct SavedWindow {
     /// zone and its row in that column, each from 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot: Option<[usize; 3]>,
+    /// A tiled window's weight in its column where a hand set the heights
+    /// (logical units, beside the others' of that column).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
     pub fullscreen: bool,
 }
 
