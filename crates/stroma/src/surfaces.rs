@@ -84,6 +84,10 @@ pub struct Surfaces {
     /// flips hold them, and the pictures replaced meanwhile: given back
     /// once their buffer is off screen.
     on_screen: HashMap<u64, usize>,
+    /// Pictures a window going to another size still shows
+    /// (crate::reshape), and those of them replaced meanwhile.
+    held: HashSet<u64>,
+    replaced: Vec<Shown>,
     after_screen: Vec<Shown>,
 }
 
@@ -113,6 +117,8 @@ impl Surfaces {
             next: 0,
             done,
             on_screen: HashMap::new(),
+            held: HashSet::new(),
+            replaced: Vec::new(),
             after_screen: Vec::new(),
         }
     }
@@ -159,7 +165,7 @@ impl Surfaces {
         if let Ok(d) = get_dmabuf(b)
             && let Some(id) = self.buffers.remove(d)
         {
-            let shown = self.shown.values().chain(self.left.values()).chain(self.earlier.values()).any(|s| s.import == Some(id));
+            let shown = self.shown.values().chain(self.left.values()).chain(self.earlier.values()).chain(&self.replaced).any(|s| s.import == Some(id));
             if shown {
                 log::info!("buffer {id} destroyed while shown: kept until its surface lets it go");
             }
@@ -249,7 +255,29 @@ impl Surfaces {
         }
     }
 
+    /// The pictures of these keys kept as they are until `let_go`,
+    /// whatever their surfaces show meanwhile.
+    pub fn hold(&mut self, keys: impl Iterator<Item = u64>) {
+        self.held.extend(keys);
+    }
+
+    pub fn let_go(&mut self, renderer: &Renderer, keys: impl Iterator<Item = u64>) {
+        for k in keys {
+            self.held.remove(&k);
+        }
+        let (kept, free): (Vec<Shown>, Vec<Shown>) = std::mem::take(&mut self.replaced).into_iter().partition(|s| self.held.contains(&s.key));
+        self.replaced = kept;
+        for s in free {
+            self.give_back(renderer, s);
+        }
+    }
+
     fn give_back(&mut self, renderer: &Renderer, before: Shown) {
+        // Still shown by a window on its way to another size.
+        if self.held.contains(&before.key) {
+            self.replaced.push(before);
+            return;
+        }
         // Shown straight on a monitor: given back once off it.
         if before.import.is_some_and(|i| self.on_screen.contains_key(&i)) {
             self.after_screen.push(before);
@@ -318,7 +346,7 @@ impl Surfaces {
         let now_opaque = opaque_buffer(&buffer);
         let before_opaque = before.as_ref().map(|b| b.opaque);
         let keep = x11 && !was_blank && keeps_before(before_opaque, now_opaque);
-        let unnamed = if keep { self.earlier.get(&id).map(|e| e.key) } else { before.as_ref().map(|x| x.key) };
+        let unnamed = if keep { self.earlier.get(&id).map(|e| e.key) } else { before.as_ref().map(|x| x.key) }.filter(|k| !self.held.contains(k));
         let key = self.id();
         // Xwayland's buffers are in its own space, its scale over the
         // layout's (crate::xwayland): its pictures are that much smaller.

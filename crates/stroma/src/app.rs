@@ -76,6 +76,8 @@ pub(crate) struct Win {
     pub(crate) mapped: bool,
     /// The size last asked of the client.
     pub(crate) asked: Option<(i32, i32)>,
+    /// The size its frame was last sent to.
+    shape: Option<(f32, f32)>,
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -270,6 +272,8 @@ pub struct App {
     pub(crate) fingers: crate::touch::Fingers,
     /// A window resized by hand (crate::resize).
     pub(crate) resizing: Option<crate::resize::Resizing>,
+    /// Windows on their way to another size (crate::reshape).
+    pub(crate) reshaping: HashMap<WindowId, crate::reshape::Reshape>,
     /// A tiled window moved by hand (crate::moving), the placeholder
     /// where it would land, and the window drawn see-through meanwhile.
     pub(crate) moving: Option<crate::moving::Moving>,
@@ -330,11 +334,11 @@ pub(crate) fn num(s: &mut Scene, n: NodeId, p: Prop, v: f32, t: Option<Timing>) 
 pub(crate) fn col(s: &mut Scene, n: NodeId, p: Prop, c: [f32; 4]) {
     let _ = s.set(n, p, Value::Color(c), None);
 }
-fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
+pub(crate) fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
     let _ = s.set(n, p, Value::Text(t.to_owned()), None);
 }
 /// Placed by its own offsets, not by the layout engine.
-fn overlay(s: &mut Scene, n: NodeId) {
+pub(crate) fn overlay(s: &mut Scene, n: NodeId) {
     let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
     text(s, n, Prop::Attach, "corner");
 }
@@ -426,6 +430,7 @@ impl App {
             start: Instant::now(),
             motion,
             opening: HashSet::new(),
+            reshaping: HashMap::new(),
             closing: Vec::new(),
             look: Look::default(),
             lit: None,
@@ -599,7 +604,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false });
         self.order();
     }
 
@@ -668,7 +673,7 @@ impl App {
     /// multiplies each picture's alpha, so the frame's dark ground under
     /// them goes while the window is see-through: else it would show
     /// through instead of what is behind.
-    fn shade(&mut self, id: WindowId) {
+    pub(crate) fn shade(&mut self, id: WindowId) {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
@@ -689,14 +694,16 @@ impl App {
         let soft = Some(self.motion.moving);
         // See-through, what is behind it frosted as the shell's glass is
         // (STROMA_NO_GLASS: none, to measure what it costs).
-        if opacity < 1.0 {
+        // Its frame empty for now (crate::reshape), its ground is glass too.
+        let glass = opacity < 1.0 || self.bared(id);
+        if glass {
             self.see_through.insert(id);
         } else {
             self.see_through.remove(&id);
         }
         let s = &mut self.scene;
         num(s, f.content, Prop::Opacity, opacity, soft);
-        col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
+        col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if glass { 0.0 } else { 1.0 }]);
     }
 
     /// The frost behind a see-through window, cut to where its picture is
@@ -709,6 +716,9 @@ impl App {
     /// several, the others may paint where the first is clear (a video in
     /// a subsurface), and its frost stays whole.
     fn frost_mask(&self, id: WindowId, rect: [f32; 4], o: (f32, f32)) -> Option<genoma_render::Mask> {
+        if self.reshaping.contains_key(&id) {
+            return None;
+        }
         let win = self.windows.get(&id)?;
         let [picture] = win.pictures.as_slice() else { return None };
         let e = self.scene.extent(*win.images.first()?)?;
@@ -1087,6 +1097,7 @@ impl App {
 
     pub fn window_closed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
+        self.reshaped(id);
         let w = self.windows.remove(&id).expect("found above");
         self.window_cast_gone(id);
         self.unlist_window(surface);
@@ -1112,8 +1123,10 @@ impl App {
     /// leaves as a closed one does, and a frame of its own waits for it to
     /// be shown again.
     fn window_unmapped(&mut self, id: WindowId, root: &WlSurface) {
+        self.reshaped(id);
         let frame = self.new_frame();
         let Some(w) = self.windows.get_mut(&id) else { return };
+        w.shape = None;
         let (old, parts) = (std::mem::replace(&mut w.frame, frame), std::mem::take(&mut w.parts));
         let (images, pictures) = (std::mem::take(&mut w.images), w.pictures.clone());
         w.mapped = false;
@@ -1247,6 +1260,7 @@ impl App {
                 }
             }
         }
+        self.reshape_drawn(id);
         // A floating window is the size its client drew it.
         if self.space.is_floating(id) && !parts.is_empty() {
             let (w, h) = self.windows[&id].toplevel.geometry_size().map_or_else(
@@ -1311,7 +1325,30 @@ impl App {
         let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(self.motion.moving) };
         let resizing = self.resizing.is_some();
         let mut holder = None;
-        for p in self.space.arrange() {
+        let placed = self.space.arrange();
+        // The windows whose frames go to another size over the moving time:
+        // what they show meanwhile (crate::reshape).
+        for p in &placed {
+            let Some(win) = self.windows.get(&p.window) else { continue };
+            if !win.mapped || self.opening.contains(&p.window) || (p.floating && !win.fullscreen) {
+                continue;
+            }
+            let r = match self.space.room_rect(p.room) {
+                Some(room) if win.fullscreen && p.floating => room,
+                _ => p.rect,
+            };
+            let to = (r.w.round() as f32, r.h.round() as f32);
+            if timing.is_none() {
+                self.reshaped(p.window);
+            } else if win.shape.is_some_and(|s| s != to) {
+                self.reshape(p.window, to);
+            }
+        }
+        // Content leaving before its shape: the shapes wait for it, all
+        // together, so the gaps between them stay.
+        let waits = self.shape_waits();
+        let timing = timing.map(|t| Timing { delay: t.delay + waits, ..t });
+        for p in placed {
             let monitor = self.space.monitor_of_room(p.room);
             let Some(&(_, view, origin, corner)) = views.iter().find(|v| Some(v.0) == monitor).or(views.first()) else { continue };
             let room = self.space.room_rect(p.room);
@@ -1393,6 +1430,7 @@ impl App {
                 num(s, f.node, Prop::OffsetX, origin.0 + fx - view.x.round() as f32, g);
                 num(s, f.node, Prop::OffsetY, origin.1 + fy - view.y.round() as f32, g);
                 App::size_frame(s, f, fw, fh, g);
+                win.shape = Some((fw, fh));
             }
         }
         self.place_holder(holder, Some(self.motion.moving));
@@ -2914,6 +2952,7 @@ impl App {
         self.switch_modes();
         self.sweep_closing(now);
         let mut motion = self.scene.advance(now, 1.0);
+        motion.moving |= self.step_reshapes(now);
         // The overview drawing back or coming in: every head with it.
         let lens_moving = self.step_overview(now);
         motion.moving |= lens_moving;

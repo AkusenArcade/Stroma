@@ -878,6 +878,11 @@ screen does without a tone-mapping pass of their own.
   pixel, still at rest); Stroma 80412ee puts the shell's there.
 - **Resize trials (question 24)**: stretched old frame, crossfade, hold, and
   shape-first with content fading in, side by side; he chooses.
+  Built 2026-12-10 for him to choose from (crate::reshape): `[window]
+  resize = "clip" | "stretch" | "crossfade" | "hold" | "shape"`, read as
+  each window sets out, `clip` (what Stroma did) until he says. Clients
+  were seen to draw at the new size 5 to 19 ms after they are asked, so
+  what differs is the look, not the waiting.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
   texture): so it is, through stroma-scene-v1. Without Bioma (done
   2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =

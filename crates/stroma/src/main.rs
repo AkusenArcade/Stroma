@@ -39,6 +39,7 @@ mod portal;
 mod presentation;
 mod protocols;
 mod remote;
+mod reshape;
 mod restore;
 mod resize;
 mod scene;
