@@ -238,6 +238,7 @@ does. X11 is therefore Protoma's own (Xwayland run and managed by it).
     crossfade, hold, or a shape that grows with the content fading in
     ("content leaves before its shape")?
     **Answer (2026-11-30).** He decides after seeing several trials side by side.
+    **2026-12-10, seen:** hold — never stretched, never empty, the larger picture of the two cut by the frame.
 25. "Movement means something": which window animations would encode a value?
     (Load, audio, activity, urgency, time since last used.)
     **Answer (2026-11-30).** Fits Bioma and the suite's apps, hard to apply to Protoma. Not for now.

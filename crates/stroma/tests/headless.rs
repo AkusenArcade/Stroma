@@ -4273,3 +4273,68 @@ fn a_screen_without_a_shell_shows_the_configured_background() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest once shown: {r:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How many of a screenshot's middle row are near a colour.
+fn run_of(s: &Stroma, colour: [u8; 3]) -> usize {
+    let shot = s.dir.join("row.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgba8();
+    let y = img.height() / 2;
+    (0..img.width()).filter(|x| img.get_pixel(*x, y).0[..3].iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 8)).count()
+}
+
+/// A window shrinking shows the picture it had until its frame is there,
+/// though its client has drawn the smaller one at once (docs/questions.md,
+/// 24: `hold`); made smaller again on the way, still.
+#[test]
+fn a_shrinking_window_is_never_empty() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("12"))]);
+    let c = s.client(&["--colour", "c06040"]);
+    s.settle();
+    let id = s.focused().unwrap();
+    let wide = |s: &Stroma| s.windows().into_iter().find(|w| w.id == id).unwrap().place[2] as usize;
+    let half = wide(&s);
+    s.act(Action::ToggleMaximized);
+    s.settle();
+    let whole = wide(&s);
+    assert!(whole > half + 400, "maximized: {half} to {whole}");
+    assert!(run_of(&s, ORANGE) + 8 > whole, "drawn as wide as the screen");
+    while c.lines.try_recv().is_ok() {}
+    s.act(Action::ToggleMaximized);
+    c.wait_for(&format!("configured {half} "), Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(100));
+    let first = run_of(&s, ORANGE);
+    assert!(first > half + 200, "setting out, its frame still wide is full: {first} of {half}");
+    s.act(Action::ResizeColumn(-20));
+    let less = wide(&s);
+    assert!(less < half, "smaller still: {less}");
+    c.wait_for(&format!("configured {less} "), Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(50));
+    let second = run_of(&s, ORANGE);
+    assert!(second > half + 50, "sent elsewhere on its way, full: {second}");
+    s.settle();
+    let last = run_of(&s, ORANGE);
+    assert!(last.abs_diff(less) < 8, "at rest as its client drew it: {last} of {less}");
+}
+
+/// See-through, a window shrinking covers as much all the way: its two
+/// pictures, one fading into the other, do not darken it.
+#[test]
+fn a_see_through_window_shrinks_at_one_opacity() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n\n[background]\ncolour = \"#000000\"\n".into()));
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("12"))]);
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.act(Action::ToggleMaximized);
+    s.settle();
+    let whole = s.pixel(960.0, 540.0);
+    s.act(Action::ToggleMaximized);
+    let mut seen = Vec::new();
+    let until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < until {
+        seen.push(s.pixel(960.0, 540.0));
+    }
+    assert!(seen.len() > 20, "seen {} times", seen.len());
+    assert!(seen.iter().all(|p| p[0].abs_diff(whole[0]) < 8), "{whole:?} all the way: {seen:?}");
+}

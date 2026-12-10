@@ -876,13 +876,12 @@ screen does without a tone-mapping pass of their own.
   as niri has it) laid on the frost against banding on an 8-bit screen.
   Genoma 1bcee36 draws `Image::filter[3]` as grain (a hash per screen
   pixel, still at rest); Stroma 80412ee puts the shell's there.
-- **Resize trials (question 24)**: stretched old frame, crossfade, hold, and
-  shape-first with content fading in, side by side; he chooses.
-  Built 2026-12-10 for him to choose from (crate::reshape): `[window]
-  resize = "clip" | "stretch" | "crossfade" | "hold" | "shape"`, read as
-  each window sets out, `clip` (what Stroma did) until he says. Clients
-  were seen to draw at the new size 5 to 19 ms after they are asked, so
-  what differs is the look, not the waiting.
+- **A resize holds** (question 24, done 2026-12-10): of five trials shown
+  side by side (clip, stretch, crossfade, hold, shape) Akusen chose `hold`,
+  the only one now (crate::reshape). A window going to another size is never
+  stretched and never empty: growing, its frame sets out once the client has
+  drawn (5 to 19 ms after it is asked, 100 at most); shrinking, the old
+  picture stays and fades into the new one as the frame comes to rest.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
   texture): so it is, through stroma-scene-v1. Without Bioma (done
   2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =
@@ -992,6 +991,5 @@ pointer highlight, keys shown).
 
 - What Genoma's cut looks like (phase 0 decides it).
 - Changing the render GPU at runtime: cost to measure (phase 4).
-- Resize behaviour (phase 5 trials).
 - How tabs are drawn when Bioma is absent (phase 7).
 - The repository's publication date and the AUR package (from phase 3).

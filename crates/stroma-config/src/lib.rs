@@ -152,31 +152,11 @@ pub struct Window {
     /// window is whole.
     pub opacity_focused: f64,
     pub opacity_unfocused: f64,
-    /// What a window shows while its size changes.
-    pub resize: Resize,
-}
-
-/// What a window shows while its frame goes to another size and its client
-/// has yet to draw there (trials, for Akusen to choose one).
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Resize {
-    /// Its picture, cut by the frame.
-    #[default]
-    Clip,
-    /// Its picture stretched to the frame.
-    Stretch,
-    /// The old picture and the new, stretched, one fading into the other.
-    Crossfade,
-    /// The larger picture of the two, cut by the frame.
-    Hold,
-    /// The old picture out, the frame alone, the new one in.
-    Shape,
 }
 
 impl Default for Window {
     fn default() -> Window {
-        Window { opacity_focused: 0.95, opacity_unfocused: 0.75, resize: Resize::Clip }
+        Window { opacity_focused: 0.95, opacity_unfocused: 0.75 }
     }
 }
 

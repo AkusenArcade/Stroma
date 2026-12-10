@@ -673,7 +673,7 @@ impl App {
     /// multiplies each picture's alpha, so the frame's dark ground under
     /// them goes while the window is see-through: else it would show
     /// through instead of what is behind.
-    pub(crate) fn shade(&mut self, id: WindowId) {
+    fn shade(&mut self, id: WindowId) {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
@@ -694,16 +694,14 @@ impl App {
         let soft = Some(self.motion.moving);
         // See-through, what is behind it frosted as the shell's glass is
         // (STROMA_NO_GLASS: none, to measure what it costs).
-        // Its frame empty for now (crate::reshape), its ground is glass too.
-        let glass = opacity < 1.0 || self.bared(id);
-        if glass {
+        if opacity < 1.0 {
             self.see_through.insert(id);
         } else {
             self.see_through.remove(&id);
         }
         let s = &mut self.scene;
         num(s, f.content, Prop::Opacity, opacity, soft);
-        col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if glass { 0.0 } else { 1.0 }]);
+        col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
     }
 
     /// The frost behind a see-through window, cut to where its picture is
@@ -1344,7 +1342,7 @@ impl App {
                 self.reshape(p.window, to);
             }
         }
-        // Content leaving before its shape: the shapes wait for it, all
+        // A growing frame waits for its client to draw: all of them wait
         // together, so the gaps between them stay.
         let waits = self.shape_waits();
         let timing = timing.map(|t| Timing { delay: t.delay + waits, ..t });
