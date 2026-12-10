@@ -988,7 +988,7 @@ pub(crate) fn pad_far_edge(length: f32, across: f32, z: f32) -> f32 {
 
 /// A spring's value a step on toward `target` (or the timing's curve's,
 /// without a spring), settled when close.
-fn spring(timing: &genoma_core::timing::Timing, dt: f64, value: &mut f64, velocity: &mut f64, target: f64) {
+pub(crate) fn spring(timing: &genoma_core::timing::Timing, dt: f64, value: &mut f64, velocity: &mut f64, target: f64) {
     if *value == target && *velocity == 0.0 {
         return;
     }

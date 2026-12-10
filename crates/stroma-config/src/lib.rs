@@ -991,8 +991,9 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+MouseMiddle" = "toggle-scratchpad"
 "Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
 
-# Waiting for their action:
-# "Mod+Ctrl+Shift+WheelScrollUp" / "…Down" — zoom in and out (phase 6)
+"Mod+Ctrl+Shift+WheelScrollUp" = "zoom 1"
+"Mod+Ctrl+Shift+WheelScrollDown" = "zoom -1"
+"Mod+Ctrl+Shift+MouseMiddle" = "toggle-zoom"
 "#;
 
 /// The file Stroma reads, unless told another.

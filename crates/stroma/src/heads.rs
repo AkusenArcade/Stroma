@@ -111,6 +111,8 @@ pub struct Head {
     /// Its last frame shown straight from a client's buffer ("direct"), or
     /// why not (crate::scanout): told by `stroma msg monitors`.
     pub scanout: Option<String>,
+    /// How far its picture is zoomed (crate::zoom).
+    pub zoom: crate::zoom::Zoom,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -393,6 +395,7 @@ impl App {
             hdr_since: None,
             hdr_waking: false,
             scanout: None,
+            zoom: crate::zoom::Zoom::default(),
             target,
             origin,
             camera,

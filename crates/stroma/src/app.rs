@@ -1666,7 +1666,9 @@ impl App {
         // with it, or else a frame shows it; a drag's picture is always the
         // frame's.
         let planes = self.place_cursor();
-        if (!planes && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden)) || self.drag_icon.surface().is_some() {
+        // A zoomed screen goes with the pointer, shown or hidden.
+        let zoomed = self.heads[self.pointer_head()].zoom.is_on();
+        if zoomed || (!planes && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden)) || self.drag_icon.surface().is_some() {
             self.layers_dirty = true;
             self.backend.redraw();
         }
@@ -2190,6 +2192,18 @@ impl App {
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::ZoomOverview(by) => self.zoom_overview(by),
+            Action::Zoom(notches) => self.zoom_by(notches),
+            Action::ZoomTo(percent, monitor) => {
+                let head = match &monitor {
+                    Some(name) => self.heads.iter().position(|h| h.name == *name),
+                    None => Some(self.pointer_head()),
+                };
+                match head {
+                    Some(head) => self.zoom_to(head, f64::from(percent) / 100.0),
+                    None => log::warn!("zoom-to: no monitor {monitor:?}"),
+                }
+            }
+            Action::ToggleZoom => self.toggle_zoom(),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::SendToScratchpad => {
                 // Into a hidden scratchpad: the window travels to the edge
@@ -2900,6 +2914,7 @@ impl App {
         // Onto the panel as it stands: composed upright, turned there.
         let mut list = list;
         list.turn = self.heads[head].turn();
+        list.part = self.zoom_part(head);
         // A fullscreen window alone on it: its buffer shown straight.
         if self.scan_out(head, &list) {
             return;
@@ -2954,6 +2969,7 @@ impl App {
         // The overview drawing back or coming in: every head with it.
         let lens_moving = self.step_overview(now);
         motion.moving |= lens_moving;
+        motion.moving |= self.step_zoom(now);
         // Changed for every head: Stroma's own scene, the feed, what is
         // not one surface's. Changed for some: the surfaces touched.
         let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;

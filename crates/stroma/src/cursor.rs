@@ -212,8 +212,9 @@ impl App {
         }
         let head = self.pointer_head();
         // On a panel standing turned, drawn with the frame: the plane's
-        // picture and place would have to be turned too.
-        let shape = if self.heads[head].transform == smithay::utils::Transform::Normal { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
+        // picture and place would have to be turned too. On one zoomed too:
+        // it grows with what it points at.
+        let shape = if self.heads[head].transform == smithay::utils::Transform::Normal && !self.heads[head].zoom.is_on() { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
         let names: Vec<(String, (i32, i32))> = self
             .heads
             .iter()
@@ -260,13 +261,17 @@ impl App {
             CursorImageStatus::Hidden => {}
             CursorImageStatus::Named(icon) => {
                 let Some(s) = self.cursor.shape(icon, self.heads[head].scale) else { return };
+                // Zoomed, between the pixels: the picture goes with it, and
+                // a step of a pixel would show as a step of many.
+                let at = [x - s.hot.0, y - s.hot.1];
+                let at = if self.heads[head].zoom.is_on() { at } else { at.map(f32::round) };
                 list.split();
                 list.push_image(Image {
                     key: s.key,
                     pixels: s.pixels.clone(),
                     width: s.texture.0.max(1),
                     height: s.texture.1.max(1),
-                    origin: [(x - s.hot.0).round(), (y - s.hot.1).round()],
+                    origin: at,
                     size: [s.drawn.0, s.drawn.1],
                     uv: [0.0, 0.0, 1.0, 1.0],
                     radius: 0.0,

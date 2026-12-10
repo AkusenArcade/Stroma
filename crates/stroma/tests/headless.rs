@@ -639,6 +639,7 @@ struct Seen {
     gap: Option<f64>,
     permissions: Vec<stroma_ipc::PermissionAsk>,
     picking: Option<stroma_ipc::PickAsk>,
+    zoom: Vec<stroma_ipc::Zoomed>,
 }
 
 impl Seen {
@@ -655,6 +656,7 @@ impl Seen {
                 Ok(Event::Layout { gap }) => self.gap = Some(gap),
                 Ok(Event::Permissions(p)) => self.permissions = p,
                 Ok(Event::Picking(p)) => self.picking = p,
+                Ok(Event::Zoom(z)) => self.zoom = z,
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -4337,4 +4339,78 @@ fn a_see_through_window_shrinks_at_one_opacity() {
     }
     assert!(seen.len() > 20, "seen {} times", seen.len());
     assert!(seen.iter().all(|p| p[0].abs_diff(whole[0]) < 8), "{whole:?} all the way: {seen:?}");
+}
+
+/// Zoomed, a monitor shows the part around its pointer, larger, the pointer
+/// where it was; the other monitor and a screenshot of a program's show all.
+#[test]
+fn a_zoomed_monitor_shows_the_part_around_the_pointer() {
+    let mut s = Stroma::start_full(&[("STROMA_HEADLESS_INTO", "1".as_ref())], "--headless=1200x800+1200x800");
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].place;
+    let shown = |s: &Stroma, monitor: &str| {
+        let path = s.dir.join(format!("{monitor}.png"));
+        s.ask(Request::ScreenshotOf { path: path.to_string_lossy().into_owned(), monitor: monitor.to_owned() });
+        image::open(path).unwrap().to_rgb8()
+    };
+    let alike = |a: image::Rgb<u8>, b: image::Rgb<u8>| (0..3).all(|c| a[c].abs_diff(b[c]) <= 4);
+    // On the window's left edge, half way down.
+    let p = (w[0], w[1] + w[3] / 2.0);
+    s.input(Input::Motion { x: p.0, y: p.1 });
+    s.settle();
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "everything", |s| s.keyboard.is_some());
+    let (whole, other) = (shown(&s, "STROMA-1"), shown(&s, "STROMA-2"));
+    s.act(Action::ZoomTo(200, None));
+    s.settle();
+    seen.until(&events, "the zoom", |s| s.zoom.len() == 1 && s.zoom[0].monitor == "STROMA-1" && s.zoom[0].percent == 200);
+    let zoomed = shown(&s, "STROMA-1");
+    let (mut same, mut all) = (0, 0);
+    for y in (5..795).step_by(10) {
+        for x in (5..1195).step_by(10) {
+            let from = (p.0 + (f64::from(x) + 0.5 - p.0) / 2.0, p.1 + (f64::from(y) + 0.5 - p.1) / 2.0);
+            all += 1;
+            same += usize::from(alike(*zoomed.get_pixel(x, y), *whole.get_pixel(from.0 as u32, from.1 as u32)));
+        }
+    }
+    assert!(same * 100 >= all * 97, "{same} of {all} points as the part around the pointer");
+    assert!(whole.pixels().zip(zoomed.pixels()).filter(|(a, b)| !alike(**a, **b)).count() > 10_000, "and not as it was");
+    assert_eq!(other, shown(&s, "STROMA-2"), "the other monitor as it was");
+    // Still, it draws nothing.
+    let n = s.frames();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(s.frames(), n, "a frame at rest");
+    // The pointer on the other monitor: the zoom stays where it was left.
+    s.input(Input::Motion { x: 1800.0, y: 100.0 });
+    s.settle();
+    let left = shown(&s, "STROMA-1");
+    assert!(alike(*left.get_pixel(1100, 400), *zoomed.get_pixel(1100, 400)));
+    s.input(Input::Motion { x: p.0, y: p.1 });
+    s.act(Action::ToggleZoom);
+    s.settle();
+    seen.until(&events, "out", |s| s.zoom.is_empty());
+    let out = shown(&s, "STROMA-1");
+    assert!(whole.pixels().zip(out.pixels()).all(|(a, b)| alike(*a, *b)), "out, as it was");
+}
+
+/// A finger on a zoomed monitor touches what it sees under it.
+#[test]
+fn a_finger_on_a_zoomed_monitor_touches_what_it_sees() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    s.act(Action::ZoomTo(200, None));
+    s.settle();
+    let w = s.windows()[0].place;
+    // The window's (700, 500) as the zoom around the middle shows it.
+    let (x, y) = (960.0 + (w[0] + 700.0 - 960.0) * 2.0, 540.0 + (w[1] + 500.0 - 540.0) * 2.0);
+    s.input(Input::TouchDown { slot: 0, x, y });
+    s.input(Input::TouchFrame);
+    s.input(Input::TouchMotion { slot: 0, x: x + 20.0, y });
+    s.input(Input::TouchFrame);
+    c.wait_for("touch down 0 700 500", Duration::from_secs(5));
+    c.wait_for("touch motion 0 710 500", Duration::from_secs(5));
 }

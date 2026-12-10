@@ -901,6 +901,17 @@ screen does without a tone-mapping pass of their own.
   a keybind (the zoom postponed on the other compositors arrives here first).
 - The accessibility list written and scheduled (sticky keys, colour filters,
   screen reader, reduced motion).
+- Progress (2026-12-11): **the native zoom** (crate::zoom), KWin's as the
+  measure. The frame is composed as ever and a part of it shown (Genoma's
+  `DrawList::part`), on the pass that already turns a screen, so it holds
+  for a turned or an HDR one too. The part goes with the pointer in
+  proportion (KWin's default): the pointer is drawn where it is, and input
+  needs no mapping; a finger's place is mapped to what is seen under it.
+  Each monitor has its own zoom, kept where the pointer left it. Actions
+  `zoom 1|-1` (a notch, ×1.2, to ×20), `zoom-to PERCENT [MONITOR]`,
+  `toggle-zoom`; Mod+Ctrl+Shift+wheel and +middle button; the event stream
+  says `zoom`. What OBS casts is zoomed, a screenshot is not. Bioma's
+  utility cell has a Zoom choice with a slider. Left: pinching.
 
 ### 7. Stroma's layouts — 4 weeks
 

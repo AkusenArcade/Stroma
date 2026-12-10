@@ -25,6 +25,9 @@ pub const PICKABLE: &[&str] = &[
     "room-layout next",
     "zoom-overview -1",
     "zoom-overview 1",
+    "zoom 1",
+    "zoom -1",
+    "toggle-zoom",
     "toggle-scratchpad",
     "send-to-scratchpad",
     "center-column",
@@ -147,6 +150,14 @@ pub enum Action {
     /// niri's distance until every room fits, opened by the first notch
     /// back and left by a notch nearer than niri's.
     ZoomOverview(i32),
+    /// The pointer's monitor zoomed by so many notches, around the pointer;
+    /// negative is out.
+    Zoom(i32),
+    /// A monitor (the pointer's, unless named) shown so many percent of
+    /// its size: 100 is out.
+    ZoomTo(u32, Option<String>),
+    /// The pointer's monitor out when zoomed, else as far in as the last time.
+    ToggleZoom,
     /// The scratchpad shown over the monitor the pointer is on, or hidden.
     ToggleScratchpad,
     /// The targets into the scratchpad, or out of it to the room shown.
@@ -185,6 +196,9 @@ impl Action {
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
             Action::ZoomOverview(_) => "zoom-overview",
+            Action::Zoom(_) => "zoom",
+            Action::ZoomTo(..) => "zoom-to",
+            Action::ToggleZoom => "toggle-zoom",
             Action::ToggleScratchpad => "toggle-scratchpad",
             Action::SendToScratchpad => "send-to-scratchpad",
             Action::CycleWidth => "cycle-width",
@@ -215,8 +229,11 @@ impl fmt::Display for Action {
             | Action::ResizeColumn(n)
             | Action::FocusMonitor(n)
             | Action::SendToMonitor(n)
+            | Action::Zoom(n)
             | Action::ZoomOverview(n) => write!(f, " {n}"),
             Action::GoToRoom(n) | Action::TakeToRoom(n) => write!(f, " {n}"),
+            Action::ZoomTo(n, None) => write!(f, " {n}"),
+            Action::ZoomTo(n, Some(m)) => write!(f, " {n} {m}"),
             _ => Ok(()),
         }
     }
@@ -281,6 +298,18 @@ impl FromStr for Action {
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
             "zoom-overview" => Ok(Action::ZoomOverview(by()?)),
+            "zoom" => match by()? {
+                0 => Err("`zoom` needs a number of notches, as `zoom 1`".into()),
+                n => Ok(Action::Zoom(n)),
+            },
+            "zoom-to" => {
+                let (percent, monitor) = rest.split_once(char::is_whitespace).map_or((rest, None), |(p, m)| (p, Some(m.trim().to_owned())));
+                match percent.parse::<u32>() {
+                    Ok(n) if n >= 100 => Ok(Action::ZoomTo(n, monitor)),
+                    _ => Err("`zoom-to` needs a percent from 100, as `zoom-to 250` or `zoom-to 250 DP-1`".into()),
+                }
+            }
+            "toggle-zoom" => none(Action::ToggleZoom),
             "toggle-scratchpad" => none(Action::ToggleScratchpad),
             "send-to-scratchpad" => none(Action::SendToScratchpad),
             "cycle-width" => none(Action::CycleWidth),
@@ -542,6 +571,16 @@ pub enum Event {
     Permissions(Vec<PermissionAsk>),
     /// A source being chosen to share in the overview, or none.
     Picking(Option<PickAsk>),
+    /// The monitors zoomed, and how far: none of them, an empty list.
+    Zoom(Vec<Zoomed>),
+}
+
+/// A monitor zoomed ([`Action::Zoom`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Zoomed {
+    pub monitor: String,
+    /// How large it is shown, 100 its own size; where it is going.
+    pub percent: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

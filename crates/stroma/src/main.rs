@@ -56,6 +56,7 @@ mod window;
 mod workspaces;
 mod xwayland;
 mod virtual_pointer;
+mod zoom;
 
 use std::{
     sync::{Arc, Mutex},

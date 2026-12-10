@@ -30,6 +30,7 @@ impl App {
 
     pub(crate) fn touch_down(&mut self, slot: u32, x: f64, y: f64, time: u32) {
         let Some(touch) = self.server.seat.get_touch() else { return };
+        let (x, y) = self.touched_at(x, y);
         let target = if self.lock.is_locked() {
             let head = self.head_at(x, y);
             let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
@@ -53,6 +54,7 @@ impl App {
 
     pub(crate) fn touch_motion(&mut self, slot: u32, x: f64, y: f64, time: u32) {
         let Some(touch) = self.server.seat.get_touch() else { return };
+        let (x, y) = self.touched_at(x, y);
         let focus = self.fingers.0.get(&slot).cloned().flatten();
         let focus = focus.map(|(s, at)| (self.pointed(s), at.into()));
         touch.motion(self, focus, &MotionEvent { slot: Some(slot).into(), location: (x, y).into(), time: InputTime::from_millis(time) });
