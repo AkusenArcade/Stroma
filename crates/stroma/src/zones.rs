@@ -73,6 +73,47 @@ pub(crate) fn preset_of(name: &str, p: &stroma_config::Preset) -> Preset {
     Preset { name: name.to_owned(), whole: Plan::Split { axis: axis(p.split), parts: parts(&p.zones, &axis) } }
 }
 
+/// A preset of the space's as the config has it.
+fn written(p: &Preset) -> stroma_config::Preset {
+    fn zone(length: &Length, plan: &Plan) -> ZoneDecl {
+        let size = match length {
+            // To the thousandth: what a hand dragged.
+            Length::Share(s) => ZoneSize::Share((s * 1000.0).round().max(1.0) / 1000.0),
+            Length::Exact(p) => ZoneSize::Pixels(*p),
+        };
+        match plan {
+            Plan::Zone(z) => ZoneDecl {
+                size,
+                layout: z.layout.map(|l| match l {
+                    stroma_space::Layout::Scrolling => stroma_config::RoomLayout::Scrolling,
+                    stroma_space::Layout::Dwindle => stroma_config::RoomLayout::Dwindle,
+                    stroma_space::Layout::Monocle => stroma_config::RoomLayout::Monocle,
+                }),
+                axis: z.axis.map(|a| match a {
+                    Axis::Horizontal => stroma_config::Axis::Horizontal,
+                    Axis::Vertical => stroma_config::Axis::Vertical,
+                }),
+                column: z.column,
+                holds: z.holds,
+                swaps: z.swaps,
+                main: z.main,
+                ..ZoneDecl::default()
+            },
+            Plan::Split { axis, parts } => ZoneDecl { size, split: split(*axis), zones: parts.iter().map(|(l, p)| zone(l, p)).collect(), ..ZoneDecl::default() },
+        }
+    }
+    fn split(axis: Axis) -> Split {
+        match axis {
+            Axis::Horizontal => Split::Columns,
+            Axis::Vertical => Split::Rows,
+        }
+    }
+    match &p.whole {
+        Plan::Split { axis, parts } => stroma_config::Preset { split: split(*axis), zones: parts.iter().map(|(l, p)| zone(l, p)).collect() },
+        whole => stroma_config::Preset { split: Split::Columns, zones: vec![zone(&Length::Share(1.0), whole)] },
+    }
+}
+
 /// Windows past their zone's edge: which are drawn cut, and to what.
 pub(crate) struct Cuts {
     /// Those no part of is seen.
@@ -115,6 +156,31 @@ impl App {
         };
         log::info!("room {}: preset {name}", room.0);
         self.give_preset(room, &name);
+    }
+
+    /// `save-preset`: how the room the focus is in is divided now, kept
+    /// under a name, and its preset from here.
+    pub(crate) fn save_preset(&mut self, name: &str) {
+        let Some(room) = self.space.current_room() else { return };
+        if !stroma_config::is_preset_name(name) {
+            log::error!("save-preset `{name}`: letters, figures, - and _, and not none, next or prev");
+            return;
+        }
+        let Some(preset) = self.space.name_preset(room, name) else { return };
+        let written = written(&preset);
+        let main = self.config.path().to_owned();
+        match stroma_config::save_preset(&main, name, &written) {
+            Ok(()) => log::info!("room {}: saved as preset {name}", room.0),
+            Err(e) => log::error!("save-preset {name}: {e}"),
+        }
+    }
+
+    /// The window a dialog is of.
+    pub(crate) fn parent_window(&self, parent: crate::window::Parent) -> Option<WindowId> {
+        match parent {
+            crate::window::Parent::Surface(s) => self.window_of(&s),
+            crate::window::Parent::X11(id) => self.windows.iter().find(|(_, w)| w.toplevel.x11().is_some_and(|x| x.window_id() == id)).map(|(id, _)| *id),
+        }
     }
 
     /// The presets changed in the config: the rooms divided by those that

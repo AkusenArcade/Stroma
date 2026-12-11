@@ -25,6 +25,12 @@ pub enum Toplevel {
     X11(X11Surface, WlSurface),
 }
 
+/// A window another is a dialog of, as its own kind names it.
+pub enum Parent {
+    Surface(WlSurface),
+    X11(u32),
+}
+
 impl Toplevel {
     pub fn wl_surface(&self) -> &WlSurface {
         match self {
@@ -53,6 +59,14 @@ impl Toplevel {
         match self {
             Toplevel::Xdg(t) => t.parent().is_some(),
             Toplevel::X11(x, _) => x.is_transient_for().is_some(),
+        }
+    }
+
+    /// The window it is a dialog of.
+    pub fn parent(&self) -> Option<Parent> {
+        match self {
+            Toplevel::Xdg(t) => t.parent().map(Parent::Surface),
+            Toplevel::X11(x, _) => x.is_transient_for().map(Parent::X11),
         }
     }
 

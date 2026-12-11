@@ -20,7 +20,7 @@ use toml::{Table, Value};
 pub mod edit;
 mod presets;
 
-pub use presets::{Preset, Split, ZoneDecl, ZoneSize};
+pub use presets::{Preset, Split, ZoneDecl, ZoneSize, is_name as is_preset_name, save as save_preset};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -133,6 +133,10 @@ pub struct Rule {
     /// A tiled window's column width, as a share of the screen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
+    /// A dialog (a window with a parent: a plugin's, a palette's) tiled in
+    /// a rack beside its program's windows instead of floating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rack: Option<bool>,
     /// Opened fullscreen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fullscreen: Option<bool>,

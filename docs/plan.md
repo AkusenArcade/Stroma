@@ -1008,8 +1008,16 @@ saved as a preset and applied to a room.
     overview too. Fullscreen in a divided room is while it has the focus.
   - The lines between zones show at rest, and are dragged, but beside an
     exact zone. The session's restore brings a room's preset back.
-  - Left: a room's division saved by name, Bioma's page for it, Rack,
-    Reference, tabs.
+  - **Saved by name**: `save-preset NAME` keeps a room's division as it is
+    now (lines dragged, layouts changed) in `presets.toml` beside the
+    config, which includes it. Bioma's STROMA page draws the presets, gives
+    one to the workspace it is over and saves (its branch `zones`, until
+    Akusen runs a Stroma that has them).
+  - **Rack**: a rule with `rack = true` tiles a dialog of its program (a
+    plugin's window, a palette) in a rack beside the room's zones, made for
+    the first and gone with the last; its program sent to another room, it
+    goes along. A window of one size takes its length in it.
+  - Left: Reference, tabs and groups.
 
 ### 8. The map — 4 weeks
 

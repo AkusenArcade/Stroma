@@ -39,6 +39,12 @@ pub enum Split {
     Rows,
 }
 
+impl Split {
+    fn is_columns(&self) -> bool {
+        *self == Split::Columns
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ZoneDecl {
@@ -57,10 +63,13 @@ pub struct ZoneDecl {
     pub holds: Option<usize>,
     /// A window of it that takes the focus, by a key or a press, changes
     /// places with the main zone's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub swaps: bool,
     /// Where the windows are as the preset is given; the first, unless
     /// one says so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
+    #[serde(skip_serializing_if = "Split::is_columns")]
     pub split: Split,
     /// Its own zones, when it is a split.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +143,37 @@ pub fn built_in() -> BTreeMap<String, Preset> {
     .into_iter()
     .map(|(name, zones)| (name.to_owned(), Preset { split: Split::Columns, zones }))
     .collect()
+}
+
+/// The file beside config.toml that presets saved by name are written in.
+pub const FILE: &str = "presets.toml";
+
+/// Whether a preset may be given this name: a key of `[presets]`, and
+/// none of the words `room-preset` has.
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !["none", "next", "prev"].contains(&name)
+}
+
+/// A preset saved by name, in [`FILE`] beside the main file, which comes
+/// to include it; one of this name there, or in the main file, gives way.
+pub fn save(main: &std::path::Path, name: &str, preset: &Preset) -> Result<(), String> {
+    if !is_name(name) {
+        return Err(format!("`{name}`: a preset's name has letters, figures, - and _, and is not none, next or prev"));
+    }
+    #[derive(Default, Deserialize, Serialize)]
+    struct Saved {
+        #[serde(default)]
+        presets: BTreeMap<String, Preset>,
+    }
+    let file = main.with_file_name(FILE);
+    let mut saved: Saved = match std::fs::read_to_string(&file) {
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {}", file.display(), e.to_string().trim()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    saved.presets.insert(name.to_owned(), preset.clone());
+    let text = format!("# Rooms' divisions saved by name (`save-preset`).\n{}", toml::to_string(&saved).map_err(|e| e.to_string())?);
+    crate::edit::write_included(main, FILE, &text)
 }
 
 /// What is wrong with a preset, if anything.

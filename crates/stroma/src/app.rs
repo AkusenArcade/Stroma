@@ -840,7 +840,7 @@ impl App {
         }
         let (title, app_id) = self.title_of(root);
         let parent = self.windows[&id].toplevel.is_dialog();
-        let (mut floating, mut room, mut size, mut monitor, mut width, mut fullscreen) = (None, None, None, None, None, None);
+        let (mut floating, mut room, mut size, mut monitor, mut width, mut fullscreen, mut rack) = (None, None, None, None, None, None, None);
         // The last rule that says a thing wins it.
         for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title, parent)) {
             floating = floating.or(r.floating);
@@ -848,6 +848,7 @@ impl App {
             size = size.or(r.size);
             monitor = monitor.or(r.monitor.clone());
             width = width.or(r.width);
+            rack = rack.or(r.rack);
             fullscreen = fullscreen.or(r.fullscreen);
         }
         // A window of a program started again with the session: where its
@@ -879,7 +880,16 @@ impl App {
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
         let screen = self.heads[head].size;
-        if floating {
+        // A dialog a rule racks: beside its program's window.
+        let beside = if rack == Some(true) { self.windows[&id].toplevel.parent().and_then(|p| self.parent_window(p)) } else { None };
+        let racked = beside.is_some_and(|parent| {
+            // Of one size, as long as that along the rack.
+            let length = fixed.then(|| self.space.rack_length(parent, Size { w: max.0 as f64, h: max.1 as f64 })).flatten();
+            self.space.open_in_rack(id, parent, length).is_some()
+        });
+        if racked {
+            log::debug!("window {id}: racked");
+        } else if floating {
             let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.0 as f64, h: max.1 as f64 }));
             // Without a size of the rule's, the client chooses: told none.
             let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
@@ -2337,6 +2347,7 @@ impl App {
                 }
             }
             Action::RoomPreset(to) => self.room_preset(&to),
+            Action::SavePreset(name) => self.save_preset(&name),
             Action::FocusZone(by) => self.space.focus_zone(by as isize),
             Action::SendToZone(by) => self.space.send_to_zone(by as isize),
             Action::FocusColumn(by) => self.space.focus_column(by as isize),

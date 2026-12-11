@@ -5242,3 +5242,63 @@ fn the_stage_is_an_exact_size() {
         assert!(s.place(b)[0] >= p[0] + p[2] || s.place(b)[1] >= p[1] + p[3]);
     }
 }
+
+/// A room's division, its line dragged, saved by name: written beside the
+/// config, given back by that name to another room, and after a reload.
+#[test]
+fn a_division_is_saved_by_name() {
+    let mut s = Stroma::start_config("[presets.two]\nzones = [{ layout = \"monocle\" }, { layout = \"monocle\" }]\n");
+    let a = s.window();
+    s.act(Action::RoomPreset("two".into()));
+    s.settle();
+    s.input(Input::Motion { x: 960.0, y: 900.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Motion { x: 1100.0, y: 900.0 });
+    s.input(Input::Motion { x: 1200.0, y: 900.0 });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let wide = s.place(a)[2];
+    s.act(Action::SavePreset("mine".into()));
+    std::thread::sleep(Duration::from_millis(800));
+    s.settle();
+    let text = std::fs::read_to_string(s.dir.join("presets.toml")).expect("written");
+    assert!(text.contains("[presets.mine]"), "{text}");
+    assert!((s.place(a)[2] - wide).abs() < 2.0, "as it was: {}", s.log());
+    s.act(Action::RoomPreset("none".into()));
+    s.act(Action::RoomPreset("two".into()));
+    s.settle();
+    assert_eq!(s.place(a)[2], 936.0);
+    s.act(Action::RoomPreset("mine".into()));
+    s.settle();
+    assert!((s.place(a)[2] - wide).abs() < 2.0, "{text}");
+    // A name that is a word of room-preset's is none.
+    s.act(Action::SavePreset("next".into()));
+    assert!(!std::fs::read_to_string(s.dir.join("presets.toml")).unwrap().contains("next"));
+}
+
+/// A dialog a rule racks is tiled beside its program's window, which makes
+/// room for it and has it back when it closes.
+#[test]
+fn a_dialog_is_racked_beside_its_window() {
+    let mut s = Stroma::start_config("[[rule]]\ntitle = \"child\"\nrack = true\n");
+    let c = s.client(&["--child", "--colour", "c06040"]);
+    c.wait_for("child", Duration::from_secs(5));
+    s.settle();
+    let all = s.windows();
+    assert_eq!(all.len(), 2);
+    let child = all.iter().find(|w| w.title.as_deref() == Some("Stroma test child")).expect("the dialog");
+    let main = all.iter().find(|w| w.id != child.id).unwrap();
+    assert!(!child.floating && child.focused);
+    assert!((child.place[0] - (1920.0 * 0.72 + 12.0)).abs() < 1.0, "{:?}", child.place);
+    assert!(main.place[0] + main.place[2] <= 1920.0 * 0.72, "{:?}", main.place);
+    let (id, main) = (child.id, main.id);
+    s.act(Action::CloseWindow(Some(id)));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.windows().len() != 1 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.settle();
+    let p = s.place(main);
+    assert!((p[0] + p[2] / 2.0 - 960.0).abs() < 1.0, "in the middle again: {p:?}");
+}

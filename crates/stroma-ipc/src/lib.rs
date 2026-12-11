@@ -99,6 +99,8 @@ pub enum Action {
     /// The room with the focus divided into zones as the preset of this
     /// name says: "none" makes it whole, "next" and "prev" go along them.
     RoomPreset(String),
+    /// The room's division, as it is now, saved as a preset of this name.
+    SavePreset(String),
     /// The zone so many places along the room's, its window focused.
     FocusZone(i32),
     /// The focused window sent to the zone so many places along.
@@ -191,6 +193,7 @@ impl Action {
             Action::SwitchLayout(_) => "switch-layout",
             Action::RoomLayout(_) => "room-layout",
             Action::RoomPreset(_) => "room-preset",
+            Action::SavePreset(_) => "save-preset",
             Action::FocusZone(_) => "focus-zone",
             Action::SendToZone(_) => "send-to-zone",
             Action::CenterColumn => "center-column",
@@ -235,7 +238,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())?;
         match self {
-            Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) | Action::RoomLayout(s) | Action::RoomPreset(s) => write!(f, " {s}"),
+            Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) | Action::RoomLayout(s) | Action::RoomPreset(s) | Action::SavePreset(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
             Action::FocusColumn(n)
@@ -303,6 +306,7 @@ impl FromStr for Action {
                 if ["next", "prev", "scrolling", "dwindle", "monocle"].contains(&t.as_str()) { Ok(Action::RoomLayout(t)) } else { Err(format!("`room-layout {t}`: next, prev, scrolling, dwindle or monocle")) }
             }
             "room-preset" => Ok(Action::RoomPreset(text("a preset's name, none, next or prev")?)),
+            "save-preset" => Ok(Action::SavePreset(text("a name")?)),
             "focus-zone" => Ok(Action::FocusZone(by()?)),
             "send-to-zone" => Ok(Action::SendToZone(by()?)),
             "focus-column" => Ok(Action::FocusColumn(by()?)),

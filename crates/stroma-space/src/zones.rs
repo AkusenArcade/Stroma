@@ -75,6 +75,9 @@ pub struct Border {
     pub moves: bool,
 }
 
+/// Of its room, how wide a rack is.
+const RACK: f64 = 0.28;
+
 /// The least a hand leaves of either side of a border, of the two.
 const LEAST: f64 = 0.1;
 
@@ -161,6 +164,7 @@ impl Plan {
                     holds: z.holds,
                     swaps: z.swaps,
                     main: z.main,
+                    rack: false,
                     strip: Strip::default(),
                 });
                 Part::Zone(out.len() - 1)
@@ -187,10 +191,52 @@ impl Room {
     /// no more, the one with room for it and the fewest windows.
     pub(crate) fn zone_for_new(&self) -> usize {
         let takes = |z: &Zone| z.holds.is_none_or(|n| z.strip.windows().count() < n);
-        if takes(&self.zones[self.focused_zone]) {
-            return self.focused_zone;
+        // From a rack, the main one: a rack is its program's.
+        let here = if self.zones[self.focused_zone].rack { self.main_zone() } else { self.focused_zone };
+        if takes(&self.zones[here]) {
+            return here;
         }
-        (0..self.zones.len()).filter(|i| takes(&self.zones[*i])).min_by_key(|i| self.zones[*i].strip.windows().count()).unwrap_or(self.focused_zone)
+        (0..self.zones.len()).filter(|i| !self.zones[*i].rack && takes(&self.zones[*i])).min_by_key(|i| self.zones[*i].strip.windows().count()).unwrap_or(here)
+    }
+
+    /// A rack beside what it has, at the end of its zones.
+    fn add_rack(&mut self, zone: Zone, axis: Axis) {
+        self.zones.push(zone);
+        let whole = std::mem::replace(&mut self.part, Part::Zone(0));
+        self.part = Part::Split { axis, parts: vec![(Length::Share(1.0 - RACK), whole), (Length::Share(RACK), Part::Zone(self.zones.len() - 1))] };
+    }
+
+    /// Its rack taken away, what it was beside whole again.
+    fn take_rack(&mut self) -> Option<Zone> {
+        let last = self.zones.len() - 1;
+        if !self.zones[last].rack {
+            return None;
+        }
+        let zone = self.zones.pop()?;
+        if let Part::Split { parts, .. } = &mut self.part {
+            let whole = parts.swap_remove(0).1;
+            self.part = whole;
+        }
+        self.focused_zone = self.focused_zone.min(self.zones.len() - 1);
+        Some(zone)
+    }
+
+    /// How it is divided, to be kept as a preset: its zones as they are
+    /// laid out now, a rack left out.
+    fn plan(&self) -> Plan {
+        fn plan(part: &Part, zones: &[Zone]) -> Plan {
+            match part {
+                Part::Zone(i) => {
+                    let z = &zones[*i];
+                    Plan::Zone(ZonePlan { layout: Some(z.layout), axis: Some(z.axis), column: z.column, holds: z.holds, swaps: z.swaps, main: z.main })
+                }
+                Part::Split { axis, parts } => Plan::Split { axis: *axis, parts: parts.iter().map(|(l, p)| (*l, plan(p, zones))).collect() },
+            }
+        }
+        match &self.part {
+            Part::Split { parts, .. } if self.zones.last().is_some_and(|z| z.rack) => plan(&parts[0].1, &self.zones),
+            p => plan(p, &self.zones),
+        }
     }
 
     /// The preset it is divided by.
@@ -269,6 +315,10 @@ impl Space {
         let column = self.settings.column;
         let Some(r) = self.rooms.get_mut(&room) else { return };
         let focus = r.zones[r.focused_zone].strip.focused();
+        let rack = match r.part {
+            Part::Split { axis, .. } => r.take_rack().map(|z| (z, axis)),
+            Part::Zone(_) => None,
+        };
         let before = std::mem::take(&mut r.zones);
         let mut zones = Vec::new();
         r.part = match preset {
@@ -314,6 +364,9 @@ impl Space {
                 z.strip.open(w, z.column.unwrap_or(column));
             }
         }
+        if let Some((zone, axis)) = rack {
+            r.add_rack(zone, axis);
+        }
         r.focused_zone = main;
         if let Some(w) = focus
             && let Some((zone, _)) = r.find(w)
@@ -328,6 +381,93 @@ impl Space {
             self.focus(w);
         }
         self.tidy();
+    }
+
+    /// How a room is divided now, as a preset of this name: what dragging
+    /// its lines and laying out its zones anew have made of it. It is the
+    /// room's from here.
+    pub fn name_preset(&mut self, room: RoomId, name: &str) -> Option<Preset> {
+        let r = self.rooms.get_mut(&room)?;
+        r.preset = Some(name.to_owned());
+        Some(Preset { name: name.to_owned(), whole: r.plan() })
+    }
+
+    /// A new window in the rack beside `parent`'s zones, `length` of it (a
+    /// share) long, focused: the rack is made if there is none, and goes
+    /// with its last window. None where there can be none (a scratchpad).
+    pub fn open_in_rack(&mut self, w: WindowId, parent: WindowId, length: Option<f64>) -> Option<Place> {
+        let room = self.room_of(parent).filter(|r| !self.is_pad(*r))?;
+        let place = self.rack(w, room, length.unwrap_or(self.settings.column))?;
+        self.racked.insert(w, parent);
+        self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
+        self.focus(w);
+        self.tidy();
+        self.place(w)
+    }
+
+    /// How much of the rack beside `parent` a window of this size is long.
+    pub fn rack_length(&self, parent: WindowId, size: crate::Size) -> Option<f64> {
+        let room = self.room_of(parent)?;
+        let area = self.work_area(room)?;
+        let (m, _) = self.room_home(room)?;
+        let s = self.monitors[m].size;
+        let (len, whole) = if s.h > s.w { (size.w, area.w) } else { (size.h, area.h) };
+        let gap = self.settings.gap;
+        Some((len + gap) / (whole - gap).max(1.0))
+    }
+
+    fn rack(&mut self, w: WindowId, room: RoomId, length: f64) -> Option<Place> {
+        let tall = self.room_home(room).is_some_and(|(m, _)| self.monitors[m].size.h > self.monitors[m].size.w);
+        let r = self.rooms.get_mut(&room)?;
+        if !r.zones.last().is_some_and(|z| z.rack) {
+            // Beside, its windows one under the other; on a tall screen
+            // under, side by side.
+            let (split, along) = if tall { (Axis::Vertical, Axis::Horizontal) } else { (Axis::Horizontal, Axis::Vertical) };
+            r.add_rack(Zone { rack: true, ..Zone::new(along, Layout::Scrolling) }, split);
+        }
+        let zone = r.zones.len() - 1;
+        // After those there.
+        let spot = Spot { column: usize::MAX, row: 0, alone: true };
+        r.zones[zone].strip.put(w, spot, length);
+        for z in 0..zone {
+            self.keep_zone_in_view(room, z);
+        }
+        self.place(w)
+    }
+
+    /// What is racked beside `parent` brought to the room it has gone to.
+    pub(crate) fn bring_rack(&mut self, parent: WindowId, room: RoomId) {
+        if self.is_pad(room) {
+            return;
+        }
+        let racked = |s: &Space, w: WindowId| s.place(w).is_some_and(|p| p.room != room && s.rooms[&p.room].zones[p.zone].rack);
+        let mut going: Vec<WindowId> = self.racked.iter().filter(|(c, p)| **p == parent && racked(self, **c)).map(|(c, _)| *c).collect();
+        going.sort_unstable();
+        for w in going {
+            let Some(from) = self.place(w) else { continue };
+            let length = self.column_width(w).unwrap_or(self.settings.column);
+            self.take(w);
+            let to = self.rack(w, room, length);
+            self.log.record(vec![Change::Moved { window: w, from: Some(from), to }]);
+        }
+    }
+
+    /// Racks with no window left go.
+    pub(crate) fn tidy_racks(&mut self) {
+        let mut gone = Vec::new();
+        for (id, r) in &mut self.rooms {
+            if r.zones.last().is_some_and(|z| z.rack && z.strip.is_empty()) {
+                r.take_rack();
+                gone.push(*id);
+            }
+        }
+        for room in gone {
+            for zone in 0..self.rooms[&room].zones.len() {
+                self.keep_zone_in_view(room, zone);
+            }
+        }
+        let rooms = &self.rooms;
+        self.racked.retain(|c, _| rooms.values().any(|r| r.find(*c).is_some()));
     }
 
     /// The lines between a room's zones, on the plane.
@@ -650,6 +790,41 @@ mod tests {
         s.close(4);
         assert_eq!(s.focused().map(|w| zone(&s, w)), Some(1));
         assert_eq!(s.arrange().len(), 3);
+    }
+
+    #[test]
+    fn a_rack_comes_and_goes_with_its_windows() {
+        let (mut s, m, room) = space(2);
+        s.focus(1);
+        s.open_in_rack(10, 1, None);
+        s.open_in_rack(11, 1, Some(0.25));
+        assert_eq!((zone(&s, 10), zone(&s, 11), s.focused()), (1, 1, Some(11)));
+        assert!((s.zone_areas(room)[1].w - 1200.0 * RACK).abs() < 1e-6);
+        assert!(rect(&s, 11).y > rect(&s, 10).y, "one under the other");
+        // A window of another program does not go in it.
+        s.open(3);
+        assert_eq!(zone(&s, 3), 0);
+        // Divided by a preset, it stays; left out of one saved.
+        s.set_room_preset(room, Some(&beside()));
+        assert_eq!((s.room(room).unwrap().zone_count(), zone(&s, 10)), (3, 2));
+        s.move_border(&s.borders(room)[0].clone(), 400.0);
+        let saved = s.name_preset(room, "mine").unwrap();
+        assert_eq!(s.room(room).unwrap().preset(), Some("mine"));
+        let Plan::Split { parts, .. } = &saved.whole else { panic!("{saved:?}") };
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(parts[0].0, Length::Share(v) if v < 2.0), "as it was dragged: {parts:?}");
+        s.set_room_preset(room, None);
+        // Its program sent to another room: it goes along.
+        s.focus(1);
+        s.send_to_room(1);
+        let there = s.active_room(m).unwrap();
+        assert_ne!(there, room);
+        assert_eq!((s.room_of(1), s.room_of(10), s.room_of(11)), (Some(there), Some(there), Some(there)));
+        assert_eq!((s.room(room).unwrap().zone_count(), s.room(there).unwrap().zone_count()), (1, 2));
+        s.close(10);
+        s.close(11);
+        assert_eq!(s.room(there).unwrap().zone_count(), 1);
+        assert_eq!(s.focused(), Some(1));
     }
 
     #[test]

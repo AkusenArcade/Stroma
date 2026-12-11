@@ -70,12 +70,14 @@ pub struct Zone {
     holds: Option<usize>,
     swaps: bool,
     main: bool,
+    /// A rack: there while it has a window.
+    rack: bool,
     strip: Strip,
 }
 
 impl Zone {
     fn new(axis: Axis, layout: Layout) -> Zone {
-        Zone { axis, layout, column: None, holds: None, swaps: false, main: false, strip: Strip::default() }
+        Zone { axis, layout, column: None, holds: None, swaps: false, main: false, rack: false, strip: Strip::default() }
     }
 }
 
@@ -212,6 +214,8 @@ pub struct Space {
     log: Log,
     next: u64,
     pads: pads::Pads,
+    /// Windows in a rack, each with the one it is beside (zones.rs).
+    racked: HashMap<WindowId, WindowId>,
     /// A window being moved by hand (hold.rs).
     lifted: Option<hold::Lifted>,
 }
@@ -1159,6 +1163,10 @@ impl Space {
             changes.push(Change::Moved { window: *w, from: Some(from), to: Some(Place { room, zone, spot }) });
         }
         self.log.record(changes);
+        // What is racked beside one of them goes along.
+        for w in &targets {
+            self.bring_rack(*w, room);
+        }
         if let Some(w) = targets.last() {
             self.focus(*w);
         }
@@ -1270,6 +1278,7 @@ impl Space {
                 }
             }
         }
+        self.tidy_racks();
         // Focused before its new strip knew: scrolled onto it again.
         if let Some(f) = self.focused.filter(|f| self.fullscreen.contains(f)) {
             self.focus(f);

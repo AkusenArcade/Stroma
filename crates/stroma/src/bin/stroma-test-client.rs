@@ -366,6 +366,9 @@ struct Client {
     /// picture, for what bends it to show.
     stripes: Option<u32>,
     fixed: Option<(u32, u32)>,
+    /// `--child`: a dialog of its window, once that is drawn.
+    child_wanted: bool,
+    child: Option<Window>,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     /// `--pq`: its pixels said to be PQ over BT.2020 (color-management-v1).
@@ -898,6 +901,8 @@ fn main() {
     let mut client = Client {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
+        child_wanted: args.iter().any(|a| a == "--child"),
+        child: None,
         shm,
         pool,
         shell,
@@ -1164,12 +1169,34 @@ impl OutputHandler for Client {
 }
 
 impl WindowHandler for Client {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, w: &Window) {
+        if self.child.as_ref().is_some_and(|c| c.wl_surface() == w.wl_surface()) {
+            self.child = None;
+            return;
+        }
         println!("closed");
         self.exit = true;
     }
 
-    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &Window, configure: WindowConfigure, _: u32) {
+    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
+        if self.child.as_ref().is_some_and(|c| c.wl_surface() == window.wl_surface()) {
+            let (w, h) = (configure.new_size.0.map_or(200, |v| v.get()) as i32, configure.new_size.1.map_or(150, |v| v.get()) as i32);
+            let (buffer, canvas) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888).expect("a buffer");
+            canvas.fill(0x90);
+            buffer.attach_to(window.wl_surface()).expect("attached");
+            window.wl_surface().damage_buffer(0, 0, w, h);
+            window.commit();
+            println!("child {w} {h}");
+            return;
+        }
+        if std::mem::take(&mut self.child_wanted) && let Shell::Window(parent) = &self.shell {
+            let child = self.xdg.create_window(self.compositor.create_surface(qh), WindowDecorations::None, qh);
+            child.set_title("Stroma test child");
+            child.set_app_id("stroma.test");
+            child.set_parent(Some(parent));
+            child.commit();
+            self.child = Some(child);
+        }
         // Told no size, it chooses: its fixed one, or 256 square.
         let own = self.fixed.unwrap_or((256, 256));
         let w = configure.new_size.0.map_or(own.0, |v| v.get());
