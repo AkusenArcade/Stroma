@@ -4727,6 +4727,70 @@ fn fingers_spread_on_the_glass_zoom_the_screen() {
     seen.until(&events, "zoomed", |s| s.zoom.first().is_some_and(|z| (160..=200).contains(&z.percent)));
 }
 
+/// Two fingers in the overview pinch it: together, back until its line of
+/// rooms fits; apart, nearer, and past its own distance out of it. They
+/// choose no window, though one is under them; nor does a tap of two.
+#[test]
+fn fingers_pinch_the_overview() {
+    let mut s = Stroma::start();
+    let (a, _, _) = three_in_two_rooms(&mut s);
+    let red = |s: &Stroma| colour_at(s, RED).map_or(0, |c| c.2);
+    let whole = red(&s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let open = red(&s);
+    let (x, y, _) = colour_at(&s, RED).expect("drawn back");
+    let land = |s: &Stroma, r: f64| {
+        s.input(Input::TouchDown { slot: 0, x: x - r, y });
+        s.input(Input::TouchDown { slot: 1, x: x + r, y });
+        s.input(Input::TouchFrame);
+    };
+    let to = |s: &Stroma, rs: &[f64]| {
+        for r in rs {
+            s.input(Input::TouchMotion { slot: 0, x: x - r, y });
+            s.input(Input::TouchMotion { slot: 1, x: x + r, y });
+            s.input(Input::TouchFrame);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // A tap of two: nothing.
+    land(&s, 40.0);
+    s.lift_fingers(2);
+    s.settle();
+    assert_eq!(red(&s), open, "a tap of two fingers");
+    // Together: further back, and it stays there.
+    land(&s, 200.0);
+    to(&s, &[180.0, 150.0, 120.0, 90.0, 60.0]);
+    s.lift_fingers(2);
+    s.settle();
+    let far = red(&s);
+    assert!(far < open, "further back: {far} of {open}");
+    // Apart: nearer again, to its own distance.
+    land(&s, 60.0);
+    to(&s, &[80.0, 110.0, 150.0, 200.0]);
+    s.lift_fingers(2);
+    s.settle();
+    assert_eq!(red(&s), open, "its own distance");
+    // Apart a little more: under the fingers, and back when let go.
+    land(&s, 60.0);
+    to(&s, &[78.0, 85.0, 92.0]);
+    let held = red(&s);
+    assert!(held > open && held < whole, "nearer: {held}, from {open} to {whole}");
+    s.lift_fingers(2);
+    s.settle();
+    assert_eq!(red(&s), open, "not far enough");
+    // And far apart: out of it.
+    land(&s, 60.0);
+    to(&s, &[80.0, 110.0, 150.0]);
+    s.lift_fingers(2);
+    s.settle();
+    assert_eq!(red(&s), whole, "left");
+    assert_eq!(s.focused(), Some(a), "no window chosen");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
 /// A finger in from the left edge brings the scratchpad under it, and lets
 /// it go when it does not come far; a tap at the edge is the program's.
 #[test]

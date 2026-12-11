@@ -35,7 +35,7 @@ use crate::App;
 /// How far a press on a window moves before it drags it, logical units.
 const DRAG: f64 = 6.0;
 /// How near the overview opens: niri's.
-const ZOOM: f32 = 0.5;
+pub(crate) const ZOOM: f32 = 0.5;
 /// Of a screen, what the line of rooms may cover; drawn back no further
 /// than it does.
 const FIT: f32 = 0.9;
@@ -568,6 +568,7 @@ impl App {
         let target = held.unwrap_or(if self.overview.open { 1.0 } else { 0.0 });
         let field = if self.overview.open && !self.overview.query.is_empty() { 1.0 } else { 0.0 };
         let timing = self.motion.moving;
+        let pinched = self.gesture.as_ref().is_some_and(|g| g.is_pinching_overview());
         let ov = &mut self.overview;
         // The organisms leave over the closing time, as soon as the
         // overview is asked for; they come back as it leaves, most of the
@@ -596,7 +597,7 @@ impl App {
         let drawn = if held.is_some() { crate::gestures::FOLLOW } else { timing };
         spring(&drawn, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
-        spring(&timing, dt, &mut ov.far_now, &mut ov.far_velocity, far);
+        spring(if pinched { &crate::gestures::FOLLOW } else { &timing }, dt, &mut ov.far_now, &mut ov.far_velocity, far);
         for p in ov.plates.values_mut() {
             let present = if p.gone { 0.0 } else { 1.0 };
             spring(&timing, dt, &mut p.present, &mut p.present_velocity, present);
@@ -763,6 +764,25 @@ impl App {
                 }
                 self.leave_overview(None, false);
             }
+        }
+        true
+    }
+
+    /// The press in the overview is nothing more: other fingers have come
+    /// (crate::touch). Not one dragging a window, unless it has only just
+    /// begun (`lately`). Whether there was one.
+    pub(crate) fn overview_let_go(&mut self, lately: bool) -> bool {
+        let Some(dragged) = self.overview.press.as_ref().map(|p| p.dragged) else { return false };
+        if dragged && !lately {
+            return false;
+        }
+        self.overview.press = None;
+        if dragged {
+            self.overview_put_back();
+            self.arrange();
+        }
+        if self.overview.hovered.take().is_some() {
+            self.relight();
         }
         true
     }

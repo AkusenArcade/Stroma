@@ -112,6 +112,11 @@ impl Gesture {
     pub(crate) fn is_overview(&self) -> bool {
         matches!(self.doing, Doing::Overview { .. })
     }
+
+    /// Whether it pinches the overview.
+    pub(crate) fn is_pinching_overview(&self) -> bool {
+        matches!(self.doing, Doing::Far { .. })
+    }
 }
 
 impl App {
@@ -313,6 +318,8 @@ impl App {
                 }
             }
             Doing::Far { from, scale } => {
+                self.overview.held = None;
+                self.backend.redraw();
                 if cancelled {
                     self.overview_far(from);
                 } else if from <= 1.0 && scale > LEAVES {
@@ -366,8 +373,13 @@ impl App {
             }
             Some(Doing::Far { from, scale: said }) => {
                 *said = scale;
-                let far = *from / scale;
-                self.overview_far(far);
+                let from = *from;
+                // Nearer than the overview goes, its rooms come to the size
+                // they leave it at, under the fingers.
+                let z = f64::from(crate::overview::ZOOM);
+                let nearer = self.overview.open && from <= 1.0 && scale > 1.0;
+                self.overview.held = nearer.then(|| ((1.0 - z * scale) / (1.0 - z)).max(0.0));
+                self.overview_far(from / scale);
             }
             _ => {}
         }

@@ -935,8 +935,8 @@ screen does without a tone-mapping pass of their own.
     "toggle-overview"` follows the finger too). Held still on a window, a
     right click (`long-press`; a `[[rule]]` with `long-press = false` for a
     program with a long press of its own). In the overview, with Mod, or
-    moving a window by its title bar, a finger is the pointer. A finger
-    outside the scratchpad hides it.
+    moving a window by its title bar, a finger is the pointer; two or more
+    in the overview pinch it. A finger outside the scratchpad hides it.
   - Two fingers scrolling are told to programs as fingers, with when they
     lift, so a list let go goes on by itself. `[input.touchpad]` (tap,
     natural-scroll, disable-while-typing, accel-speed, accel-profile,

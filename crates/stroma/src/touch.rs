@@ -8,7 +8,7 @@
 //! pinching; one swiping in from an edge; one held still on a window,
 //! which is a right click; one in the overview, or with Mod held, which is
 //! the pointer and its left button, as is one moving a window by its title
-//! bar.
+//! bar; two or more in the overview, which pinch it nearer or further.
 
 use std::{
     collections::HashMap,
@@ -139,6 +139,7 @@ impl App {
     pub(crate) fn touch_down(&mut self, slot: u32, x: f64, y: f64, time: u32) {
         self.fingers.landings += 1;
         let first = self.fingers.down.is_empty();
+        let spread = self.fingers.spread();
         if first {
             self.fingers.taken = Taken::Not;
         }
@@ -155,15 +156,26 @@ impl App {
                 self.tell_down(s, time);
             }
         }
+        if self.overview_fingers() {
+            self.fingers_together(x, y);
+            return;
+        }
         match &mut self.fingers.taken {
             Taken::Not => {}
             Taken::Together(t) => {
                 t.most = t.most.max(self.fingers.down.len() as u32);
-                let (t, most) = (*t, t.most);
+                let (mut t, most) = (*t, t.most);
                 if self.gesture_waits() && let Some(g) = &mut self.gesture {
                     g.fingers = most;
                 }
-                self.rebase(t);
+                if t.pinching {
+                    // Another for the same pinch: it stays where it is.
+                    t.spread *= self.fingers.spread() / spread.max(1.0);
+                    t.middle = self.fingers.middle();
+                    self.fingers.taken = Taken::Together(t);
+                } else {
+                    self.rebase(t);
+                }
                 return;
             }
             _ => return,
@@ -172,11 +184,7 @@ impl App {
         if together && !self.overview.dragging_data && self.moving.is_none() && self.resizing.is_none() && self.dragging.is_none() {
             // The programs' no more.
             self.programs_let_go();
-            let t = Several { since: Instant::now(), most: 3, begun: (0.0, 0.0), middle: (0.0, 0.0), spread: 0.0, pinching: false, moved: false };
-            self.fingers.taken = Taken::Together(t);
-            self.rebase(t);
-            let head = self.head_at(x, y);
-            self.gesture_begin(head, 3, true);
+            self.fingers_together(x, y);
             return;
         }
         if first && self.finger_taken(slot, x, y, time) {
@@ -185,6 +193,31 @@ impl App {
         self.tell_down(slot, time);
         if first {
             self.arm_long_press(slot);
+        }
+    }
+
+    /// The fingers down are a gesture, the last of them landed at a point.
+    fn fingers_together(&mut self, x: f64, y: f64) {
+        let most = self.fingers.down.len() as u32;
+        self.rebase(Several { since: Instant::now(), most, begun: (0.0, 0.0), middle: (0.0, 0.0), spread: 0.0, pinching: false, moved: false });
+        let head = self.head_at(x, y);
+        self.gesture_begin(head, most, true);
+    }
+
+    /// Whether a finger landing beside others in the overview makes them a
+    /// gesture: they are on none of its bars, and the first is not
+    /// dragging a window.
+    fn overview_fingers(&mut self) -> bool {
+        if !self.overview.open || self.overview.dragging_data || self.fingers.down.len() < 2 {
+            return false;
+        }
+        match &self.fingers.taken {
+            Taken::Not => self.fingers.down.values().all(|f| f.landed.is_none()),
+            Taken::Pointer { .. } => {
+                let lately = self.fingers.down.values().all(|f| f.since.elapsed() < TOGETHER);
+                self.overview_let_go(lately)
+            }
+            _ => false,
         }
     }
 
@@ -460,7 +493,11 @@ impl App {
                     self.fingers.taken = Taken::Nothing;
                     if !t.moved && t.since.elapsed() < TAP {
                         let g = &self.config.config().gestures;
-                        let action = if t.most == 3 { g.three_finger_tap.0.clone() } else { g.four_finger_tap.0.clone() };
+                        let action = match t.most {
+                            3 => g.three_finger_tap.0.clone(),
+                            4 => g.four_finger_tap.0.clone(),
+                            _ => None,
+                        };
                         let head = self.head_at(from.0, from.1);
                         if let Some(a) = action {
                             self.run_on(head, a);
