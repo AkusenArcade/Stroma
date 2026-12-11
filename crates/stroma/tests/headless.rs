@@ -5206,8 +5206,14 @@ fn center_focus_brings_a_wing_to_the_middle() {
     s.settle();
     assert_eq!((s.place(a), s.place(c)), (middle, wing));
     assert_eq!(s.focused(), Some(a));
-    // From the keyboard: the one on the other side.
+    // The focus keys move the focus only (Akusen, 2026-12-11); moved into
+    // the middle, the one on the other side takes it.
     s.act(Action::FocusWindow(b));
+    s.settle();
+    let other = s.place(b);
+    assert_ne!(other, middle, "focused, it stays");
+    assert_eq!(s.focused(), Some(b));
+    s.act(Action::MoveColumn(if other[0] > middle[0] { -1 } else { 1 }));
     s.settle();
     assert_eq!(s.place(b), middle);
     // A new one is the middle's, and gives it back as it closes.

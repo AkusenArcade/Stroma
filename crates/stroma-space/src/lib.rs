@@ -27,7 +27,7 @@ pub use hold::{Beside, HOLDER};
 pub use log::{Change, Log, Place};
 pub use scrolling::Spot;
 pub use slide::{Slide, Stop, give};
-use scrolling::Strip;
+use scrolling::{Single, Strip};
 pub use zones::{Border, Length, Plan, Preset, ZonePlan};
 
 pub type WindowId = u64;
@@ -369,9 +369,14 @@ impl Space {
                 let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
                 let divided = room.zones.len() > 1;
                 let focus = if divided { room.tile_focus() } else { None };
+                let single = match (divided, self.settings.centre_single) {
+                    (true, _) => Single::Fill,
+                    (false, true) => Single::Centre,
+                    (false, false) => Single::AsIs,
+                };
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, gap, m.scale)) {
                     let placed = match zone.layout {
-                        Layout::Scrolling => zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single),
+                        Layout::Scrolling => zone.strip.arrange_single(area, zone.axis, gap, single),
                         Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
                         Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
                     };
@@ -420,7 +425,7 @@ impl Space {
                     }
                 }
                 for zone in &room.zones {
-                    out.extend(zone.strip.arrange_centring(area, Axis::Horizontal, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None }));
+                    out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, if self.settings.centre_single { Single::Centre } else { Single::AsIs }).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None }));
                 }
             }
         }

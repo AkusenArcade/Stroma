@@ -2281,8 +2281,6 @@ impl App {
                 | Action::FocusZone(_)
                 | Action::SendToZone(_)
         );
-        // Chosen by a key, a window of a zone that swaps takes the middle.
-        let chooses = matches!(action, Action::FocusColumn(_) | Action::FocusRow(_) | Action::FocusWindow(_) | Action::FocusZone(_));
         match action {
             Action::Spawn(cmd) => self.spawn(&cmd),
             Action::Quit => self.exit = true,
@@ -2441,9 +2439,6 @@ impl App {
         // surface that had them.
         if self.space.focused() != before {
             self.layer_keys = None;
-            if chooses && let Some(w) = self.space.focused() {
-                self.space.swap_in(w);
-            }
         }
         self.focus_keyboard();
         self.arrange();

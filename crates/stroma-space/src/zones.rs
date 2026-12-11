@@ -50,7 +50,9 @@ pub struct ZonePlan {
     pub column: Option<f64>,
     /// No more windows than this: the next go to another zone.
     pub holds: Option<usize>,
-    /// A window of it that takes the focus swaps with the main zone's.
+    /// A window of it pressed swaps with the main zone's; one moved there
+    /// does too, as into any zone that holds no more. The focus keys only
+    /// move the focus (Akusen, 2026-12-11).
     pub swaps: bool,
     /// The main one: where the focus is when the preset is applied, and
     /// what `swaps` swaps with. The first, unless one says so.
@@ -618,9 +620,9 @@ impl Space {
         true
     }
 
-    /// A window that took the focus in a zone that swaps: it goes to the
-    /// main zone, the one there to its place. By a key or a press, never by
-    /// the pointer passing over it. Whether it did.
+    /// A window chosen in a zone that swaps: it goes to the main zone, the
+    /// one there to its place. By a press, never by the pointer passing
+    /// over it nor by the focus keys. Whether it did.
     pub fn swap_in(&mut self, w: WindowId) -> bool {
         let Some(place) = self.place(w) else { return false };
         let Some(r) = self.rooms.get(&place.room) else { return false };
@@ -674,6 +676,22 @@ mod tests {
 
     fn zone(s: &Space, w: WindowId) -> usize {
         s.place(w).unwrap().zone
+    }
+
+    /// Alone in a zone of a divided room, a window is the zone's whole,
+    /// and follows the line beside it (Akusen, 2026-12-11: centred at its
+    /// width, it left a gap growing by the line).
+    #[test]
+    fn a_window_alone_in_a_zone_fills_it() {
+        let (mut s, _, room) = space(1);
+        let strip = Preset { name: "strip".into(), whole: Plan::Split { axis: Axis::Horizontal, parts: vec![(Length::Share(2.0), plan(Layout::Scrolling, Axis::Horizontal)), (Length::Share(1.0), plan(Layout::Scrolling, Axis::Vertical))] } };
+        s.set_room_preset(room, Some(&strip));
+        assert_eq!(rect(&s, 1), Rect::new(10.0, 10.0, 780.0, 580.0));
+        let line = s.borders(room).remove(0);
+        s.move_border(&line, 500.0);
+        assert_eq!(rect(&s, 1), Rect::new(10.0, 10.0, 480.0, 580.0));
+        s.set_room_preset(room, None);
+        assert_eq!(rect(&s, 1).w, 585.0, "whole again: at its width");
     }
 
     #[test]

@@ -970,8 +970,9 @@ saved as a preset and applied to a room.
   zone beside narrower ones.
 - **Zone options**, for what geometry alone does not give: a zone of an
   exact pixel size (Stage: the game or OBS's scene at 1920×1080
-  unscaled, the other zones around it); a side zone whose window taking
-  the focus swaps with the middle zone's (Center Focus).
+  unscaled, the other zones around it); a side zone whose window pressed,
+  or moved into the middle, swaps with the middle zone's (Center Focus;
+  the focus keys only move the focus, Akusen 2026-12-11).
 - **Presets**: a room's zones, their layouts, shares and options, saved
   by name (streaming, Center Focus, Stage…) and applied to a room from
   the config, a keybind, or Bioma.

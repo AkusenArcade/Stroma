@@ -316,7 +316,7 @@ impl App {
         self.arrange();
     }
 
-    /// A window chosen, by a key or a press, in a zone that swaps: it and
+    /// A window chosen by a press in a zone that swaps: it and
     /// the main zone's change places. The pointer goes with it.
     pub(crate) fn chosen(&mut self, w: WindowId) -> bool {
         if !self.space.swap_in(w) {

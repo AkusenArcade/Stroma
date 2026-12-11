@@ -4,6 +4,19 @@
 
 use crate::{Axis, Rect, WindowId, slide::Stop};
 
+/// How a strip lays out a column alone in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Single {
+    /// At its width, where it was scrolled.
+    AsIs,
+    /// At its width, in the middle (`centre-single`).
+    Centre,
+    /// The whole zone: one of a divided room, whose window follows the
+    /// line between it and the next as that is dragged (Akusen,
+    /// 2026-12-11: centred at its width, it left a gap growing there).
+    Fill,
+}
+
 /// Where a window sits in a strip; enough to put it back there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spot {
@@ -453,24 +466,27 @@ impl Strip {
 
     /// Every window's rectangle inside `area`, the strip scrolled.
     pub fn arrange(&self, area: Rect, axis: Axis, gap: f64) -> Vec<(WindowId, Rect)> {
-        self.arrange_centring(area, axis, gap, false)
+        self.arrange_single(area, axis, gap, Single::AsIs)
     }
 
-    /// As `arrange`; with `centre_single`, a lone column stands in the
-    /// middle of the zone, wherever it was scrolled.
-    pub fn arrange_centring(&self, area: Rect, axis: Axis, gap: f64, centre_single: bool) -> Vec<(WindowId, Rect)> {
+    /// As `arrange`, a lone column laid out as `single` says.
+    pub fn arrange_single(&self, area: Rect, axis: Axis, gap: f64, single: Single) -> Vec<(WindowId, Rect)> {
         let (length, across) = axis.along(area);
         let mut out = Vec::new();
-        let alone = centre_single && self.columns.len() == 1;
+        let alone = if self.columns.len() == 1 { single } else { Single::AsIs };
         for (i, col) in self.columns.iter().enumerate() {
             let full = self.column_full(i);
             // A fullscreen column starts where its leading gap would and
             // takes the zone's whole length.
-            let len = if full { length } else { col.width * (length - gap) - gap };
-            let at = if alone {
-                (length - len) / 2.0
-            } else {
-                self.start_of(i, length, gap) - self.scroll - if full { gap } else { 0.0 }
+            let len = match alone {
+                _ if full => length,
+                Single::Fill => length - 2.0 * gap,
+                _ => col.width * (length - gap) - gap,
+            };
+            let at = match alone {
+                Single::Centre if !full => (length - len) / 2.0,
+                Single::Fill if !full => gap,
+                _ => self.start_of(i, length, gap) - self.scroll - if full { gap } else { 0.0 },
             };
             let n = col.windows.len() as f64;
             let room = across - gap * (n + 1.0);
@@ -535,10 +551,13 @@ mod tests {
         let s = strip(1);
         let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
         assert_eq!(s.arrange(area, Axis::Horizontal, 10.0)[0].1.x, 10.0, "at the start, unasked");
-        let r = s.arrange_centring(area, Axis::Horizontal, 10.0, true)[0].1;
+        let r = s.arrange_single(area, Axis::Horizontal, 10.0, Single::Centre)[0].1;
         assert_eq!(r.x, (1000.0 - r.w) / 2.0);
+        let r = s.arrange_single(area, Axis::Horizontal, 10.0, Single::Fill)[0].1;
+        assert_eq!((r.x, r.w), (10.0, 980.0), "the whole zone");
         let two = strip(2);
-        assert_eq!(two.arrange_centring(area, Axis::Horizontal, 10.0, true)[0].1.x, 10.0, "two columns as they are");
+        assert_eq!(two.arrange_single(area, Axis::Horizontal, 10.0, Single::Centre)[0].1.x, 10.0, "two columns as they are");
+        assert_eq!(two.arrange_single(area, Axis::Horizontal, 10.0, Single::Fill)[0].1.x, 10.0);
     }
 
     #[test]
