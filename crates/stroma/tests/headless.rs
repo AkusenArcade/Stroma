@@ -3227,6 +3227,38 @@ fn a_room_not_shown_is_cast_at_its_pace() {
     assert!(s.log().contains("Room("), "a room's cast:\n{}", s.log());
 }
 
+/// A window moved by its own title bar is told the pointer left as the
+/// move begins, and entered again once let go: it hears the next press
+/// whole (Akusen, 2026-12-12: Telegram deaf to clicks after a move).
+#[test]
+fn a_window_moved_by_its_title_bar_is_left_then_entered() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    let c = s.client(&["--title-bar"]);
+    s.settle();
+    let b = s.windows().into_iter().map(|w| w.id).find(|id| !before.contains(id)).expect("its window");
+    let p = s.place(b);
+    let from = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    c.wait_for("entered", Duration::from_secs(5));
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    c.wait_for("pressed", Duration::from_secs(5));
+    c.wait_for("left", Duration::from_secs(5));
+    for i in 1..=5 {
+        s.input(Input::Motion { x: from.0 - 20.0 * f64::from(i), y: from.1 });
+    }
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.settle();
+    assert!(s.log().contains("moved by hand"), "{}", s.log());
+    let _ = a;
+    // Over it again: entered, and a press and a release are its.
+    let p = s.place(b);
+    s.input(Input::Motion { x: p[0] + p[2] / 2.0, y: p[1] + p[3] / 2.0 });
+    c.wait_for("entered", Duration::from_secs(5));
+}
+
 #[test]
 fn a_tiled_window_moved_by_hand_lands_where_its_placeholder_stands() {
     const LEFT_BUTTON: u32 = 272;

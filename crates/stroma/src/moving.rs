@@ -312,9 +312,20 @@ impl App {
             self.move_begin(id, x, y);
         }
         // The window's press is over for it: what follows is Stroma's.
+        // It is told the pointer left, as a move's grab tells it: never
+        // hearing the release Stroma takes, nor a leave, a client keeps
+        // the button held, and takes the next press for a motion (Akusen,
+        // 2026-12-12: Telegram, moved by its own title bar, deaf to clicks
+        // until the scratchpad took the pointer from it). The pointer
+        // enters it again once the window is let go (`repoint`).
         if let Some(p) = self.server.seat.get_pointer() {
-            p.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::from_millis(self.start.elapsed().as_millis() as u32));
+            let time = smithay::backend::input::InputTime::from_millis(self.start.elapsed().as_millis() as u32);
+            p.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
+            let location = self.pointer.into();
+            p.motion(self, None, &smithay::input::pointer::MotionEvent { location, serial: smithay::utils::SERIAL_COUNTER.next_serial(), time });
+            p.frame(self);
         }
+        self.pointer_focus = None;
     }
 
     /// Whether `id` is the placeholder (never a window).

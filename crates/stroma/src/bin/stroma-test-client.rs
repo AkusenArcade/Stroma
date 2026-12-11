@@ -354,6 +354,9 @@ struct Client {
     popup: Option<(Popup, (u32, u32))>,
     /// `--grab`: the popup opens on a press and grabs with it.
     grab: bool,
+    /// `--title-bar`: a press asks to move the window, as a title bar
+    /// drawn by the program does; leaves and releases told.
+    title_bar: bool,
     /// `--popup-inside`: the popup over the window's top left, inside it.
     popup_inside: bool,
     seats: SeatState,
@@ -921,6 +924,7 @@ fn main() {
         popup_wanted,
         popup: None,
         grab: args.iter().any(|a| a == "--grab"),
+        title_bar: args.iter().any(|a| a == "--title-bar"),
         popup_inside: args.iter().any(|a| a == "--popup-inside"),
         seats,
         pointer: None,
@@ -1385,11 +1389,24 @@ impl PointerHandler for Client {
             {
                 println!("right pressed {} {}", e.position.0, e.position.1);
             }
+            if self.title_bar && &e.surface == self.shell.wl_surface() {
+                match e.kind {
+                    PointerEventKind::Leave { .. } => println!("left"),
+                    PointerEventKind::Release { .. } => println!("released"),
+                    _ => {}
+                }
+            }
             if let PointerEventKind::Press { serial, .. } = e.kind
                 && !matches!(self.shell, Shell::Lock(..))
                 && &e.surface == self.shell.wl_surface()
             {
                 println!("pressed");
+                if self.title_bar
+                    && let Shell::Window(w) = &self.shell
+                    && let Some(seat) = self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer))
+                {
+                    w.move_(&seat, serial);
+                }
                 if self.drag.is_some() && !self.accept {
                     self.start_drag(qh, serial);
                 }

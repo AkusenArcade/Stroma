@@ -2020,12 +2020,16 @@ impl App {
             }
         }
         if button == BTN_LEFT && !self.lock.is_locked() {
+            // Let go: the window under the pointer is entered again, if
+            // it was left as the move began (crate::moving).
             if !pressed && self.dragging.take().is_some() {
                 self.arrange();
+                self.repoint();
                 return;
             }
             if !pressed && self.moving.is_some() {
                 self.move_end();
+                self.repoint();
                 return;
             }
             if pressed
