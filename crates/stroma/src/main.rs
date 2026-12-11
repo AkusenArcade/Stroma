@@ -27,6 +27,7 @@ mod dividers;
 mod dnd;
 mod effects;
 mod gamma;
+mod gestures;
 mod heads;
 mod layers;
 mod lock;

@@ -34,6 +34,9 @@ pub(crate) struct Pads {
     /// Drawn back to a strip at its edge while a window is moved, so the
     /// window can land anywhere under it (docs/plan.md, "Scratchpad").
     pub(crate) peek: bool,
+    /// How far a finger has not brought it in yet: 0 whole, 1 past its
+    /// edge (`set_pad_in`).
+    out: f64,
 }
 
 impl Space {
@@ -79,6 +82,35 @@ impl Space {
     /// room's windows have theirs, a gap in from the room's, so its own
     /// windows, a gap in from it, are a little smaller than the room's.
     pub fn pad_area(&self, monitor: MonitorId, shown: bool) -> Option<Rect> {
+        let at = self.pad_at(monitor, shown)?;
+        if !shown || self.pads.out == 0.0 {
+            return Some(at);
+        }
+        let past = self.pad_at(monitor, false)?;
+        let k = self.pads.out;
+        Some(Rect::new(at.x + (past.x - at.x) * k, at.y + (past.y - at.y) * k, at.w, at.h))
+    }
+
+    /// Where it stands once it is in, whatever a finger has brought of it.
+    pub fn pad_whole(&self, monitor: MonitorId) -> Option<Rect> {
+        self.pad_at(monitor, true)
+    }
+
+    /// How much of it a finger brings in (1: whole), while it is shown.
+    pub fn set_pad_in(&mut self, share: f64) {
+        self.pads.out = 1.0 - share;
+    }
+
+    /// How much of it is in when its inner edge is this far from the
+    /// screen's edge it comes from: under the finger.
+    pub fn pad_in_at(&self, monitor: MonitorId, inward: f64) -> f64 {
+        let (Some(m), Some(whole), Some(past)) = (self.monitor(monitor), self.pad_at(monitor, true), self.pad_at(monitor, false)) else { return 1.0 };
+        let Some(room) = m.shown().and_then(|r| self.room_rect(r)) else { return 1.0 };
+        let edge = |a: Rect| if m.size.h > m.size.w { room.y + room.h - a.y } else { a.x + a.w - room.x };
+        (inward - edge(past)) / (edge(whole) - edge(past)).max(1.0)
+    }
+
+    fn pad_at(&self, monitor: MonitorId, shown: bool) -> Option<Rect> {
         let m = self.monitor(monitor)?;
         let room = self.room_rect(m.shown()?)?;
         let u = m.usable;
@@ -151,6 +183,7 @@ impl Space {
     fn hide_pad(&mut self) {
         self.pads.on = None;
         self.pads.peek = false;
+        self.pads.out = 0.0;
         if self.focused.is_none_or(|w| self.in_pad(w)) {
             // Not one gone into a scratchpad since: focused, it would
             // bring the scratchpad back.

@@ -16,6 +16,7 @@ mod hold;
 mod log;
 mod pads;
 pub mod scrolling;
+mod slide;
 
 use std::collections::HashMap;
 
@@ -24,6 +25,7 @@ pub use geometry::{Axis, Point, Rect, Size};
 pub use hold::{Beside, HOLDER};
 pub use log::{Change, Log, Place};
 pub use scrolling::Spot;
+pub use slide::{Slide, Stop, give};
 use scrolling::Strip;
 
 pub type WindowId = u64;

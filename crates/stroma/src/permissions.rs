@@ -408,6 +408,17 @@ impl App {
 
     /// A press at a point of the layout: on one of its buttons, answered.
     /// Whether the press was its (on the panel at all).
+    /// Whether a point of the layout is on Stroma's own question.
+    pub(crate) fn own_question_at(&self, x: f64, y: f64) -> bool {
+        if self.permissions.own.is_none() {
+            return false;
+        }
+        let head = self.own_head();
+        let (px, py) = (x as f32 - self.heads[head].at.0 as f32, y as f32 - self.heads[head].at.1 as f32);
+        let (panel, _) = self.own_rects(head);
+        inside(panel, px, py)
+    }
+
     pub fn own_question_press(&mut self, x: f64, y: f64) -> bool {
         let Some(id) = self.permissions.own else { return false };
         let head = self.own_head();

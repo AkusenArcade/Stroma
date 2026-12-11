@@ -270,6 +270,11 @@ pub struct App {
     pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     /// The fingers on a touch screen (crate::touch).
     pub(crate) fingers: crate::touch::Fingers,
+    /// What the fingers move (crate::gestures), and whether a touchpad's
+    /// swipe or pinch is the program's under the pointer.
+    pub(crate) gesture: Option<crate::gestures::Gesture>,
+    pub(crate) swiping: bool,
+    pub(crate) pinching: bool,
     /// A window resized by hand (crate::resize).
     pub(crate) resizing: Option<crate::resize::Resizing>,
     /// Windows on their way to another size (crate::reshape).
@@ -461,6 +466,9 @@ impl App {
             cursor_on_planes: false,
             drag_icon: Default::default(),
             fingers: Default::default(),
+            gesture: None,
+            swiping: false,
+            pinching: false,
             shortcuts: Default::default(),
             resizing: None,
             casting: Default::default(),
@@ -577,6 +585,9 @@ impl App {
         self.apply_numlock();
         self.apply_background();
         self.motion.configured(&c.timing);
+        if let Backend::Tty(t) = &mut self.backend {
+            t.set_up_devices(&c.input);
+        }
         self.cursor.configure(&c.input.cursor);
         self.announce_xsettings();
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
@@ -1320,7 +1331,9 @@ impl App {
         type View = (stroma_space::MonitorId, Point, (f32, f32), (i32, i32));
         let views: Vec<View> = (0..self.heads.len()).map(|i| (self.heads[i].monitor, self.view(i), self.heads[i].origin, self.heads[i].at)).collect();
         // Dragged by hand, a window follows the pointer at once.
-        let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(self.motion.moving) };
+        // What the fingers move keeps up with them (crate::gestures).
+        let following = self.following();
+        let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(following.unwrap_or(self.motion.moving)) };
         let resizing = self.resizing.is_some();
         let mut holder = None;
         let placed = self.space.arrange();
@@ -1344,7 +1357,7 @@ impl App {
         }
         // A growing frame waits for its client to draw: all of them wait
         // together, so the gaps between them stay.
-        let waits = self.shape_waits();
+        let waits = if following.is_some() { 0.0 } else { self.shape_waits() };
         let timing = timing.map(|t| Timing { delay: t.delay + waits, ..t });
         for p in placed {
             let monitor = self.space.monitor_of_room(p.room);
@@ -1366,8 +1379,10 @@ impl App {
             let size = (r.w.round() as i32, r.h.round() as i32);
             // Where it is in the layout: an X11 window is told.
             let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1);
-            // A floating window's size is its client's.
-            if (!p.floating || win.fullscreen) && (win.asked != Some(size) || (win.toplevel.x11().is_some() && win.asked_place != Some(at))) {
+            // A floating window's size is its client's. What the fingers
+            // move is told where it is once they lift.
+            if following.is_some() && win.asked == Some(size) {
+            } else if (!p.floating || win.fullscreen) && (win.asked != Some(size) || (win.toplevel.x11().is_some() && win.asked_place != Some(at))) {
                 win.asked = Some(size);
                 win.asked_place = Some(at);
                 win.toplevel.ask(size, at);
@@ -1536,6 +1551,16 @@ impl App {
             Input::TouchUp { slot } => self.touch_up(slot, time),
             Input::TouchFrame => self.touch_frame(),
             Input::TouchCancel => self.touch_cancel(),
+            Input::Scroll { dx, dy } => self.finger_scroll(dx, dy, time),
+            Input::SwipeBegin { fingers } => self.swipe_begin(fingers),
+            Input::SwipeUpdate { dx, dy, ux, uy } => self.swipe_update((dx, dy), (ux, uy)),
+            Input::SwipeEnd { cancelled } => self.swipe_end(cancelled),
+            Input::PinchBegin { fingers } => self.pad_pinch_begin(fingers),
+            Input::PinchUpdate { dx, dy, scale, rotation } => self.pad_pinch_update((dx, dy), scale, rotation),
+            Input::PinchEnd { cancelled } => self.pad_pinch_end(cancelled),
+            Input::HoldBegin { fingers } => self.hold_begin(fingers),
+            Input::HoldEnd { cancelled } => self.hold_end(cancelled),
+            Input::Tap { fingers } => self.pad_tap(fingers),
         }
     }
 
@@ -1776,7 +1801,7 @@ impl App {
 
     /// The layer surface over the windows at a point (a bar, a cell), and
     /// its corner on the screens.
-    fn layer_over(&self, x: f64, y: f64) -> Option<PointerTarget> {
+    pub(crate) fn layer_over(&self, x: f64, y: f64) -> Option<PointerTarget> {
         use smithay::wayland::shell::wlr_layer::Layer;
         let head = self.head_at(x, y);
         let corner = (f64::from(self.heads[head].at.0), f64::from(self.heads[head].at.1));
@@ -1974,7 +1999,34 @@ impl App {
         }
     }
 
-    pub fn pointer_axis(&mut self, dy: f64, steps: i32, time: u32) {
+    /// Two fingers scrolling on a touchpad: each way as the wheel's when
+    /// Stroma takes it (a bind, the overview), else told to the surface
+    /// under the pointer as fingers, whose lifting it hears too, so a list
+    /// let go goes on by itself.
+    fn finger_scroll(&mut self, dx: Option<f64>, dy: Option<f64>, time: u32) {
+        let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Finger);
+        let mut told = false;
+        for (axis, d) in [(InputAxis::Horizontal, dx), (InputAxis::Vertical, dy)] {
+            let Some(d) = d else { continue };
+            let taken = match axis {
+                InputAxis::Horizontal => self.scroll_taken_across(d, 0),
+                InputAxis::Vertical => self.scroll_taken(d, 0),
+            };
+            if taken {
+                continue;
+            }
+            f = if d == 0.0 { f.stop(axis) } else { f.value(axis, d) };
+            told = true;
+        }
+        if told && let Some(p) = self.server.seat.get_pointer() {
+            p.axis(self, f);
+            p.frame(self);
+        }
+    }
+
+    /// Whether a vertical scroll is Stroma's: a bound one, or the
+    /// overview's.
+    fn scroll_taken(&mut self, dy: f64, steps: i32) -> bool {
         // A bound wheel takes the scroll whole while its modifiers are held:
         // one action a notch (a touchpad's scroll, without notches, one
         // every WHEEL_FINGER of travel).
@@ -1994,12 +2046,19 @@ impl App {
                     self.run(a);
                 }
             }
-            return;
+            return true;
         }
         if self.overview_wheel(dy, steps, WHEEL_FINGER) {
-            return;
+            return true;
         }
         self.wheel = 0.0;
+        false
+    }
+
+    pub fn pointer_axis(&mut self, dy: f64, steps: i32, time: u32) {
+        if self.scroll_taken(dy, steps) {
+            return;
+        }
         if let Some(p) = self.server.seat.get_pointer() {
             let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
             if steps != 0 {
@@ -2014,6 +2073,21 @@ impl App {
     /// it a notch an action, as the wheel; else it goes to the surface
     /// under the pointer.
     pub fn pointer_haxis(&mut self, dx: f64, steps: i32, time: u32) {
+        if self.scroll_taken_across(dx, steps) {
+            return;
+        }
+        if let Some(p) = self.server.seat.get_pointer() {
+            let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
+            if steps != 0 {
+                f = f.v120(InputAxis::Horizontal, steps);
+            }
+            p.axis(self, f);
+            p.frame(self);
+        }
+    }
+
+    /// Whether a horizontal scroll is bound, and so Stroma's.
+    fn scroll_taken_across(&mut self, dx: f64, steps: i32) -> bool {
         let left = self.pointer_bound(Trigger::Tilt(-1));
         let right = self.pointer_bound(Trigger::Tilt(1));
         if left.is_some() || right.is_some() {
@@ -2030,22 +2104,15 @@ impl App {
                     self.run(a);
                 }
             }
-            return;
+            return true;
         }
         self.tilt = 0.0;
-        if let Some(p) = self.server.seat.get_pointer() {
-            let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
-            if steps != 0 {
-                f = f.v120(InputAxis::Horizontal, steps);
-            }
-            p.axis(self, f);
-            p.frame(self);
-        }
+        false
     }
 
     /// The window under a point of the layout, and where its surface's
     /// corner is in the layout.
-    fn under(&self, x: f64, y: f64) -> Option<(WindowId, (f64, f64))> {
+    pub(crate) fn under(&self, x: f64, y: f64) -> Option<(WindowId, (f64, f64))> {
         let head = self.head_at(x, y);
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);

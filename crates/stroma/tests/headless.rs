@@ -4456,3 +4456,345 @@ fn a_finger_on_a_zoomed_monitor_touches_what_it_sees() {
     c.wait_for("touch down 0 700 500", Duration::from_secs(5));
     c.wait_for("touch motion 0 710 500", Duration::from_secs(5));
 }
+
+// Gestures (crate::gestures, crate::touch).
+
+impl Stroma {
+    /// Fingers swept over a touchpad by so much, a little at a time, not
+    /// lifted.
+    fn sweep(&self, (dx, dy): (f64, f64)) {
+        for _ in 0..10 {
+            self.input(Input::SwipeUpdate { dx: dx / 10.0, dy: dy / 10.0, ux: dx / 10.0, uy: dy / 10.0 });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// Lifted after standing still, so that nothing is a flick.
+    fn lift(&self) {
+        std::thread::sleep(Duration::from_millis(250));
+        self.input(Input::SwipeEnd { cancelled: false });
+        self.settle();
+    }
+
+    fn place(&self, id: u64) -> [f64; 4] {
+        self.windows().into_iter().find(|w| w.id == id).unwrap().place
+    }
+
+    /// So many fingers on the glass around a point, moved by so much, a
+    /// little at a time, not lifted.
+    fn fingers(&self, n: u32, (x, y): (f64, f64), (dx, dy): (f64, f64)) {
+        for i in 0..n {
+            self.input(Input::TouchDown { slot: i, x: x + f64::from(i) * 60.0, y });
+            self.input(Input::TouchFrame);
+        }
+        for k in 1..=10 {
+            let t = f64::from(k) / 10.0;
+            for i in 0..n {
+                self.input(Input::TouchMotion { slot: i, x: x + f64::from(i) * 60.0 + dx * t, y: y + dy * t });
+            }
+            self.input(Input::TouchFrame);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    fn lift_fingers(&self, n: u32) {
+        for i in 0..n {
+            self.input(Input::TouchUp { slot: i });
+            self.input(Input::TouchFrame);
+        }
+    }
+}
+
+/// Three fingers along the columns: the strip follows them, a step of
+/// travel a column however wide, and let go it rests on the nearest; a
+/// flick goes on to the next; one cancelled goes back.
+#[test]
+fn three_fingers_move_between_the_columns() {
+    let mut s = Stroma::start();
+    let a = s.window();
+    s.window();
+    let c = s.window();
+    s.act(Action::FocusWindow(a));
+    s.settle();
+    let start = s.place(c)[0];
+    s.input(Input::SwipeBegin { fingers: 3 });
+    s.sweep((-120.0, 0.0));
+    let part = s.place(c)[0];
+    s.sweep((-100.0, 10.0));
+    let more = s.place(c)[0];
+    assert!(start > part && part > more, "it follows the fingers: {start} {part} {more}");
+    assert_eq!(s.focused(), Some(a), "the focus waits");
+    s.lift();
+    assert_eq!(s.focused(), Some(c), "the column brought into view");
+    assert!(s.place(c)[0] + s.place(c)[2] <= 1920.0, "whole: {:?}", s.place(c));
+    // A flick back, short: the column before, all the same.
+    s.input(Input::SwipeBegin { fingers: 3 });
+    s.input(Input::SwipeUpdate { dx: 20.0, dy: 0.0, ux: 20.0, uy: 0.0 });
+    std::thread::sleep(Duration::from_millis(20));
+    s.input(Input::SwipeUpdate { dx: 50.0, dy: 0.0, ux: 50.0, uy: 0.0 });
+    s.input(Input::SwipeEnd { cancelled: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "a flick completes it");
+    // Cancelled (the hand rested on the touchpad): nothing changes.
+    let before = s.place(a);
+    s.input(Input::SwipeBegin { fingers: 3 });
+    s.sweep((-200.0, 0.0));
+    assert_ne!(s.place(a), before);
+    s.input(Input::SwipeEnd { cancelled: true });
+    s.settle();
+    assert_eq!((s.focused(), s.place(a)), (Some(a), before));
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
+/// Three fingers across the columns: the rooms, the next coming in as they
+/// go and shown once they let go.
+#[test]
+fn three_fingers_move_between_the_rooms() {
+    let mut s = Stroma::start();
+    let (a, _, c) = three_in_two_rooms(&mut s);
+    assert!(colour_at(&s, BLUE).is_none());
+    s.input(Input::SwipeBegin { fingers: 3 });
+    s.sweep((0.0, -200.0));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(colour_at(&s, BLUE).is_some() && colour_at(&s, RED).is_some(), "both rooms seen on the way");
+    assert_eq!(s.focused(), Some(a));
+    s.lift();
+    assert_eq!(s.focused(), Some(c));
+    assert!(colour_at(&s, RED).is_none(), "the second room shown");
+    // Past the last room there is nothing: it gives, and comes back.
+    s.input(Input::SwipeBegin { fingers: 3 });
+    s.sweep((0.0, 900.0));
+    s.lift();
+    assert_eq!(s.focused(), Some(a), "never past the first");
+}
+
+/// Four fingers up draw the overview back as far as they go, and leave it
+/// open past half the way; down, they close it.
+#[test]
+fn four_fingers_draw_the_overview() {
+    let mut s = Stroma::start();
+    let (a, _, _) = three_in_two_rooms(&mut s);
+    let red = |s: &Stroma| colour_at(s, RED).map_or(0, |c| c.2);
+    let whole = red(&s);
+    s.input(Input::SwipeBegin { fingers: 4 });
+    s.sweep((0.0, -100.0));
+    std::thread::sleep(Duration::from_millis(250));
+    let part = red(&s);
+    assert!(part < whole && part * 3 > whole, "drawn back in part: {part} of {whole}");
+    s.sweep((0.0, -150.0));
+    s.lift();
+    let open = red(&s);
+    assert!(open * 3 < whole && open < part, "open: {open} of {whole}");
+    s.input(Input::SwipeBegin { fingers: 4 });
+    s.sweep((0.0, 250.0));
+    s.lift();
+    assert_eq!(red(&s), whole, "left");
+    assert_eq!(s.focused(), Some(a));
+    // Not far enough: it goes back.
+    s.input(Input::SwipeBegin { fingers: 4 });
+    s.sweep((0.0, -80.0));
+    s.lift();
+    assert_eq!(red(&s), whole);
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
+/// Three fingers pinched zoom the screen as far as they spread; two do
+/// with Mod held, and are the program's without.
+#[test]
+fn pinched_fingers_zoom_the_screen() {
+    let mut s = Stroma::start();
+    s.window();
+    let events = s.events();
+    let mut seen = Seen::default();
+    s.input(Input::PinchBegin { fingers: 2 });
+    s.input(Input::PinchUpdate { dx: 0.0, dy: 0.0, scale: 2.0, rotation: 0.0 });
+    s.input(Input::PinchEnd { cancelled: false });
+    s.settle();
+    assert!(seen.zoom.is_empty());
+    s.input(Input::PinchBegin { fingers: 3 });
+    for scale in [1.2, 1.6, 2.0] {
+        s.input(Input::PinchUpdate { dx: 0.0, dy: 0.0, scale, rotation: 0.0 });
+    }
+    s.input(Input::PinchEnd { cancelled: false });
+    seen.until(&events, "zoomed", |s| s.zoom.first().is_some_and(|z| z.percent == 200));
+    s.key(SUPER, true);
+    s.input(Input::PinchBegin { fingers: 2 });
+    s.input(Input::PinchUpdate { dx: 0.0, dy: 0.0, scale: 0.4, rotation: 0.0 });
+    s.input(Input::PinchEnd { cancelled: false });
+    s.key(SUPER, false);
+    seen.until(&events, "out again", |s| s.zoom.is_empty());
+}
+
+/// Two fingers scrolling are told as fingers, and when they lift: what
+/// makes a list let go of go on by itself.
+#[test]
+fn a_touchpads_scroll_is_fingers_that_lift() {
+    let mut s = Stroma::start();
+    let c = s.client(&[]);
+    s.settle();
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    s.input(Input::Scroll { dx: None, dy: Some(12.0) });
+    c.wait_for("scrolled 12 by fingers", Duration::from_secs(5));
+    s.input(Input::Scroll { dx: None, dy: Some(0.0) });
+    c.wait_for("scroll stopped", Duration::from_secs(5));
+}
+
+/// A tap of three fingers on a touchpad brings the scratchpad, and takes
+/// it away.
+#[test]
+fn a_tap_of_three_fingers_brings_the_scratchpad() {
+    let mut s = Stroma::start();
+    s.window();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none());
+    s.input(Input::Tap { fingers: 3 });
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_some(), "brought");
+    s.input(Input::Tap { fingers: 3 });
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "and taken away");
+    // On a touch screen.
+    s.fingers(3, (900.0, 500.0), (0.0, 0.0));
+    s.lift_fingers(3);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_some(), "brought by fingers on the glass: {}", s.log());
+}
+
+/// Three fingers on a touch screen move the columns, and the window they
+/// landed on hears its touch is over; four up open the overview.
+#[test]
+fn fingers_together_on_the_glass_are_gestures() {
+    let mut s = Stroma::start();
+    let a = s.window();
+    let under = s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.window();
+    s.act(Action::FocusWindow(a));
+    s.settle();
+    let third = s.windows().into_iter().map(|w| w.id).max().unwrap();
+    s.fingers(3, (1400.0, 500.0), (-240.0, 0.0));
+    under.wait_for("touch cancelled", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(200));
+    s.lift_fingers(3);
+    s.settle();
+    assert_eq!(s.focused(), Some(third), "the column brought into view");
+    let whole = colour_at(&s, RED).expect("the second window").2;
+    s.fingers(4, (900.0, 900.0), (0.0, -300.0));
+    s.lift_fingers(4);
+    s.settle();
+    let small = colour_at(&s, RED).expect("drawn back").2;
+    assert!(small * 3 < whole, "the overview: {small} of {whole}");
+    // A finger on a window there chooses it.
+    let (x, y, _) = colour_at(&s, RED).unwrap();
+    s.fingers(1, (x, y), (0.0, 0.0));
+    s.lift_fingers(1);
+    s.settle();
+    assert!(colour_at(&s, RED).unwrap().2 * 2 > whole, "left for the window");
+    // One finger is the program's again.
+    s.fingers(1, (colour_at(&s, RED).unwrap().0, 500.0), (0.0, 0.0));
+    under.wait_for("touch down 0", Duration::from_secs(5));
+    s.lift_fingers(1);
+}
+
+/// Three fingers spread on the glass zoom the screen.
+#[test]
+fn fingers_spread_on_the_glass_zoom_the_screen() {
+    let mut s = Stroma::start();
+    s.window();
+    let events = s.events();
+    let mut seen = Seen::default();
+    let at = |r: f64, i: u32| {
+        let a = f64::from(i) * 2.0944;
+        (960.0 + r * a.cos(), 540.0 + r * a.sin())
+    };
+    for i in 0..3 {
+        let (x, y) = at(60.0, i);
+        s.input(Input::TouchDown { slot: i, x, y });
+    }
+    for r in [70.0, 100.0, 140.0, 180.0] {
+        for i in 0..3 {
+            let (x, y) = at(r, i);
+            s.input(Input::TouchMotion { slot: i, x, y });
+        }
+        s.input(Input::TouchFrame);
+    }
+    s.lift_fingers(3);
+    seen.until(&events, "zoomed", |s| s.zoom.first().is_some_and(|z| (160..=200).contains(&z.percent)));
+}
+
+/// A finger in from the left edge brings the scratchpad under it, and lets
+/// it go when it does not come far; a tap at the edge is the program's.
+#[test]
+fn a_finger_from_the_edge_brings_the_scratchpad() {
+    let mut s = Stroma::start();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    let c = s.client(&["--fullscreen", "--colour", "c06040"]);
+    s.settle();
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    s.act(Action::ToggleMaximized);
+    s.settle();
+    s.fingers(1, (4.0, 500.0), (90.0, 6.0));
+    std::thread::sleep(Duration::from_millis(300));
+    let part = colour_at(&s, BLUE).map_or(0, |c| c.2);
+    s.lift_fingers(1);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "let go, not far enough");
+    s.fingers(1, (4.0, 500.0), (500.0, 6.0));
+    std::thread::sleep(Duration::from_millis(300));
+    let most = colour_at(&s, BLUE).expect("under the finger").2;
+    assert!(most > part, "it follows the finger: {part} then {most}");
+    s.lift_fingers(1);
+    s.settle();
+    let whole = colour_at(&s, BLUE).expect("brought").2;
+    assert!(whole >= most);
+    // A finger outside hides it.
+    s.fingers(1, (1500.0, 500.0), (0.0, 0.0));
+    s.lift_fingers(1);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "hidden");
+    assert!(!c.said("touch"), "none of it was the program's");
+    s.fingers(1, (13.0, 500.0), (0.0, 0.0));
+    s.lift_fingers(1);
+    c.wait_for("touch down 0", Duration::from_secs(5));
+    c.wait_for("touch up 0", Duration::from_secs(5));
+}
+
+/// A finger held still is a right click where it is; moved, or where a
+/// rule says so, it is not.
+#[test]
+fn a_finger_held_still_is_a_right_click() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[rule]]\napp-id = \"^own$\"\nlong-press = false\n".into()));
+    let mut s = Stroma::start();
+    let c = s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].place;
+    let (x, y) = (w[0] + 200.0, w[1] + 150.0);
+    // Moved: a drag, the program's.
+    s.fingers(1, (x, y), (80.0, 0.0));
+    std::thread::sleep(Duration::from_millis(700));
+    s.lift_fingers(1);
+    s.settle();
+    assert!(!c.said("touch cancelled"));
+    s.fingers(1, (x, y), (0.0, 0.0));
+    c.wait_for("touch cancelled", Duration::from_secs(2));
+    c.wait_for("right pressed 200 150", Duration::from_secs(2));
+    s.lift_fingers(1);
+    s.settle();
+    let own = s.client(&["--app-id", "own"]);
+    s.settle();
+    let id = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("own")).unwrap().place;
+    s.fingers(1, (id[0] + 100.0, id[1] + 100.0), (0.0, 0.0));
+    std::thread::sleep(Duration::from_millis(700));
+    s.lift_fingers(1);
+    own.wait_for("touch up 0", Duration::from_secs(2));
+    assert!(!own.said("right pressed"));
+}

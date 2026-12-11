@@ -65,6 +65,8 @@ pub struct Overview {
     pub open: bool,
     /// 0 at rest, 1 drawn all the way back, on the moving spring.
     pub amount: f64,
+    /// How far it is drawn back by the fingers (crate::gestures).
+    pub(crate) held: Option<f64>,
     velocity: f64,
     last: Option<Instant>,
     /// The window under the pointer, lit.
@@ -93,6 +95,13 @@ pub struct Overview {
     /// grow into their place, rooms that go shrink out of theirs, and the
     /// others slide where the line puts them, as the windows do.
     plates: std::collections::HashMap<RoomId, Plate>,
+}
+
+impl Overview {
+    /// How many times further back than niri's it is drawn.
+    pub(crate) fn far(&self) -> f64 {
+        self.far
+    }
 }
 
 /// A room's plate in motion: its rectangle on the plane (x, y, w, h) and
@@ -267,7 +276,13 @@ impl App {
             self.leave_overview(hovered, true);
             return;
         }
-        let far = (self.overview.far * NOTCH.powi(by)).clamp(1.0, self.farthest());
+        self.overview_far(self.overview.far * NOTCH.powi(by));
+    }
+
+    /// The overview drawn so many times further back than niri's, as far
+    /// as it goes.
+    pub(crate) fn overview_far(&mut self, far: f64) {
+        let far = far.clamp(1.0, self.farthest());
         self.overview.far = if (far - 1.0).abs() < 1e-3 { 1.0 } else { far };
         self.backend.redraw();
     }
@@ -549,7 +564,8 @@ impl App {
     /// The overview's springs a step on, its own and its field's:
     /// whether they still move.
     pub(crate) fn step_overview(&mut self, now: Instant) -> bool {
-        let target = if self.overview.open { 1.0 } else { 0.0 };
+        let held = self.overview.held;
+        let target = held.unwrap_or(if self.overview.open { 1.0 } else { 0.0 });
         let field = if self.overview.open && !self.overview.query.is_empty() { 1.0 } else { 0.0 };
         let timing = self.motion.moving;
         let ov = &mut self.overview;
@@ -577,7 +593,8 @@ impl App {
         }
         let dt = ov.last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f64()).min(1.0 / 30.0);
         ov.last = Some(now);
-        spring(&timing, dt, &mut ov.amount, &mut ov.velocity, target);
+        let drawn = if held.is_some() { crate::gestures::FOLLOW } else { timing };
+        spring(&drawn, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
         spring(&timing, dt, &mut ov.far_now, &mut ov.far_velocity, far);
         for p in ov.plates.values_mut() {

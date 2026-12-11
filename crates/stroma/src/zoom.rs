@@ -35,11 +35,13 @@ pub struct Zoom {
     /// Where the pointer was on the monitor, last it was, in parts of its
     /// size.
     at: (f64, f64),
+    /// Under fingers pinching (crate::gestures): it keeps up with them.
+    pub(crate) held: bool,
 }
 
 impl Default for Zoom {
     fn default() -> Zoom {
-        Zoom { to: 0.0, now: 0.0, velocity: 0.0, last: None, before: FIRST.ln(), at: (0.5, 0.5) }
+        Zoom { to: 0.0, now: 0.0, velocity: 0.0, last: None, before: FIRST.ln(), at: (0.5, 0.5), held: false }
     }
 }
 
@@ -112,6 +114,7 @@ impl App {
             }
             let dt = z.last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f64()).min(1.0 / 30.0);
             z.last = Some(now);
+            let timing = if z.held { crate::gestures::FOLLOW } else { timing };
             spring(&timing, dt, &mut z.now, &mut z.velocity, z.to);
             moving = true;
             out |= !z.is_on();

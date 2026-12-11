@@ -120,7 +120,20 @@ pub fn new_plate(s: &mut Scene) -> (NodeId, NodeId) {
 impl App {
     /// Shown over the monitor the pointer is on, or hidden.
     pub(crate) fn toggle_scratchpad(&mut self) {
-        let monitor = self.heads[self.pointer_head()].monitor;
+        let head = self.pointer_head();
+        if self.space.pad_shown() == Some(self.heads[head].monitor) {
+            self.hide_scratchpad();
+        } else {
+            self.show_scratchpad(head);
+        }
+    }
+
+    /// Shown over a head's monitor, unless it is.
+    pub(crate) fn show_scratchpad(&mut self, head: usize) {
+        let monitor = self.heads[head].monitor;
+        if self.space.pad_shown() == Some(monitor) {
+            return;
+        }
         // Shown over another monitor: it leaves that one at once, and
         // comes in from this one's edge, not across the screens.
         if let Some(other) = self.space.pad_shown().filter(|m| *m != monitor) {
@@ -179,7 +192,7 @@ impl App {
     /// from, beyond its windows' area: that edge and its corners are never
     /// seen, at rest nor drawn back in the overview.
     pub(crate) fn pad_reach(&self, head: usize) -> f32 {
-        let Some(area) = self.space.pad_area(self.heads[head].monitor, true) else { return 0.0 };
+        let Some(area) = self.space.pad_whole(self.heads[head].monitor) else { return 0.0 };
         let view = self.view(head);
         let corners = 2.0 * self.look.radius;
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);

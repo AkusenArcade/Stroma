@@ -914,7 +914,36 @@ screen does without a tone-mapping pass of their own.
   utility cell has a Zoom choice with a slider. The pointer is drawn over
   the part, at the screen's own pixels, as large as before but sharp: from
   the theme's drawing (`cursors_scalable`, KWin's SVG cursors, which Bioma's
-  themes carry), else from its largest picture. Left: pinching.
+  themes carry), else from its largest picture.
+- Progress (2026-12-11): **the fingers' gestures** (crate::gestures, touchpad
+  and touch screen alike; crate::touch). Three along the rooms' axis move
+  the strip, a fixed travel a column however wide: a step brings the next
+  column into view and the focus to it (stroma-space's `slide`), and with
+  all of them in view goes to the column beside. Three across it move
+  between the rooms. Four up draw the overview back, down leave it. What
+  moves follows the fingers on a stiff spring and, let go, goes on at
+  their speed; a flick completes it, past an end it gives a little. Three
+  fingers pinched zoom the screen (two with Mod, on a touchpad), any in
+  the overview draw it nearer or further; two, alone, are the program's
+  (`zwp_pointer_gestures`, which now hears them). A tap of three brings
+  the scratchpad (`[gestures] three-finger-tap`).
+  - On a touch screen: fingers landing together (a quarter of a second)
+    are a gesture and the programs hear their touch cancelled; a third one
+    later than that is the program's. A finger in from the left edge (the
+    bottom on a tall screen) brings the scratchpad under it;
+    `[gestures.edges]` gives any edge an action (`top =
+    "toggle-overview"` follows the finger too). Held still on a window, a
+    right click (`long-press`; a `[[rule]]` with `long-press = false` for a
+    program with a long press of its own). In the overview, with Mod, or
+    moving a window by its title bar, a finger is the pointer. A finger
+    outside the scratchpad hides it.
+  - Two fingers scrolling are told to programs as fingers, with when they
+    lift, so a list let go goes on by itself. `[input.touchpad]` (tap,
+    natural-scroll, disable-while-typing, accel-speed, accel-profile,
+    click-method, left-handed) and `[input.mouse]`.
+  - libinput tells no taps of four fingers, and tells a tap of three as it
+    does a press of the middle button of a touchpad.
+- The accessibility list: docs/accessibility.md, for Akusen to schedule.
 
 ### 7. Stroma's layouts — 4 weeks
 

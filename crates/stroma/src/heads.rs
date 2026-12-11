@@ -113,6 +113,9 @@ pub struct Head {
     pub scanout: Option<String>,
     /// How far its picture is zoomed (crate::zoom).
     pub zoom: crate::zoom::Zoom,
+    /// How many rooms along its line the fingers have its camera, from
+    /// the one shown (crate::gestures).
+    pub(crate) drift: f64,
     /// The renderer's target its frames are drawn into.
     pub target: SurfaceId,
     /// Where its windows' corner is in the scene of windows.
@@ -396,6 +399,7 @@ impl App {
             hdr_waking: false,
             scanout: None,
             zoom: crate::zoom::Zoom::default(),
+            drift: 0.0,
             target,
             origin,
             camera,
@@ -767,7 +771,14 @@ impl App {
     /// Where a head's camera looks from: its top left corner on the plane.
     pub fn view(&self, i: usize) -> Point {
         let h = &self.heads[i];
-        let c = self.space.camera(h.monitor).map_or(Point::default(), |c| c.centre);
+        let mut c = self.space.camera(h.monitor).map_or(Point::default(), |c| c.centre);
+        if h.drift != 0.0 {
+            let gap = self.space.settings.room_gap;
+            match self.space.monitor(h.monitor).map(|m| m.axis) {
+                Some(stroma_space::Axis::Vertical) => c.x += h.drift * (f64::from(h.size.0) + gap),
+                _ => c.y += h.drift * (f64::from(h.size.1) + gap),
+            }
+        }
         Point { x: c.x - f64::from(h.size.0) / 2.0, y: c.y - f64::from(h.size.1) / 2.0 }
     }
 

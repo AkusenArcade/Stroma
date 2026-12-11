@@ -2,7 +2,7 @@
 //! stacked inside each column, the strip scrolled so the focused column is
 //! seen whole.
 
-use crate::{Axis, Rect, WindowId};
+use crate::{Axis, Rect, WindowId, slide::Stop};
 
 /// Where a window sits in a strip; enough to put it back there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,22 +343,68 @@ impl Strip {
 
     /// Scrolled the least that shows the focused column whole.
     pub fn keep_in_view(&mut self, length: f64, gap: f64) {
-        let Some(c) = self.columns.get(self.focused) else {
-            self.scroll = 0.0;
-            return;
-        };
-        let start = self.start_of(self.focused, length, gap);
+        self.scroll = if self.columns.get(self.focused).is_some() { self.shown_from(self.focused, self.scroll, length, gap) } else { 0.0 };
+    }
+
+    /// How far the strip is scrolled, from `scroll`, to show a column
+    /// whole, the least that does.
+    fn shown_from(&self, column: usize, scroll: f64, length: f64, gap: f64) -> f64 {
+        let start = self.start_of(column, length, gap);
         // Fullscreen: edge to edge, exactly.
-        if self.column_full(self.focused) {
-            self.scroll = start - gap;
-            return;
+        if self.column_full(column) {
+            return start - gap;
         }
-        let len = c.width * (length - gap) - gap;
-        if start < self.scroll + gap {
-            self.scroll = start - gap;
-        } else if start + len > self.scroll + length - gap {
-            self.scroll = start + len - length + gap;
+        let len = self.columns[column].width * (length - gap) - gap;
+        if start < scroll + gap {
+            start - gap
+        } else if start + len > scroll + length - gap {
+            start + len - length + gap
+        } else {
+            scroll
         }
+    }
+
+    /// Where the strip comes to rest as it is moved a step at a time, from
+    /// its start to its end, and which of them it is at: each step brings
+    /// the next column into view and the focus to it, and with none left
+    /// to bring, the focus to the column beside (crate::slide).
+    pub fn stops(&self, length: f64, gap: f64) -> (Vec<Stop>, usize) {
+        let next = |from: Stop, by: isize| -> Option<Stop> {
+            let hidden = |c: usize| (self.shown_from(c, from.scroll, length, gap) - from.scroll) * by as f64 > 0.5;
+            let n = self.columns.len();
+            let column = if by > 0 { (0..n).find(|c| hidden(*c)) } else { (0..n).rev().find(|c| hidden(*c)) };
+            if let Some(column) = column {
+                return Some(Stop { scroll: self.shown_from(column, from.scroll, length, gap), column });
+            }
+            let column = from.column.checked_add_signed(by).filter(|c| *c < n)?;
+            Some(Stop { scroll: self.shown_from(column, from.scroll, length, gap), column })
+        };
+        let here = Stop { scroll: self.scroll, column: self.focused };
+        // A step a column at most, and a focus a column beside: never more.
+        let most = 2 * self.columns.len();
+        let walk = |by| std::iter::successors(next(here, by), move |s| next(*s, by)).take(most).collect::<Vec<_>>();
+        let mut stops = walk(-1);
+        stops.reverse();
+        let at = stops.len();
+        stops.push(here);
+        stops.extend(walk(1));
+        (stops, at)
+    }
+
+    /// How far along its axis it is scrolled.
+    pub fn scrolled(&self) -> f64 {
+        self.scroll
+    }
+
+    pub fn set_scroll(&mut self, scroll: f64) {
+        self.scroll = scroll;
+    }
+
+    /// A column focused: its window that is.
+    pub fn focus_at(&mut self, column: usize) -> Option<WindowId> {
+        let c = self.columns.get(column)?;
+        self.focused = column;
+        c.windows.get(c.focused).copied()
     }
 
     /// Scrolled so the focused column sits in the middle (it may then show

@@ -294,11 +294,15 @@ impl App {
     /// pointer as Mod and the left button move it. Only while the left
     /// button is held.
     pub(crate) fn move_asked(&mut self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
-        let held = self.server.seat.get_pointer().is_some_and(|p| p.is_grabbed());
-        if !held || self.lock.is_locked() || self.overview.open {
+        if self.lock.is_locked() || self.overview.open {
             return;
         }
         let Some(id) = self.window_of(surface) else { return };
+        // Pressed by the pointer, or by a finger, the pointer's from here.
+        let held = self.server.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+        if !held && !self.finger_moves_window() {
+            return;
+        }
         let (x, y) = self.pointer;
         if self.space.is_floating(id) {
             self.dragging = Some((id, (x, y)));

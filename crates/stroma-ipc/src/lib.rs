@@ -431,6 +431,24 @@ pub enum Input {
     TouchUp { slot: u32 },
     TouchFrame,
     TouchCancel,
+    /// Two fingers scrolling on a touchpad, each way the distance (none:
+    /// not that way; 0: the fingers lifted, that way's scroll is over).
+    Scroll { dx: Option<f64>, dy: Option<f64> },
+    /// Fingers moving together over a touchpad (three or more): how far,
+    /// accelerated and as the device gave it (`ux`, `uy`).
+    SwipeBegin { fingers: u32 },
+    SwipeUpdate { dx: f64, dy: f64, ux: f64, uy: f64 },
+    SwipeEnd { cancelled: bool },
+    /// Fingers spread or brought together on a touchpad: `scale` from the
+    /// start, `rotation` degrees since the last.
+    PinchBegin { fingers: u32 },
+    PinchUpdate { dx: f64, dy: f64, scale: f64, rotation: f64 },
+    PinchEnd { cancelled: bool },
+    /// Fingers resting on a touchpad.
+    HoldBegin { fingers: u32 },
+    HoldEnd { cancelled: bool },
+    /// A touchpad tapped with so many fingers.
+    Tap { fingers: u32 },
 }
 
 impl fmt::Display for Input {
@@ -448,6 +466,19 @@ impl fmt::Display for Input {
             Input::TouchUp { slot } => write!(f, "touch-up {slot}"),
             Input::TouchFrame => f.write_str("touch-frame"),
             Input::TouchCancel => f.write_str("touch-cancel"),
+            Input::Scroll { dx, dy } => {
+                let n = |v: &Option<f64>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
+                write!(f, "scroll {} {}", n(dx), n(dy))
+            }
+            Input::SwipeBegin { fingers } => write!(f, "swipe-begin {fingers}"),
+            Input::SwipeUpdate { dx, dy, ux, uy } => write!(f, "swipe-update {dx} {dy} {ux} {uy}"),
+            Input::SwipeEnd { cancelled } => f.write_str(if *cancelled { "swipe-end cancelled" } else { "swipe-end" }),
+            Input::PinchBegin { fingers } => write!(f, "pinch-begin {fingers}"),
+            Input::PinchUpdate { dx, dy, scale, rotation } => write!(f, "pinch-update {dx} {dy} {scale} {rotation}"),
+            Input::PinchEnd { cancelled } => f.write_str(if *cancelled { "pinch-end cancelled" } else { "pinch-end" }),
+            Input::HoldBegin { fingers } => write!(f, "hold-begin {fingers}"),
+            Input::HoldEnd { cancelled } => f.write_str(if *cancelled { "hold-end cancelled" } else { "hold-end" }),
+            Input::Tap { fingers } => write!(f, "tap {fingers}"),
         }
     }
 }
@@ -456,7 +487,10 @@ impl FromStr for Input {
     type Err = String;
 
     /// `motion 100 200`, `relative 5 -3` (or `relative 5 -3 4 -2`, unaccelerated last), `button 272 press`, `key 125 release`, `axis 15 120`,
-    /// `touch-down 0 100 200`, `touch-motion 0 110 200`, `touch-up 0`, `touch-frame`, `touch-cancel`.
+    /// `touch-down 0 100 200`, `touch-motion 0 110 200`, `touch-up 0`, `touch-frame`, `touch-cancel`,
+    /// a touchpad's `scroll - 12` (`-`: not that way), `swipe-begin 3`, `swipe-update -20 0`, `swipe-end`
+    /// (or `swipe-end cancelled`), `pinch-begin 2`, `pinch-update 0 0 1.5 0`, `pinch-end`, `hold-begin 3`,
+    /// `hold-end`, `tap 3`.
     fn from_str(s: &str) -> Result<Input, String> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let n = |i: usize| words.get(i).and_then(|w| w.parse::<f64>().ok()).ok_or_else(|| format!("`{s}`: a number at {}", i + 1));
@@ -472,6 +506,29 @@ impl FromStr for Input {
             (Some("touch-up"), 2) => return Ok(Input::TouchUp { slot: code(1)? }),
             (Some("touch-frame"), 1) => return Ok(Input::TouchFrame),
             (Some("touch-cancel"), 1) => return Ok(Input::TouchCancel),
+            (Some("scroll"), 3) => {
+                let way = |i: usize| if words[i] == "-" { Ok(None) } else { n(i).map(Some) };
+                return Ok(Input::Scroll { dx: way(1)?, dy: way(2)? });
+            }
+            (Some("swipe-begin"), 2) => return Ok(Input::SwipeBegin { fingers: code(1)? }),
+            (Some("swipe-update"), 3) => return Ok(Input::SwipeUpdate { dx: n(1)?, dy: n(2)?, ux: n(1)?, uy: n(2)? }),
+            (Some("swipe-update"), 5) => return Ok(Input::SwipeUpdate { dx: n(1)?, dy: n(2)?, ux: n(3)?, uy: n(4)? }),
+            (Some("pinch-begin"), 2) => return Ok(Input::PinchBegin { fingers: code(1)? }),
+            (Some("pinch-update"), 5) => return Ok(Input::PinchUpdate { dx: n(1)?, dy: n(2)?, scale: n(3)?, rotation: n(4)? }),
+            (Some("hold-begin"), 2) => return Ok(Input::HoldBegin { fingers: code(1)? }),
+            (Some("tap"), 2) => return Ok(Input::Tap { fingers: code(1)? }),
+            (Some(end @ ("swipe-end" | "pinch-end" | "hold-end")), 1 | 2) => {
+                let cancelled = match words.get(1) {
+                    None => false,
+                    Some(&"cancelled") => true,
+                    Some(w) => return Err(format!("`{end} {w}`: cancelled, or nothing")),
+                };
+                return Ok(match end {
+                    "swipe-end" => Input::SwipeEnd { cancelled },
+                    "pinch-end" => Input::PinchEnd { cancelled },
+                    _ => Input::HoldEnd { cancelled },
+                });
+            }
             _ => {}
         }
         if words.first() == Some(&"relative") && words.len() == 5 {
@@ -679,7 +736,7 @@ mod tests {
 
     #[test]
     fn inputs_read_as_they_are_written() {
-        for i in [Input::Motion { x: 10.5, y: 3.0 }, Input::Button { button: 272, pressed: true }, Input::Key { code: 125, pressed: false }, Input::Axis { dy: 15.0, steps: 120 }] {
+        for i in [Input::Motion { x: 10.5, y: 3.0 }, Input::Button { button: 272, pressed: true }, Input::Key { code: 125, pressed: false }, Input::Axis { dy: 15.0, steps: 120 }, Input::Scroll { dx: None, dy: Some(-3.5) }, Input::SwipeBegin { fingers: 3 }, Input::SwipeUpdate { dx: 1.0, dy: -2.0, ux: 0.5, uy: -1.0 }, Input::SwipeEnd { cancelled: true }, Input::PinchBegin { fingers: 2 }, Input::PinchUpdate { dx: 0.0, dy: 0.0, scale: 1.5, rotation: 2.0 }, Input::PinchEnd { cancelled: false }, Input::HoldBegin { fingers: 4 }, Input::HoldEnd { cancelled: false }, Input::Tap { fingers: 3 }] {
             assert_eq!(i.to_string().parse::<Input>(), Ok(i));
         }
         assert!("key 125 down".parse::<Input>().is_err());

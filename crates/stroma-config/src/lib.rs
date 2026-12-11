@@ -27,6 +27,7 @@ pub struct Config {
     pub scratchpad: Scratchpad,
     pub input: Input,
     pub hot_corners: HotCorners,
+    pub gestures: Gestures,
     pub permissions: Permissions,
     pub session: Session,
     pub background: Background,
@@ -124,6 +125,11 @@ pub struct Rule {
     /// Opened fullscreen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fullscreen: Option<bool>,
+    /// A finger held still on it is a right click (`[gestures]
+    /// long-press` unless said): no, for a program that answers a long
+    /// press of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_press: Option<bool>,
 }
 
 /// What a rule's `kind` matches.
@@ -230,6 +236,65 @@ impl HotCorners {
     /// The corners hot on the monitor of this name.
     pub fn on(&self, monitor: &str) -> &[Corner] {
         self.monitors.get(monitor).unwrap_or(&self.corners)
+    }
+}
+
+/// What the fingers do beyond the gestures that are always there (three
+/// moved along the columns or the rooms, four up for the overview, three
+/// pinched for the zoom): taps, a finger held still, and a swipe in from
+/// an edge of a touch screen. An action as a bind's, or "none".
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Gestures {
+    /// A tap of three fingers, on a touchpad or a touch screen.
+    pub three_finger_tap: Does,
+    /// Of four, on a touch screen (libinput tells no taps of four on a
+    /// touchpad).
+    pub four_finger_tap: Does,
+    /// A finger held still on a window of a touch screen: a right click.
+    pub long_press: bool,
+    /// A swipe in from an edge of a touch screen, by the edge's name
+    /// (`left`, `right`, `top`, `bottom`). Not said, the edge the
+    /// scratchpad comes from brings it, and the others do nothing.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub edges: BTreeMap<Edge, Does>,
+}
+
+impl Default for Gestures {
+    fn default() -> Gestures {
+        Gestures { three_finger_tap: Does(Some(Action::ToggleScratchpad)), four_finger_tap: Does(None), long_press: true, edges: BTreeMap::new() }
+    }
+}
+
+/// An edge of a screen.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// An action written as a bind's is, or "none".
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(try_from = "String", into = "String")]
+pub struct Does(pub Option<Action>);
+
+impl TryFrom<String> for Does {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Does, String> {
+        match s.trim() {
+            "" | "none" => Ok(Does(None)),
+            a => a.parse().map(|a| Does(Some(a))),
+        }
+    }
+}
+
+impl From<Does> for String {
+    fn from(d: Does) -> String {
+        d.0.map_or_else(|| "none".to_owned(), |a| a.to_string())
     }
 }
 
@@ -550,6 +615,8 @@ pub enum Corner {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Input {
     pub keyboard: Keyboard,
+    pub mouse: Mouse,
+    pub touchpad: Touchpad,
     pub touch: Touch,
     pub focus_follows_mouse: bool,
     /// The pointer moved onto a window focused from the keyboard.
@@ -559,8 +626,71 @@ pub struct Input {
 
 impl Default for Input {
     fn default() -> Input {
-        Input { keyboard: Keyboard::default(), touch: Touch::default(), focus_follows_mouse: true, warp: true, cursor: Cursor::default() }
+        Input { keyboard: Keyboard::default(), mouse: Mouse::default(), touchpad: Touchpad::default(), touch: Touch::default(), focus_follows_mouse: true, warp: true, cursor: Cursor::default() }
     }
+}
+
+/// A mouse, as libinput drives it. What is not said here is left as
+/// libinput has it for the device.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Mouse {
+    /// -1 (slowest) to 1 (fastest).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_profile: Option<AccelProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub natural_scroll: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_handed: Option<bool>,
+    /// Both buttons pressed at once are the middle one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middle_emulation: Option<bool>,
+}
+
+/// A touchpad, as libinput drives it: a tap is a click and the content
+/// follows the fingers, unless said otherwise.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Touchpad {
+    pub tap: bool,
+    pub natural_scroll: bool,
+    /// Deaf while typing.
+    pub disable_while_typing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_profile: Option<AccelProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub click_method: Option<ClickMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_handed: Option<bool>,
+}
+
+impl Default for Touchpad {
+    fn default() -> Touchpad {
+        Touchpad { tap: true, natural_scroll: true, disable_while_typing: true, accel_speed: None, accel_profile: None, click_method: None, left_handed: None }
+    }
+}
+
+/// How the pointer's speed goes with the hand's.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccelProfile {
+    /// Faster, the faster the hand.
+    Adaptive,
+    /// In proportion.
+    Flat,
+}
+
+/// What a press of the whole touchpad is, by how many fingers are on it
+/// or by where it is pressed.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClickMethod {
+    ButtonAreas,
+    Clickfinger,
 }
 
 /// The pointer's look: an XCursor theme and its size in logical units.

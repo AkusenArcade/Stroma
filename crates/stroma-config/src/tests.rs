@@ -332,3 +332,18 @@ fn timing_is_read_with_bioma_s_defaults() {
     let t = load(&p).unwrap().config.timing;
     assert_eq!(t, Timing { speed: 1.5, window_open: 250, window_close: 120 });
 }
+
+#[test]
+fn gestures_are_actions_as_a_binds_are() {
+    let c: Config = toml::from_str("").unwrap();
+    assert_eq!(c.gestures.three_finger_tap, Does(Some(Action::ToggleScratchpad)));
+    let c: Config = toml::from_str(
+        "[gestures]\nthree-finger-tap = \"none\"\nfour-finger-tap = \"toggle-overview\"\nlong-press = false\n[gestures.edges]\ntop = \"toggle-overview\"\n[input.touchpad]\ntap = false\naccel-profile = \"flat\"\n[input.mouse]\naccel-speed = -0.5",
+    )
+    .unwrap();
+    assert_eq!((c.gestures.three_finger_tap, c.gestures.four_finger_tap, c.gestures.long_press), (Does(None), Does(Some(Action::ToggleOverview)), false));
+    assert_eq!(c.gestures.edges.get(&Edge::Top), Some(&Does(Some(Action::ToggleOverview))));
+    assert!(!c.input.touchpad.tap && c.input.touchpad.natural_scroll);
+    assert_eq!((c.input.touchpad.accel_profile, c.input.mouse.accel_speed), (Some(AccelProfile::Flat), Some(-0.5)));
+    assert!(toml::from_str::<Config>("[gestures]\nthree-finger-tap = \"fly\"").is_err());
+}

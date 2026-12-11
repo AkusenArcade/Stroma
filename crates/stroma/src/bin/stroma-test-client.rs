@@ -405,6 +405,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
             Event::Down { id, x, y, .. } => println!("touch down {id} {x} {y}"),
             Event::Motion { id, x, y, .. } => println!("touch motion {id} {x} {y}"),
             Event::Up { id, .. } => println!("touch up {id}"),
+            Event::Cancel => println!("touch cancelled"),
             _ => {}
         }
     }
@@ -1341,6 +1342,19 @@ impl PointerHandler for Client {
                 lock.unlock();
                 println!("unlocked");
                 continue;
+            }
+            if let PointerEventKind::Axis { vertical, source, .. } = &e.kind
+                && !matches!(self.shell, Shell::Lock(..))
+                && &e.surface == self.shell.wl_surface()
+            {
+                let by = if *source == Some(wl_pointer::AxisSource::Finger) { "fingers" } else { "a wheel" };
+                println!("{} by {by}", if vertical.stop { "scroll stopped".to_owned() } else { format!("scrolled {}", vertical.absolute) });
+            }
+            if let PointerEventKind::Press { button: 0x111, .. } = e.kind
+                && !matches!(self.shell, Shell::Lock(..))
+                && &e.surface == self.shell.wl_surface()
+            {
+                println!("right pressed {} {}", e.position.0, e.position.1);
             }
             if let PointerEventKind::Press { serial, .. } = e.kind
                 && !matches!(self.shell, Shell::Lock(..))

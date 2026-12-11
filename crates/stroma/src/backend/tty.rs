@@ -32,7 +32,7 @@ use smithay::{
         },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
         input::{
-            AbsolutePositionEvent, Axis, TouchEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+            AbsolutePositionEvent, Axis, Event as _, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, TouchEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
             PointerMotionEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -42,7 +42,7 @@ use smithay::{
     reexports::{
         calloop::LoopHandle,
         drm::control::{AtomicCommitFlags, Device as _, ModeTypeFlags, atomic::AtomicModeReq, connector, crtc, property},
-        input::Libinput,
+        input::{self, Libinput},
         rustix::fs::OFlags,
     },
     utils::DeviceFd,
@@ -200,6 +200,8 @@ pub struct Tty {
     /// STROMA_OUTPUT: this monitor alone.
     only: Option<String>,
     libinput: Libinput,
+    /// The input devices, set up as the config says.
+    devices: Vec<input::Device>,
     wanted: bool,
     /// The seat is ours (not switched away from).
     active: bool,
@@ -485,6 +487,7 @@ impl Tty {
             outs: Vec::new(),
             only: std::env::var("STROMA_OUTPUT").ok(),
             libinput,
+            devices: Vec::new(),
             wanted: true,
             active: true,
             next_key: 0,
@@ -1336,6 +1339,66 @@ pub(crate) fn external(b: &Dmabuf) -> Result<genoma_render::external::Dmabuf, St
     })
 }
 
+/// A touchpad, not a mouse.
+fn is_touchpad(d: &input::Device) -> bool {
+    d.config_tap_finger_count() > 0
+}
+
+/// A device set up as the config says; what it does not say, as libinput
+/// has it for the device. A setting the device does not have is passed
+/// over.
+fn set_up(d: &mut input::Device, c: &stroma_config::Input) {
+    use input::{AccelProfile, ClickMethod, DeviceCapability};
+    use stroma_config as config;
+    if !d.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+    let touchpad = is_touchpad(d);
+    let (speed, profile, natural, left) = if touchpad {
+        let t = &c.touchpad;
+        let _ = d.config_tap_set_enabled(t.tap);
+        let _ = d.config_dwt_set_enabled(t.disable_while_typing);
+        let click = t.click_method.map(|m| match m {
+            config::ClickMethod::ButtonAreas => ClickMethod::ButtonAreas,
+            config::ClickMethod::Clickfinger => ClickMethod::Clickfinger,
+        });
+        if let Some(m) = click.or_else(|| d.config_click_default_method()) {
+            let _ = d.config_click_set_method(m);
+        }
+        (t.accel_speed, t.accel_profile, Some(t.natural_scroll), t.left_handed)
+    } else {
+        let m = &c.mouse;
+        let middle = m.middle_emulation.unwrap_or_else(|| d.config_middle_emulation_default_enabled());
+        let _ = d.config_middle_emulation_set_enabled(middle);
+        (m.accel_speed, m.accel_profile, m.natural_scroll, m.left_handed)
+    };
+    if d.config_accel_is_available() {
+        let speed = speed.map_or_else(|| d.config_accel_default_speed(), |s| s.clamp(-1.0, 1.0));
+        let _ = d.config_accel_set_speed(speed);
+        let profile = profile.map(|p| match p {
+            config::AccelProfile::Adaptive => AccelProfile::Adaptive,
+            config::AccelProfile::Flat => AccelProfile::Flat,
+        });
+        if let Some(p) = profile.or_else(|| d.config_accel_default_profile()) {
+            let _ = d.config_accel_set_profile(p);
+        }
+    }
+    let natural = natural.unwrap_or_else(|| d.config_scroll_default_natural_scroll_enabled());
+    let _ = d.config_scroll_set_natural_scroll_enabled(natural);
+    let left = left.unwrap_or_else(|| d.config_left_handed_default());
+    let _ = d.config_left_handed_set(left);
+    log::debug!("{}: {}, set up", d.name(), if touchpad { "a touchpad" } else { "a mouse" });
+}
+
+impl Tty {
+    /// Every input device set up as the config now says.
+    pub fn set_up_devices(&mut self, c: &stroma_config::Input) {
+        for d in &mut self.devices {
+            set_up(d, c);
+        }
+    }
+}
+
 /// A touch slot as a number: libinput's, or 0 for a device without slots.
 fn touch_slot(slot: smithay::backend::input::TouchSlot) -> u32 {
     i32::from(slot).max(0) as u32
@@ -1366,6 +1429,44 @@ impl App {
             InputEvent::PointerMotionAbsolute { event } => {
                 let (x, y) = self.onto_heads(event.x_transformed(w as i32), event.y_transformed(h as i32));
                 Input::Motion { x, y }
+            }
+            InputEvent::DeviceAdded { mut device } => {
+                set_up(&mut device, &self.config.config().input);
+                if let Backend::Tty(t) = &mut self.backend {
+                    t.devices.push(device);
+                }
+                return;
+            }
+            InputEvent::DeviceRemoved { device } => {
+                if let Backend::Tty(t) = &mut self.backend {
+                    t.devices.retain(|d| *d != device);
+                }
+                return;
+            }
+            // A touchpad's middle button is three fingers: tapped, pressed
+            // with a whole pad's press, or its bottom's middle (libinput
+            // tells them alike).
+            InputEvent::PointerButton { event } if event.button_code() == 0x112 && is_touchpad(&event.device()) => {
+                if event.state() == ButtonState::Released {
+                    return;
+                }
+                Input::Tap { fingers: 3 }
+            }
+            InputEvent::GestureSwipeBegin { event } => Input::SwipeBegin { fingers: event.fingers() },
+            InputEvent::GestureSwipeUpdate { event } => {
+                use input::event::gesture::GestureEventCoordinates as Raw;
+                Input::SwipeUpdate { dx: event.delta_x(), dy: event.delta_y(), ux: Raw::dx_unaccelerated(&event), uy: Raw::dy_unaccelerated(&event) }
+            }
+            InputEvent::GestureSwipeEnd { event } => Input::SwipeEnd { cancelled: event.cancelled() },
+            InputEvent::GesturePinchBegin { event } => Input::PinchBegin { fingers: event.fingers() },
+            InputEvent::GesturePinchUpdate { event } => Input::PinchUpdate { dx: event.delta_x(), dy: event.delta_y(), scale: event.scale(), rotation: event.rotation() },
+            InputEvent::GesturePinchEnd { event } => Input::PinchEnd { cancelled: event.cancelled() },
+            InputEvent::GestureHoldBegin { event } => Input::HoldBegin { fingers: event.fingers() },
+            InputEvent::GestureHoldEnd { event } => Input::HoldEnd { cancelled: event.cancelled() },
+            // Two fingers on a touchpad: told as fingers, and when they
+            // lift (0), so what they scroll goes on by itself.
+            InputEvent::PointerAxis { event } if event.source() == smithay::backend::input::AxisSource::Finger => {
+                Input::Scroll { dx: event.amount(Axis::Horizontal), dy: event.amount(Axis::Vertical) }
             }
             InputEvent::PointerButton { event } => Input::Button { button: event.button_code(), pressed: event.state() == ButtonState::Pressed },
             // A touch screen's finger, on the head it lies on.
