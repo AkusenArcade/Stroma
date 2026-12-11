@@ -22,6 +22,7 @@ use crate::{App, surfaces::Part};
 #[derive(Clone)]
 struct Shape {
     key: u64,
+    /// Premultiplied RGBA, as Genoma draws pictures.
     pixels: Arc<Vec<u8>>,
     /// The picture's own size, and the size it is drawn at.
     texture: (u32, u32),
@@ -106,29 +107,35 @@ impl Cursor {
         shape
     }
 
+    /// The shapes made for a zoom let go, once it is out.
+    pub(crate) fn let_go_grown(&mut self, scales: &[f64]) {
+        self.shapes.retain(|(_, s), _| scales.iter().any(|k| k.to_bits() == *s));
+    }
+
     fn load(&self, name: &str, scale: f64) -> Option<Shape> {
         let path = self.theme.load_icon(name)?;
-        let images = xcursor::parser::parse_xcursor(&std::fs::read(path).ok()?)?;
+        let images = xcursor::parser::parse_xcursor(&std::fs::read(&path).ok()?)?;
         // The nominal size nearest the pixels wanted, its first frame.
         let wanted = (f64::from(self.size) * scale).round() as i64;
         let best = images.iter().min_by_key(|i| (i.size as i64 - wanted).abs())?.size;
         let img = images.iter().find(|i| i.size == best)?;
+        // None of that size: drawn for it, when the theme has the drawing.
+        if i64::from(best) != wanted
+            && let Some(s) = self.drawn(&path, name, scale)
+        {
+            return Some(s);
+        }
         log::info!("cursor: {name} from its {best} px picture, for {wanted} px");
         // XCursor's pixels come premultiplied, and in the file's order:
         // ARGB words, little-endian, so B, G, R, A bytes (the crate's
-        // `pixels_rgba` is that order, whatever its name). Genoma's pictures
-        // are straight RGBA: read as they came, red and blue swapped, a
-        // grey theme looked right and Bioma's coloured one did not
-        // (2026-12-07).
+        // `pixels_rgba` is that order, whatever its name). Read as they
+        // came, red and blue swapped, a grey theme looked right and Bioma's
+        // coloured one did not (2026-12-07). Genoma's pictures are
+        // premultiplied too: made straight here, as they were, the edges
+        // lost their antialiasing (2026-12-11).
         let mut pixels = img.pixels_rgba.clone();
         for p in pixels.chunks_exact_mut(4) {
             p.swap(0, 2);
-            let a = u32::from(p[3]);
-            if a > 0 && a < 255 {
-                for c in &mut p[..3] {
-                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
         }
         // Drawn at the size asked, whatever size the theme had nearest.
         let scale = self.size as f32 / img.size.max(1) as f32;
@@ -146,6 +153,107 @@ impl Cursor {
             hot: (img.xhot as f32 * scale, img.yhot as f32 * scale),
         })
     }
+
+    /// A shape drawn from the theme's own drawing of it, at the pixels it
+    /// covers: what a theme made for KWin carries beside `cursors`
+    /// (`cursors_scalable/<name>`: SVGs, and a metadata.json of each one's
+    /// hotspot and the nominal size they are told in). None when it has
+    /// none.
+    fn drawn(&self, path: &std::path::Path, name: &str, scale: f64) -> Option<Shape> {
+        use genoma_scene::resvg::{self, tiny_skia, usvg};
+        let dir = path.parent()?.parent()?.join("cursors_scalable").join(path.file_name()?);
+        let told: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()?;
+        // Its first frame.
+        let frame = told.get(0)?;
+        let number = |key: &str| frame.get(key).and_then(serde_json::Value::as_f64);
+        let nominal = number("nominal_size").filter(|n| *n > 0.0)?;
+        // A file beside it, and nothing else.
+        let file = std::path::Path::new(frame.get("filename")?.as_str()?).file_name()?;
+        let tree = usvg::Tree::from_data(&std::fs::read(dir.join(file)).ok()?, &usvg::Options::default())
+            .map_err(|e| log::warn!("cursor: {name}'s drawing: {e}"))
+            .ok()?;
+        let grow = f64::from(self.size) / nominal;
+        let size = (f64::from(tree.size().width()) * grow, f64::from(tree.size().height()) * grow);
+        let (w, h) = ((size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32);
+        if w == 0 || h == 0 || w.max(h) > GREATEST {
+            return None;
+        }
+        let mut map = tiny_skia::Pixmap::new(w, h)?;
+        let k = (grow * scale) as f32;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut map.as_mut());
+        log::info!("cursor: {name} drawn at {w}x{h}");
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            ("stroma cursor, drawn", &self.theme_name, name, w, h).hash(&mut hasher);
+            hasher.finish() | (1 << 62)
+        };
+        let hot = |key: &str| (number(key).unwrap_or(0.0) * grow) as f32;
+        Some(Shape {
+            key,
+            pixels: Arc::new(map.take()),
+            texture: (w, h),
+            drawn: ((f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32),
+            hot: (hot("hotspot_x"), hot("hotspot_y")),
+        })
+    }
+
+    /// The pointer's pictures, in logical units around the point it points
+    /// at, made for a head at `scale` whose frame they are drawn over
+    /// `times` larger.
+    fn pictures(&mut self, scale: f64, times: f64) -> Vec<Image> {
+        match self.shown() {
+            CursorImageStatus::Hidden => Vec::new(),
+            CursorImageStatus::Named(icon) => {
+                // By half doublings: a zoom on its way draws a few, not one
+                // a frame.
+                let times = if times > 1.0 { 2f64.powf((times.log2() * 2.0 - 1e-6).ceil() / 2.0) } else { 1.0 };
+                let Some(s) = self.shape(icon, scale * times) else { return Vec::new() };
+                vec![Image {
+                    key: s.key,
+                    pixels: s.pixels.clone(),
+                    width: s.texture.0.max(1),
+                    height: s.texture.1.max(1),
+                    origin: [-s.hot.0, -s.hot.1],
+                    size: [s.drawn.0, s.drawn.1],
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    radius: 0.0,
+                    alpha: 1.0,
+                    clip: Rect::NO_CLIP,
+                    fade: [0.0; 4],
+                    transform: Rect::IDENTITY,
+                    filter: Image::NO_FILTER,
+                    mask: None,
+                    blend: 0,
+                }]
+            }
+            CursorImageStatus::Surface(surface) => {
+                let hot = with_states(&surface, |st| st.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot)).unwrap_or_default();
+                let mut list = DrawList::default();
+                for p in &self.parts {
+                    crate::popups::push_part(&mut list, p, (-hot.x as f32, -hot.y as f32));
+                }
+                list.images
+            }
+        }
+    }
+}
+
+/// As large as a pointer is drawn, pixels a side.
+const GREATEST: u32 = 2048;
+
+/// Premultiplied RGBA as straight RGBA.
+fn straight(pixels: &[u8]) -> Vec<u8> {
+    let mut out = pixels.to_vec();
+    for p in out.chunks_exact_mut(4) {
+        let a = u32::from(p[3]);
+        if a > 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// The pointer as a monitor's cursor plane shows it: premultiplied ARGB
@@ -167,8 +275,7 @@ pub enum OnPlane {
 
 impl Cursor {
     /// The pointer for a cursor plane on a head at `scale`: a theme's
-    /// shape at the pixels it covers there (nearest pixel), premultiplied
-    /// as planes blend.
+    /// shape at the pixels it covers there (nearest pixel).
     pub fn on_plane(&mut self, scale: f64) -> OnPlane {
         match self.shown() {
             CursorImageStatus::Hidden => OnPlane::Hidden,
@@ -184,10 +291,8 @@ impl Cursor {
                         let (sx, sy) = ((x * tw / w).min(tw - 1), (y * th / h).min(th - 1));
                         let i = ((sy * tw + sx) * 4) as usize;
                         let Some(p) = s.pixels.get(i..i + 4) else { continue };
-                        let a = u32::from(p[3]);
-                        let pre = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
                         let o = ((y * w + x) * 4) as usize;
-                        bgra[o..o + 4].copy_from_slice(&[pre(p[2]), pre(p[1]), pre(p[0]), p[3]]);
+                        bgra[o..o + 4].copy_from_slice(&[p[2], p[1], p[0], p[3]]);
                     }
                 }
                 OnPlane::Shape(Plane { key: s.key, size: (w, h), hot: ((s.hot.0 * k).round() as i32, (s.hot.1 * k).round() as i32), bgra })
@@ -213,7 +318,7 @@ impl App {
         let head = self.pointer_head();
         // On a panel standing turned, drawn with the frame: the plane's
         // picture and place would have to be turned too. On one zoomed too:
-        // it grows with what it points at.
+        // it grows with what it points at, past what a plane may be.
         let shape = if self.heads[head].transform == smithay::utils::Transform::Normal && !self.heads[head].zoom.is_on() { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
         let names: Vec<(String, (i32, i32))> = self
             .heads
@@ -256,42 +361,39 @@ impl App {
     pub fn draw_cursor(&mut self, list: &mut DrawList, head: usize) {
         let (x, y) = self.pointer_position();
         let (x, y) = self.heads[head].local(x, y);
-        let (x, y) = (x as f32, y as f32);
-        match self.cursor.shown() {
-            CursorImageStatus::Hidden => {}
-            CursorImageStatus::Named(icon) => {
-                let Some(s) = self.cursor.shape(icon, self.heads[head].scale) else { return };
-                // Zoomed, between the pixels: the picture goes with it, and
-                // a step of a pixel would show as a step of many.
-                let at = [x - s.hot.0, y - s.hot.1];
-                let at = if self.heads[head].zoom.is_on() { at } else { at.map(f32::round) };
-                list.split();
-                list.push_image(Image {
-                    key: s.key,
-                    pixels: s.pixels.clone(),
-                    width: s.texture.0.max(1),
-                    height: s.texture.1.max(1),
-                    origin: at,
-                    size: [s.drawn.0, s.drawn.1],
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    radius: 0.0,
-                    alpha: 1.0,
-                    clip: Rect::NO_CLIP,
-                    fade: [0.0; 4],
-                    transform: Rect::IDENTITY,
-                    filter: Image::NO_FILTER,
-                    mask: None,
-                    blend: 0,
-                });
-            }
-            CursorImageStatus::Surface(surface) => {
-                let hot = with_states(&surface, |st| st.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot)).unwrap_or_default();
-                list.split();
-                for p in &self.cursor.parts {
-                    crate::popups::push_part(list, p, (x - hot.x as f32, y - hot.y as f32));
-                }
-            }
+        let named = matches!(self.cursor.shown(), CursorImageStatus::Named(_));
+        let pictures = self.cursor.pictures(self.heads[head].scale, 1.0);
+        if !pictures.is_empty() {
+            list.split();
         }
+        for mut p in pictures {
+            p.origin = [x as f32 + p.origin[0], y as f32 + p.origin[1]];
+            if named {
+                p.origin = p.origin.map(f32::round);
+            }
+            list.push_image(p);
+        }
+    }
+
+    /// The pointer over a zoomed head (`part` of it shown), in its pixels:
+    /// grown with what it points at, but made at the size it is seen, not
+    /// its picture's pixels grown.
+    pub(crate) fn cursor_above(&mut self, head: usize, part: [f32; 4]) -> Vec<Image> {
+        let (x, y) = self.pointer_position();
+        let h = &self.heads[head];
+        let (x, y) = h.local(x, y);
+        let [x0, y0, x1, _] = part.map(f64::from);
+        let (w, ht) = (f64::from(h.size.0), f64::from(h.size.1));
+        let scale = h.scale;
+        let times = 1.0 / (x1 - x0).max(1e-3);
+        let at = ((x / w - x0) * times * w * scale, (y / ht - y0) * times * ht * scale);
+        let k = (times * scale) as f32;
+        let mut pictures = self.cursor.pictures(scale, times);
+        for p in &mut pictures {
+            p.origin = [(at.0 as f32 + p.origin[0] * k).round(), (at.1 as f32 + p.origin[1] * k).round()];
+            p.size = p.size.map(|v| v * k);
+        }
+        pictures
     }
 
     /// A commit of the client's cursor surface: its picture taken. False
@@ -334,7 +436,7 @@ impl App {
                 let s = self.cursor.shape(icon, scale)?;
                 // The hotspot in the picture's own pixels.
                 let k = (s.texture.0 as f32 / s.drawn.0.max(1.0), s.texture.1 as f32 / s.drawn.1.max(1.0));
-                Some((s.texture, ((s.hot.0 * k.0).round() as i32, (s.hot.1 * k.1).round() as i32), s.pixels.clone()))
+                Some((s.texture, ((s.hot.0 * k.0).round() as i32, (s.hot.1 * k.1).round() as i32), Arc::new(straight(&s.pixels))))
             }
             CursorImageStatus::Surface(surface) => {
                 let keys: Vec<u64> = self.cursor.parts.iter().map(|p| p.key).collect();

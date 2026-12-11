@@ -4395,6 +4395,48 @@ fn a_zoomed_monitor_shows_the_part_around_the_pointer() {
     assert!(whole.pixels().zip(out.pixels()).all(|(a, b)| alike(*a, *b)), "out, as it was");
 }
 
+/// The pointer on a zoomed monitor is made at the size it is seen: from the
+/// theme's own drawing where it has one, its edges as sharp as without the
+/// zoom, not its picture's pixels grown.
+#[test]
+fn the_pointer_on_a_zoomed_monitor_is_sharp() {
+    let icons = std::env::temp_dir().join(format!("stroma-drawn-cursor-{}", std::process::id()));
+    let (pictures, drawing) = (icons.join("stroma-drawn/cursors"), icons.join("stroma-drawn/cursors_scalable/default"));
+    std::fs::create_dir_all(&pictures).unwrap();
+    std::fs::create_dir_all(&drawing).unwrap();
+    // The picture: 24 blue pixels a side. The drawing: red, the left half
+    // of it.
+    let mut file = Vec::new();
+    for v in [0x7275_6358u32, 16, 0x1_0000, 1, 0xfffd_0002, 24, 28, 36, 0xfffd_0002, 24, 1, 24, 24, 0, 0, 0] {
+        file.extend_from_slice(&v.to_le_bytes());
+    }
+    for _ in 0..24 * 24 {
+        file.extend_from_slice(&0xff00_00ffu32.to_le_bytes());
+    }
+    std::fs::write(pictures.join("default"), &file).unwrap();
+    std::fs::write(drawing.join("metadata.json"), r#"[{"filename": "default.svg", "hotspot_x": 0, "hotspot_y": 0, "nominal_size": 24}]"#).unwrap();
+    std::fs::write(drawing.join("default.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="12" height="24" fill="#ff0000"/></svg>"##).unwrap();
+    CONFIG.with(|c| *c.borrow_mut() = Some("[input.cursor]\ntheme = \"stroma-drawn\"\nsize = 24\n\n[background]\ncolour = \"#000000\"\n".into()));
+    let s = Stroma::start_with(&[("XCURSOR_PATH", icons.as_os_str()), ("STROMA_HEADLESS_INTO", "1".as_ref())]);
+    let shown = || {
+        let path = s.dir.join("zoomed.png");
+        s.ask(Request::ScreenshotOf { path: path.to_string_lossy().into_owned(), monitor: "STROMA-1".to_owned() });
+        image::open(path).unwrap().to_rgb8()
+    };
+    s.input(Input::Motion { x: 300.0, y: 300.0 });
+    s.settle();
+    assert_eq!(shown().get_pixel(318, 310).0, [0, 0, 255], "the picture, at its own size: {}", s.log());
+    s.act(Action::ZoomTo(800, None));
+    s.settle();
+    let zoomed = shown();
+    let _ = std::fs::remove_dir_all(&icons);
+    // Eight times larger, from where the pointer is: 96 red pixels.
+    let row: Vec<[u8; 3]> = (300..500).map(|x| zoomed.get_pixel(x, 340).0).collect();
+    let red = row.iter().filter(|p| **p == [255, 0, 0]).count();
+    let between = row.iter().filter(|p| **p != [255, 0, 0] && **p != [0, 0, 0]).count();
+    assert!(red.abs_diff(96) <= 2 && between <= 2, "{red} red, {between} between: {}", s.log());
+}
+
 /// A finger on a zoomed monitor touches what it sees under it.
 #[test]
 fn a_finger_on_a_zoomed_monitor_touches_what_it_sees() {

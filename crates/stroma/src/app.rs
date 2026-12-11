@@ -2567,19 +2567,21 @@ impl App {
     /// and of its layer surfaces, the pointer if it is on it.
     pub fn composed(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         let scale = self.heads[head].scale as f32;
-        self.composed_logical(head, cursor).scaled(scale)
+        self.composed_logical(head, cursor, true).scaled(scale)
     }
 
     /// A head's frame in logical units, as the layout has it: `composed`
-    /// grows it to the head's pixels.
-    fn composed_logical(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
+    /// grows it to the head's pixels. `ramps`: with the gamma ramps over it.
+    pub(crate) fn composed_logical(&mut self, head: usize, cursor: bool, ramps: bool) -> genoma_render::DrawList {
         use smithay::wayland::shell::wlr_layer::Layer;
         if self.lock.is_locked() {
             let mut list = self.locked_frame(head);
             if cursor {
                 self.draw_cursor(&mut list, head);
             }
-            self.draw_gamma(&mut list, head);
+            if ramps {
+                self.draw_gamma(&mut list, head);
+            }
             return list;
         }
         // Arriving from the greeter (crate::arrival): black, the wallpaper
@@ -2646,7 +2648,9 @@ impl App {
         if cursor {
             self.draw_cursor(&mut list, head);
         }
-        self.draw_gamma(&mut list, head);
+        if ramps {
+            self.draw_gamma(&mut list, head);
+        }
         list
     }
 
@@ -2908,13 +2912,12 @@ impl App {
     fn draw_head(&mut self, head: usize, now: Instant) {
         let cursor = !self.cursor_on_planes;
         let started = Instant::now();
-        let list = self.composed(head, cursor);
+        let list = self.seen(head, cursor);
         let pace = &mut self.heads[head].pace;
         pace.compose = pace.compose.max(started.elapsed());
         // Onto the panel as it stands: composed upright, turned there.
         let mut list = list;
         list.turn = self.heads[head].turn();
-        list.part = self.zoom_part(head);
         // A fullscreen window alone on it: its buffer shown straight.
         if self.scan_out(head, &list) {
             return;

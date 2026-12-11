@@ -911,7 +911,10 @@ screen does without a tone-mapping pass of their own.
   `zoom 1|-1` (a notch, ×1.2, to ×20), `zoom-to PERCENT [MONITOR]`,
   `toggle-zoom`; Mod+Ctrl+Shift+wheel and +middle button; the event stream
   says `zoom`. What OBS casts is zoomed, a screenshot is not. Bioma's
-  utility cell has a Zoom choice with a slider. Left: pinching.
+  utility cell has a Zoom choice with a slider. The pointer is drawn over
+  the part, at the screen's own pixels, as large as before but sharp: from
+  the theme's drawing (`cursors_scalable`, KWin's SVG cursors, which Bioma's
+  themes carry), else from its largest picture. Left: pinching.
 
 ### 7. Stroma's layouts — 4 weeks
 

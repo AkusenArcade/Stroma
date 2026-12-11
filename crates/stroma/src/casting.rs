@@ -345,8 +345,7 @@ impl App {
         let wanted: Vec<usize> = (0..self.casting.casts.len()).filter(|&i| self.casting.casts[i].source == Source::Monitor(name.clone()) && self.casting.casts[i].wants_frame(now)).collect();
         for i in wanted {
             let cursor = self.casting.casts[i].cursor;
-            let mut list = self.composed(head, cursor);
-            list.part = self.zoom_part(head);
+            let list = self.seen(head, cursor);
             let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
             self.point_cast(i);
             self.casting.casts[i].draw(&self.renderer, list, &events, now);

@@ -12,6 +12,8 @@
 
 use std::time::Instant;
 
+use genoma_render::DrawList;
+
 use crate::{App, overview::spring};
 
 /// How much a notch of the wheel, or a key, zooms: KWin's.
@@ -116,9 +118,29 @@ impl App {
         }
         // Out: the pointer back on its plane.
         if out {
+            let scales: Vec<f64> = self.heads.iter().map(|h| h.scale).collect();
+            if !self.heads.iter().any(|h| h.zoom.is_on()) {
+                self.cursor.let_go_grown(&scales);
+            }
             self.place_cursor();
         }
         moving
+    }
+
+    /// A head's frame as its monitor shows it: the part its zoom shows,
+    /// the pointer and the ramps over it, at the screen's own pixels.
+    pub(crate) fn seen(&mut self, head: usize, cursor: bool) -> DrawList {
+        let Some(part) = self.zoom_part(head) else { return self.composed(head, cursor) };
+        let scale = self.heads[head].scale as f32;
+        let mut list = self.composed_logical(head, false, false).scaled(scale);
+        list.part = Some(part);
+        if cursor {
+            list.above = self.cursor_above(head, part);
+        }
+        let mut ramps = DrawList::default();
+        self.draw_gamma(&mut ramps, head);
+        list.above.append(&mut ramps.scaled(scale).images);
+        list
     }
 
     /// The part of a monitor its frame shows, the pointer's place on it
