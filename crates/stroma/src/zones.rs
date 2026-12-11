@@ -279,7 +279,7 @@ impl App {
         let room = self.space.active_room(monitor)?;
         let view = self.view(head);
         let p = Point { x: lx + view.x, y: ly + view.y };
-        let found = self.space.borders(room).into_iter().filter(|b| b.moves).find_map(|b| {
+        let found = self.space.borders(room).into_iter().find_map(|b| {
             let (off, along, from, len) = match b.axis {
                 Axis::Horizontal => (p.x - b.line.x, p.y, b.line.y, b.line.h),
                 Axis::Vertical => (p.y - b.line.y, p.x, b.line.x, b.line.w),

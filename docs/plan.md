@@ -1007,8 +1007,9 @@ saved as a preset and applied to a room.
     next takes it.
   - A window scrolled past its zone is cut there, drawn and pressed, in the
     overview too. Fullscreen in a divided room is while it has the focus.
-  - The lines between zones show at rest, and are dragged, but beside an
-    exact zone. The session's restore brings a room's preset back.
+  - The lines between zones show at rest, and are dragged; beside an
+    exact zone the zone stays exact, at the pixels it is dragged to
+    (Akusen, 2026-12-11: Stage's lines did not move). The session's restore brings a room's preset back.
   - **Saved by name**: `save-preset NAME` keeps a room's division as it is
     now (lines dragged, layouts changed) in `presets.toml` beside the
     config, which includes it. Bioma's STROMA page draws the presets, gives

@@ -73,8 +73,6 @@ pub struct Border {
     pub line: Rect,
     /// Where its two parts begin and end along the axis.
     span: (f64, f64),
-    /// Both sides are shares: a hand can move it.
-    pub moves: bool,
 }
 
 /// Of its room, how wide a rack is.
@@ -84,8 +82,8 @@ const RACK: f64 = 0.28;
 const LEAST: f64 = 0.1;
 
 /// Who hears of a line as a split is laid out: the split's path, the part
-/// it ends, the axis, the line, its span, whether a hand can move it.
-type Lines<'a> = &'a mut dyn FnMut(&[usize], usize, Axis, Rect, (f64, f64), bool);
+/// it ends, the axis, the line, its span.
+type Lines<'a> = &'a mut dyn FnMut(&[usize], usize, Axis, Rect, (f64, f64));
 
 impl Part {
     /// Each zone's area inside `area`, in order; the lines between, as
@@ -105,14 +103,13 @@ impl Part {
             path.push(i);
             part.lay(axis.rect(area, at, lens[i], 0.0, across), gap, scale, path, areas, lines);
             path.pop();
-            if let Some((next, _)) = parts.get(i + 1) {
+            if i + 1 < parts.len() {
                 let line = axis.rect(area, at + lens[i], 0.0, 0.0, across);
                 let start = match axis {
                     Axis::Horizontal => area.x,
                     Axis::Vertical => area.y,
                 };
-                let moves = matches!((parts[i].0, next), (Length::Share(_), Length::Share(_)));
-                lines(path, i, axis, line, (start + at, start + at + lens[i] + lens[i + 1]), moves);
+                lines(path, i, axis, line, (start + at, start + at + lens[i] + lens[i + 1]));
             }
             at += lens[i];
         }
@@ -180,7 +177,7 @@ impl Room {
     /// The zones' areas inside `area`.
     pub(crate) fn zone_areas(&self, area: Rect, gap: f64, scale: f64) -> Vec<Rect> {
         let mut out = Vec::with_capacity(self.zones.len());
-        self.part.lay(area, gap, scale, &mut Vec::new(), &mut out, &mut |_, _, _, _, _, _| {});
+        self.part.lay(area, gap, scale, &mut Vec::new(), &mut out, &mut |_, _, _, _, _| {});
         out
     }
 
@@ -476,24 +473,38 @@ impl Space {
     pub fn borders(&self, room: RoomId) -> Vec<Border> {
         let (Some(area), Some(r)) = (self.work_area(room), self.rooms.get(&room)) else { return Vec::new() };
         let mut out = Vec::new();
-        r.part.lay(area, self.settings.gap, self.scale_of(room), &mut Vec::new(), &mut Vec::new(), &mut |path, part, axis, line, span, moves| {
-            out.push(Border { room, path: path.to_vec(), part, axis, line, span, moves });
+        r.part.lay(area, self.settings.gap, self.scale_of(room), &mut Vec::new(), &mut Vec::new(), &mut |path, part, axis, line, span| {
+            out.push(Border { room, path: path.to_vec(), part, axis, line, span });
         });
         out
     }
 
     /// A border moved to `at` along its axis, on the plane: its two sides
-    /// share what they had.
+    /// share what they had. An exact side stays exact, at the whole pixels
+    /// it is now (Akusen, 2026-12-11: Stage's lines could not be moved).
     pub fn move_border(&mut self, border: &Border, at: f64) {
         let (start, end) = border.span;
-        let k = ((at - start) / (end - start).max(1.0)).clamp(LEAST, 1.0 - LEAST);
+        let span = (end - start).max(1.0);
+        let k = ((at - start) / span).clamp(LEAST, 1.0 - LEAST);
+        let (gap, scale) = (self.settings.gap, self.scale_of(border.room).max(0.1));
+        // A zone this long, as `lengths` measures an exact one.
+        let pixels = |len: f64| ((len - 2.0 * gap) * scale).round().max(1.0);
         let Some(r) = self.rooms.get_mut(&border.room) else { return };
         let Some(parts) = r.part.split_at(&border.path) else { return };
         let i = border.part;
-        if let (Some((Length::Share(a), _)), Some((Length::Share(b), _))) = (parts.get(i).cloned(), parts.get(i + 1).cloned()) {
-            let sum = a + b;
-            parts[i].0 = Length::Share(sum * k);
-            parts[i + 1].0 = Length::Share(sum * (1.0 - k));
+        let (Some(a), Some(b)) = (parts.get(i).map(|p| p.0), parts.get(i + 1).map(|p| p.0)) else { return };
+        match (a, b) {
+            (Length::Share(a), Length::Share(b)) => {
+                parts[i].0 = Length::Share((a + b) * k);
+                parts[i + 1].0 = Length::Share((a + b) * (1.0 - k));
+            }
+            (Length::Exact(_), Length::Share(_)) => parts[i].0 = Length::Exact(pixels(span * k)),
+            (Length::Share(_), Length::Exact(_)) => parts[i + 1].0 = Length::Exact(pixels(span * (1.0 - k))),
+            (Length::Exact(a), Length::Exact(b)) => {
+                let first = pixels(span * k);
+                parts[i].0 = Length::Exact(first);
+                parts[i + 1].0 = Length::Exact((a + b - first).max(1.0));
+            }
         }
         for zone in 0..self.rooms[&border.room].zones.len() {
             self.keep_zone_in_view(border.room, zone);
@@ -776,6 +787,17 @@ mod tests {
         };
         s.set_room_preset(room, Some(&stage));
         assert_eq!(rect(&s, 1), Rect::new(10.0, 10.0, 960.0, 480.0));
+        // Its lines moved, it stays exact at the pixels it is moved to.
+        let lines = s.borders(room);
+        assert_eq!(lines.len(), 2);
+        let under = lines.iter().find(|b| b.axis == Axis::Vertical).unwrap().clone();
+        s.move_border(&under, 400.0);
+        assert_eq!(rect(&s, 1), Rect::new(10.0, 10.0, 960.0, 380.0));
+        let beside = s.borders(room).into_iter().find(|b| b.axis == Axis::Horizontal).unwrap();
+        s.move_border(&beside, 880.0);
+        assert_eq!(rect(&s, 1), Rect::new(10.0, 10.0, 860.0, 380.0));
+        assert!(matches!(s.name_preset(room, "kept").unwrap().whole, Plan::Split { ref parts, .. } if parts[0].0 == Length::Exact(860.0)));
+        s.set_room_preset(room, Some(&stage));
         // Its pixels, not the logical units.
         s.set_monitor_scale(m, 1.5);
         assert_eq!((rect(&s, 1).w, rect(&s, 1).h), (640.0, 320.0));
@@ -850,7 +872,7 @@ mod tests {
         let (mut s, _, room) = space(1);
         s.set_room_preset(room, Some(&beside()));
         let b = s.borders(room);
-        assert_eq!((b.len(), b[0].line, b[0].moves), (1, Rect::new(800.0, 0.0, 0.0, 600.0), true));
+        assert_eq!((b.len(), b[0].line), (1, Rect::new(800.0, 0.0, 0.0, 600.0)));
         s.move_border(&b[0], 600.0);
         assert_eq!(s.zone_areas(room)[0].w, 600.0);
         s.move_border(&b[0], -50.0);
