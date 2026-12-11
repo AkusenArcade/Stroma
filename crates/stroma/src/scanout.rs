@@ -30,6 +30,9 @@ pub fn sole_picture(list: &DrawList, size: (u32, u32)) -> Result<&Image, &'stati
     if list.part.is_some() {
         return Err("the screen is zoomed");
     }
+    if list.recolour.is_some() {
+        return Err("the screen's colours are filtered");
+    }
     let (w, h) = (size.0 as f32, size.1 as f32);
     let on_screen = |origin: [f32; 2], extent: [f32; 2], clip: [f32; 4], transform: &[[f32; 4]; 4]| {
         if *transform != Rect::IDENTITY {

@@ -8,11 +8,11 @@ proposed**, the last column being when each is done.
 | What | What it is | Where it would be done | Days | When |
 |---|---|---|---|---|
 | Native zoom | The screen magnified around the pointer | Stroma (crate::zoom) | done | done |
-| Reduced motion | No motion where nothing is followed by hand | Stroma has `[timing] speed = 0`; a switch in Bioma for its own and Stroma's, told to programs (`enable-animations`) | 1 | phase 6 |
-| Sticky keys | Modifiers pressed one after the other, not together | Stroma, before the binds | 1 | phase 6 |
-| Slow and bounce keys | A key held a moment before it counts; a tremor's second press left out | Stroma, with sticky keys | 0.5 | phase 6 |
-| Colour filters | For the three kinds of colour blindness; grey; inverted | Genoma's last pass over a screen, as the zoom's is; no direct scanout while on | 1 | phase 6 |
-| Pointer found | The pointer grown while it is shaken, or a key held | Stroma, from the theme's drawings | 0.5 | phase 6 |
+| Reduced motion | No motion where nothing is followed by hand | Stroma's `[accessibility] reduced-motion` (over `[timing]` and the shell's timing; X11 programs told); a switch in Bioma for its own, Stroma's and the programs' (`enable-animations`) | 1 | done in Stroma |
+| Sticky keys | Modifiers pressed one after the other, not together | Stroma, before the binds (crate::access): `sticky-keys`; which are kept is in the event stream's `keyboard` | 1 | done |
+| Slow and bounce keys | A key held a moment before it counts; a tremor's second press left out | Stroma, with sticky keys: `slow-keys`, `bounce-keys`, milliseconds | 0.5 | done |
+| Colour filters | For the three kinds of colour blindness; grey; inverted | Genoma's last pass over a screen (`DrawList::recolour`), after the zoom's: `colour-filter`; no direct scanout while on, the pointer drawn with the frame; casts and screenshots as they are | 1 | done |
+| Pointer found | The pointer grown while it is shaken, or a key held | Stroma (crate::found), from the theme's drawings: `find-pointer`, on unless said otherwise, and the action `find-pointer` | 0.5 | done |
 | The zoom follows the typing | The part shown goes to the text cursor, not only to the pointer | Stroma, from text-input's rectangle | 0.5 | after v1 |
 | Mouse keys | The keypad moves and presses the pointer | Stroma | 0.5 | after v1 |
 | Dwell click | The pointer held still clicks | Stroma | 0.5 | after v1 |

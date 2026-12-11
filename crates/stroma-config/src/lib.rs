@@ -32,6 +32,7 @@ pub struct Config {
     pub session: Session,
     pub background: Background,
     pub timing: Timing,
+    pub accessibility: Accessibility,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -404,6 +405,48 @@ impl Default for Timing {
         // Bioma's open and close.
         Timing { speed: 1.0, window_open: 250, window_close: 150 }
     }
+}
+
+/// Helps for eyes and hands (docs/accessibility.md), none of them on at
+/// first but the pointer found by shaking it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Accessibility {
+    /// Nothing moves on its own: what follows a hand does still. Over
+    /// `[timing]` and a shell's.
+    pub reduced_motion: bool,
+    /// Every colour on the screens changed (not in casts or screenshots).
+    pub colour_filter: ColourFilter,
+    /// The pointer grown while it is shaken.
+    pub find_pointer: bool,
+    /// A modifier tapped stays held for the next key, tapped twice until
+    /// it is tapped again.
+    pub sticky_keys: bool,
+    /// How long a key is held before it counts, milliseconds; 0, at once.
+    pub slow_keys: u32,
+    /// How soon after it is let go a key pressed again is left out,
+    /// milliseconds; 0, never.
+    pub bounce_keys: u32,
+}
+
+impl Default for Accessibility {
+    fn default() -> Accessibility {
+        Accessibility { reduced_motion: false, colour_filter: ColourFilter::None, find_pointer: true, sticky_keys: false, slow_keys: 0, bounce_keys: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColourFilter {
+    #[default]
+    None,
+    /// Colours confused by who sees no red, no green or no blue told apart.
+    Protanopia,
+    Deuteranopia,
+    Tritanopia,
+    #[serde(alias = "gray")]
+    Grey,
+    Inverted,
 }
 
 /// What a screen shows under everything, where no shell draws a wallpaper

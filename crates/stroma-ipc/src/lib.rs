@@ -28,6 +28,7 @@ pub const PICKABLE: &[&str] = &[
     "zoom 1",
     "zoom -1",
     "toggle-zoom",
+    "find-pointer",
     "toggle-scratchpad",
     "send-to-scratchpad",
     "center-column",
@@ -158,6 +159,8 @@ pub enum Action {
     ZoomTo(u32, Option<String>),
     /// The pointer's monitor out when zoomed, else as far in as the last time.
     ToggleZoom,
+    /// The pointer grown for a moment, to be seen.
+    FindPointer,
     /// The scratchpad shown over the monitor the pointer is on, or hidden.
     ToggleScratchpad,
     /// The targets into the scratchpad, or out of it to the room shown.
@@ -199,6 +202,7 @@ impl Action {
             Action::Zoom(_) => "zoom",
             Action::ZoomTo(..) => "zoom-to",
             Action::ToggleZoom => "toggle-zoom",
+            Action::FindPointer => "find-pointer",
             Action::ToggleScratchpad => "toggle-scratchpad",
             Action::SendToScratchpad => "send-to-scratchpad",
             Action::CycleWidth => "cycle-width",
@@ -310,6 +314,7 @@ impl FromStr for Action {
                 }
             }
             "toggle-zoom" => none(Action::ToggleZoom),
+            "find-pointer" => none(Action::FindPointer),
             "toggle-scratchpad" => none(Action::ToggleScratchpad),
             "send-to-scratchpad" => none(Action::SendToScratchpad),
             "cycle-width" => none(Action::CycleWidth),
@@ -606,6 +611,12 @@ pub struct Room {
 pub struct Keyboard {
     pub layouts: Vec<String>,
     pub current: usize,
+    /// Sticky keys' modifiers (shift, ctrl, alt, super, altgr, level5),
+    /// kept for the next key, and until they are tapped again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub latched: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<String>,
 }
 
 /// A line of the event stream: one thing, whole, as it is now.

@@ -23,6 +23,7 @@ use stroma_config::{Action, Bind, Keeper, mods};
 use stroma_ipc::{Answer, Input, Recorded, Reply, Request};
 use stroma_space::{Point, Rect, Size, Space, WindowId};
 
+use crate::access::Pressed;
 use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
 
 /// A window in the scene: the box it is placed and faded by, the capsule
@@ -257,6 +258,10 @@ pub struct App {
     pub colour: crate::colour::Colour,
     pub output_management: crate::output_management::OutputManagement,
     pub cursor: crate::cursor::Cursor,
+    /// The pointer grown to be found (crate::found).
+    pub(crate) found: crate::found::Found,
+    /// The modifiers kept, the keys held back (crate::access).
+    pub(crate) keys_kept: crate::access::Keys,
     pub gamma: crate::gamma::Gamma,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     pub workspaces: crate::workspaces::Workspaces,
@@ -376,7 +381,7 @@ impl App {
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
         let mut motion = Motion::default();
-        motion.configured(&c.timing);
+        motion.configured(&c.timing, c.accessibility.reduced_motion);
         let lock = crate::lock::Lock::new(&server.handle);
         let effects = crate::effects::Effects::new(&server.handle);
         let colour = crate::colour::Colour::new(&server.handle);
@@ -459,6 +464,8 @@ impl App {
             colour,
             output_management: Default::default(),
             cursor,
+            found: Default::default(),
+            keys_kept: Default::default(),
             gamma: Default::default(),
             foreign_toplevels: Default::default(),
             workspaces: Default::default(),
@@ -584,7 +591,16 @@ impl App {
         self.bind_keys();
         self.apply_numlock();
         self.apply_background();
-        self.motion.configured(&c.timing);
+        self.motion.configured(&c.timing, c.accessibility.reduced_motion);
+        if !c.accessibility.sticky_keys {
+            self.let_kept_go();
+        }
+        // A colour filter comes or goes, and the pointer's plane with it.
+        if !self.heads.is_empty() {
+            self.place_cursor();
+        }
+        self.layers_dirty = true;
+        self.backend.redraw();
         if let Backend::Tty(t) = &mut self.backend {
             t.set_up_devices(&c.input);
         }
@@ -1541,23 +1557,53 @@ impl App {
             }
             Input::Button { button, pressed } => {
                 let (x, y) = self.pointer;
+                if pressed {
+                    self.kept_for(Pressed::Button(button));
+                }
                 self.pointer_button(x, y, button, pressed, time);
+                if !pressed {
+                    self.kept_until(Pressed::Button(button));
+                }
             }
             Input::Key { code, pressed } => self.key(code, pressed, time),
-            Input::Axis { dy, steps } => self.pointer_axis(dy, steps, time),
-            Input::HAxis { dx, steps } => self.pointer_haxis(dx, steps, time),
-            Input::TouchDown { slot, x, y } => self.touch_down(slot, x, y, time),
+            Input::Axis { dy, steps } => {
+                self.pointer_axis(dy, steps, time);
+                self.kept_for_a_scroll(true);
+            }
+            Input::HAxis { dx, steps } => {
+                self.pointer_haxis(dx, steps, time);
+                self.kept_for_a_scroll(true);
+            }
+            Input::TouchDown { slot, x, y } => {
+                self.kept_for(Pressed::Finger);
+                self.touch_down(slot, x, y, time);
+            }
             Input::TouchMotion { slot, x, y } => self.touch_motion(slot, x, y, time),
-            Input::TouchUp { slot } => self.touch_up(slot, time),
+            Input::TouchUp { slot } => {
+                self.touch_up(slot, time);
+                if !self.fingers.any() {
+                    self.kept_until(Pressed::Finger);
+                }
+            }
             Input::TouchFrame => self.touch_frame(),
             Input::TouchCancel => self.touch_cancel(),
-            Input::Scroll { dx, dy } => self.finger_scroll(dx, dy, time),
+            Input::Scroll { dx, dy } => {
+                self.finger_scroll(dx, dy, time);
+                // Over once the fingers have lifted.
+                self.kept_for_a_scroll(dx.is_none_or(|d| d == 0.0) && dy.is_none_or(|d| d == 0.0));
+            }
             Input::SwipeBegin { fingers } => self.swipe_begin(fingers),
             Input::SwipeUpdate { dx, dy, ux, uy } => self.swipe_update((dx, dy), (ux, uy)),
-            Input::SwipeEnd { cancelled } => self.swipe_end(cancelled),
+            Input::SwipeEnd { cancelled } => {
+                self.swipe_end(cancelled);
+                self.kept_for_a_scroll(true);
+            }
             Input::PinchBegin { fingers } => self.pad_pinch_begin(fingers),
             Input::PinchUpdate { dx, dy, scale, rotation } => self.pad_pinch_update((dx, dy), scale, rotation),
-            Input::PinchEnd { cancelled } => self.pad_pinch_end(cancelled),
+            Input::PinchEnd { cancelled } => {
+                self.pad_pinch_end(cancelled);
+                self.kept_for_a_scroll(true);
+            }
             Input::HoldBegin { fingers } => self.hold_begin(fingers),
             Input::HoldEnd { cancelled } => self.hold_end(cancelled),
             Input::Tap { fingers } => self.pad_tap(fingers),
@@ -1580,7 +1626,8 @@ impl App {
         self.pointer
     }
 
-    pub fn key(&mut self, code: u32, pressed: bool, time: u32) {
+    /// What a key does: a bind's action, the overview's, or the program's.
+    pub(crate) fn key_does(&mut self, code: u32, pressed: bool, time: u32) {
         self.keymap_back();
         let Some(k) = self.server.seat.get_keyboard() else { return };
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
@@ -1686,6 +1733,9 @@ impl App {
             }
             self.arrange();
             return;
+        }
+        if from != (x, y) {
+            self.pointer_shaken(x, y);
         }
         // The pointer is Stroma's to draw: it moved, its cursor plane goes
         // with it, or else a frame shows it; a drag's picture is always the
@@ -2271,6 +2321,7 @@ impl App {
                 }
             }
             Action::ToggleZoom => self.toggle_zoom(),
+            Action::FindPointer => self.find_pointer(),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::SendToScratchpad => {
                 // Into a hidden scratchpad: the window travels to the edge
@@ -2618,10 +2669,11 @@ impl App {
     }
 
     pub fn keyboard_record(&mut self) -> stroma_ipc::Keyboard {
-        let Some(k) = self.server.seat.get_keyboard() else { return stroma_ipc::Keyboard { layouts: Vec::new(), current: 0 } };
+        let (latched, locked) = self.kept_names();
+        let Some(k) = self.server.seat.get_keyboard() else { return stroma_ipc::Keyboard { layouts: Vec::new(), current: 0, latched, locked } };
         k.with_xkb_state(self, |c| {
             let xkb = c.xkb().lock().unwrap();
-            stroma_ipc::Keyboard { layouts: xkb.layouts().map(|l| xkb.layout_name(l).to_owned()).collect(), current: xkb.active_layout().0 as usize }
+            stroma_ipc::Keyboard { layouts: xkb.layouts().map(|l| xkb.layout_name(l).to_owned()).collect(), current: xkb.active_layout().0 as usize, latched: latched.clone(), locked: locked.clone() }
         })
     }
 
@@ -2985,6 +3037,7 @@ impl App {
         // Onto the panel as it stands: composed upright, turned there.
         let mut list = list;
         list.turn = self.heads[head].turn();
+        list.recolour = crate::access::recolour(self.config.config().accessibility.colour_filter);
         // A fullscreen window alone on it: its buffer shown straight.
         if self.scan_out(head, &list) {
             return;
@@ -3040,6 +3093,7 @@ impl App {
         let lens_moving = self.step_overview(now);
         motion.moving |= lens_moving;
         motion.moving |= self.step_zoom(now);
+        motion.moving |= self.step_found(now);
         // Changed for every head: Stroma's own scene, the feed, what is
         // not one surface's. Changed for some: the surfaces touched.
         let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;
@@ -3223,6 +3277,10 @@ pub struct Motion {
     /// The entries a shell has told (open, close, move): the config's
     /// `[timing]` no longer sets them.
     told: [bool; 3],
+    /// The three as they are when motion is not reduced.
+    whole: [Timing; 3],
+    /// Nothing moves on its own (`[accessibility] reduced-motion`).
+    reduced: bool,
 }
 
 impl Default for Motion {
@@ -3231,7 +3289,8 @@ impl Default for Motion {
         // Bioma's open_flat (a large form does not overshoot) and close.
         let (flat, close) = ([0.2, 0.9, 0.3, 1.0], [0.5, 0.0, 0.9, 0.5]);
         let spring = Spring { stiffness: 800.0, damping: 2.0 * 800f64.sqrt(), mass: 1.0 };
-        Motion { open: t(250.0, flat), close: t(150.0, close), moving: Timing { spring: Some(spring), ..t(0.0, flat) }, told: [false; 3] }
+        let (open, close, moving) = (t(250.0, flat), t(150.0, close), Timing { spring: Some(spring), ..t(0.0, flat) });
+        Motion { open, close, moving, told: [false; 3], whole: [open, close, moving], reduced: false }
     }
 }
 
@@ -3239,7 +3298,7 @@ impl Motion {
     /// The config's `[timing]`, for the entries no shell has told: a
     /// session without Bioma sets its motion there. `STROMA_SLOW=N` (a
     /// debugging aid) makes every motion N times slower on top.
-    pub fn configured(&mut self, c: &stroma_config::Timing) {
+    pub fn configured(&mut self, c: &stroma_config::Timing, reduced: bool) {
         let base = Motion::default();
         let speed = c.speed.max(0.0);
         let scaled = |mut t: Timing, ms: Option<u32>| {
@@ -3255,14 +3314,22 @@ impl Motion {
             slow(t)
         };
         if !self.told[0] {
-            self.open = scaled(base.open, Some(c.window_open));
+            self.whole[0] = scaled(base.open, Some(c.window_open));
         }
         if !self.told[1] {
-            self.close = scaled(base.close, Some(c.window_close));
+            self.whole[1] = scaled(base.close, Some(c.window_close));
         }
         if !self.told[2] {
-            self.moving = scaled(base.moving, None);
+            self.whole[2] = scaled(base.moving, None);
         }
+        self.reduced = reduced;
+        self.settle();
+    }
+
+    /// The three as they are to be: none at all when motion is reduced.
+    fn settle(&mut self) {
+        let still = |t: Timing| if self.reduced { Timing { duration: 0.0, delay: 0.0, spring: None, ..t } } else { t };
+        [self.open, self.close, self.moving] = self.whole.map(still);
     }
 
     /// An entry the shell told (`timing` in stroma-scene-v1).
@@ -3270,11 +3337,12 @@ impl Motion {
         let spring = (stiffness > 0.0).then_some(Spring { stiffness, damping, mass: if mass > 0.0 { mass } else { 1.0 } });
         let t = Timing { duration: f64::from(ms) / 1000.0, curve: Curve { x1, y1, x2, y2 }, delay: 0.0, spring };
         match name {
-            "window_open" => (self.open, self.told[0]) = (slow(t), true),
-            "window_close" => (self.close, self.told[1]) = (slow(t), true),
-            "window_move" => (self.moving, self.told[2]) = (slow(t), true),
+            "window_open" => (self.whole[0], self.told[0]) = (slow(t), true),
+            "window_close" => (self.whole[1], self.told[1]) = (slow(t), true),
+            "window_move" => (self.whole[2], self.told[2]) = (slow(t), true),
             _ => return,
         }
+        self.settle();
         match spring {
             Some(s) => log::info!("timing: {name} a spring ({} / {:.1}), as the shell says", s.stiffness, s.damping),
             None => log::info!("timing: {name} {ms} ms, as the shell says"),
@@ -3374,16 +3442,24 @@ mod motion_tests {
     fn the_configs_timing_yields_to_the_shells() {
         let c = |speed: f64| stroma_config::Timing { speed, window_open: 300, window_close: 100 };
         let mut m = Motion::default();
-        m.configured(&c(2.0));
+        m.configured(&c(2.0), false);
         assert!((m.open.duration - 0.6).abs() < 1e-9 && (m.close.duration - 0.2).abs() < 1e-9);
         let base = Motion::default().moving.spring.unwrap();
         assert!((m.moving.spring.unwrap().stiffness - base.stiffness / 4.0).abs() < 1e-9, "a spring twice as slow");
         m.told("window_open", 400, [0.2, 0.9, 0.3, 1.0], [0.0; 3]);
-        m.configured(&c(1.0));
+        m.configured(&c(1.0), false);
         assert!((m.open.duration - 0.4).abs() < 1e-9, "the shell's stays");
         assert!((m.close.duration - 0.1).abs() < 1e-9);
-        m.configured(&c(0.0));
+        m.configured(&c(0.0), false);
         assert_eq!(m.close.duration, 0.0);
         assert!(m.moving.spring.is_none(), "no motion at all");
+        // Reduced, what the shell told is no motion either, and is back
+        // after.
+        m.configured(&c(1.0), true);
+        assert_eq!((m.open.duration, m.close.duration), (0.0, 0.0));
+        m.told("window_open", 500, [0.2, 0.9, 0.3, 1.0], [0.0; 3]);
+        assert_eq!(m.open.duration, 0.0);
+        m.configured(&c(1.0), false);
+        assert!((m.open.duration - 0.5).abs() < 1e-9 && m.moving.spring.is_some());
     }
 }

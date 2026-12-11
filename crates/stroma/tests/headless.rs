@@ -4862,3 +4862,211 @@ fn a_finger_held_still_is_a_right_click() {
     own.wait_for("touch up 0", Duration::from_secs(2));
     assert!(!own.said("right pressed"));
 }
+
+// Accessibility (crate::access, crate::found).
+
+/// A modifier tapped is held for the next key, and no more after; tapped
+/// twice, until it is tapped again; held by a finger, it is as ever.
+#[test]
+fn sticky_keys_keep_a_tapped_modifier_for_the_next_key() {
+    const CTRL: u32 = 29;
+    const SHIFT: u32 = 42;
+    const A: u32 = 30;
+    let mut s = Stroma::start_config("[accessibility]\nsticky-keys = true\n");
+    let c = s.client(&[]);
+    s.settle();
+    let events = s.events();
+    let mut seen = Seen::default();
+    let tap = |s: &Stroma, k: u32| {
+        s.key(k, true);
+        s.key(k, false);
+    };
+    let soon = Duration::from_secs(2);
+    let kept = |s: &Seen, latched: &[&str], locked: &[&str]| s.keyboard.as_ref().is_some_and(|k| k.latched == latched && k.locked == locked);
+    tap(&s, CTRL);
+    c.wait_for("mods 4", soon);
+    seen.until(&events, "ctrl kept", |s| kept(s, &["ctrl"], &[]));
+    tap(&s, SHIFT);
+    c.wait_for("mods 5", soon);
+    seen.until(&events, "both kept", |s| kept(s, &["ctrl", "shift"], &[]));
+    tap(&s, A);
+    c.wait_for("key 30 pressed", soon);
+    c.wait_for("key 30 released", soon);
+    c.wait_for("mods 0", soon);
+    seen.until(&events, "none kept", |s| kept(s, &[], &[]));
+    // Twice: locked, over two keys.
+    tap(&s, SHIFT);
+    tap(&s, SHIFT);
+    seen.until(&events, "shift locked", |s| kept(s, &[], &["shift"]));
+    tap(&s, A);
+    tap(&s, A);
+    c.wait_for("key 30 released", soon);
+    c.wait_for("key 30 released", soon);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!c.said("mods 0"), "still shifted");
+    tap(&s, SHIFT);
+    c.wait_for("mods 0", soon);
+    seen.until(&events, "unlocked", |s| kept(s, &[], &[]));
+    // Held with another key: let go with the finger.
+    s.key(CTRL, true);
+    tap(&s, A);
+    s.key(CTRL, false);
+    c.wait_for("mods 0", soon);
+    // Mod tapped, then a bind's key.
+    let windows = s.windows().len();
+    s.client(&[]);
+    s.settle();
+    let last = s.focused();
+    tap(&s, SUPER);
+    tap(&s, 105);
+    s.settle();
+    assert_eq!(s.windows().len(), windows + 1);
+    assert_ne!(s.focused(), last, "Mod+Left went to the column before");
+    seen.until(&events, "none kept", |s| kept(s, &[], &[]));
+    // A click has it, and takes it.
+    tap(&s, SHIFT);
+    seen.until(&events, "shift kept", |s| kept(s, &["shift"], &[]));
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    seen.until(&events, "none kept", |s| kept(s, &[], &[]));
+    // Turned off, what was locked is let go.
+    tap(&s, CTRL);
+    tap(&s, CTRL);
+    seen.until(&events, "ctrl locked", |s| kept(s, &[], &["ctrl"]));
+    std::fs::write(s.dir.join("config.toml"), "").unwrap();
+    seen.until(&events, "let go", |s| kept(s, &[], &[]));
+}
+
+/// A key let go before its moment does not count, nor one pressed again too
+/// soon.
+#[test]
+fn slow_and_bounce_keys_leave_presses_out() {
+    let mut s = Stroma::start_config("[accessibility]\nslow-keys = 200\n");
+    let c = s.client(&[]);
+    s.settle();
+    s.key(30, true);
+    std::thread::sleep(Duration::from_millis(80));
+    s.key(30, false);
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!c.said("key 30"), "let go too soon");
+    s.key(30, true);
+    c.wait_for("key 30 pressed", Duration::from_secs(1));
+    s.key(30, false);
+    c.wait_for("key 30 released", Duration::from_secs(1));
+    drop(s);
+    let mut s = Stroma::start_config("[accessibility]\nbounce-keys = 300\n");
+    let c = s.client(&[]);
+    s.settle();
+    for _ in 0..3 {
+        s.key(30, true);
+        s.key(30, false);
+    }
+    c.wait_for("key 30 released", Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!c.said("key 30"), "the tremor's presses");
+    // Another key is heard at once.
+    s.key(30, true);
+    s.key(31, true);
+    c.wait_for("key 31 pressed", Duration::from_millis(200));
+    s.key(30, false);
+    std::thread::sleep(Duration::from_millis(350));
+    s.key(30, true);
+    c.wait_for("key 30 pressed", Duration::from_secs(1));
+}
+
+/// A colour filter changes what the monitor shows, all of it, and the
+/// config taken away brings it back.
+#[test]
+fn a_colour_filter_changes_the_screen() {
+    let toml = "[accessibility]\ncolour-filter = \"inverted\"\n\n[background]\ncolour = \"#204060\"\n";
+    CONFIG.with(|c| *c.borrow_mut() = Some(toml.into()));
+    let s = Stroma::start_with(&[("STROMA_HEADLESS_INTO", "1".as_ref())]);
+    let at = || {
+        let path = s.dir.join("filtered.png");
+        s.ask(Request::ScreenshotOf { path: path.to_string_lossy().into_owned(), monitor: "STROMA-1".to_owned() });
+        image::open(path).unwrap().to_rgb8().get_pixel(1500, 900).0
+    };
+    s.settle();
+    assert_eq!(at(), [0xdf, 0xbf, 0x9f], "inverted");
+    std::fs::write(s.dir.join("config.toml"), toml.replace("inverted", "grey")).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let [r, g, b] = at();
+    assert!(r == g && g == b && (0x39..=0x41).contains(&r), "grey: {r:02x} {g:02x} {b:02x}");
+    std::fs::write(s.dir.join("config.toml"), "[background]\ncolour = \"#204060\"\n").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    assert_eq!(at(), [0x20, 0x40, 0x60], "as it was");
+}
+
+/// Shaken, the pointer grows where it is, and goes back on its own; moved
+/// across the screen it does not; then nothing is drawn.
+#[test]
+fn a_shaken_pointer_grows() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[background]\ncolour = \"#204060\"\n".into()));
+    let s = Stroma::start_with(&[("STROMA_HEADLESS_INTO", "1".as_ref())]);
+    // How much of the screen is the pointer.
+    let pointer = || {
+        let path = s.dir.join("pointer.png");
+        s.ask(Request::ScreenshotOf { path: path.to_string_lossy().into_owned(), monitor: "STROMA-1".to_owned() });
+        image::open(path).unwrap().to_rgb8().pixels().filter(|p| p.0 != [0x20, 0x40, 0x60]).count()
+    };
+    s.input(Input::Motion { x: 600.0, y: 500.0 });
+    s.settle();
+    let small = pointer();
+    if small == 0 {
+        eprintln!("no pointer theme here, skipped");
+        return;
+    }
+    for x in (600..1400).step_by(20) {
+        s.input(Input::Motion { x: f64::from(x), y: 500.0 });
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pointer(), small, "moved across");
+    let shake = || {
+        for i in 0..60 {
+            let x = 1000.0 + 150.0 * (f64::from(i) * 0.5).sin();
+            s.input(Input::Motion { x, y: 500.0 });
+            std::thread::sleep(Duration::from_millis(6));
+        }
+    };
+    shake();
+    let large = pointer();
+    assert!(large > small * 4, "grown: {large} of {small}: {}", s.log());
+    std::thread::sleep(Duration::from_millis(900));
+    s.settle();
+    assert_eq!(pointer(), small, "its own size again");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+    s.act(Action::FindPointer);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(pointer() > small * 4, "asked for");
+}
+
+/// With motion reduced a window is whole as it opens, and the columns where
+/// they belong, at the first frames; what follows the fingers still does.
+#[test]
+fn reduced_motion_moves_nothing_on_its_own() {
+    // Slow, so that motion would be seen.
+    let toml = "[timing]\nspeed = 8\n\n[accessibility]\nreduced-motion = true\n";
+    let mut s = Stroma::start_config(toml);
+    s.client(&["--colour", "c06040"]);
+    std::thread::sleep(Duration::from_millis(250));
+    let whole = colour_at(&s, RED).expect("the window").2;
+    s.settle();
+    assert_eq!(colour_at(&s, RED).unwrap().2, whole, "whole at once");
+    s.act(Action::ToggleOverview);
+    std::thread::sleep(Duration::from_millis(250));
+    let small = colour_at(&s, RED).unwrap().2;
+    assert!(small * 3 < whole);
+    s.settle();
+    assert_eq!(colour_at(&s, RED).unwrap().2, small, "drawn back at once");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    s.input(Input::SwipeBegin { fingers: 4 });
+    s.sweep((0.0, -100.0));
+    std::thread::sleep(Duration::from_millis(250));
+    let part = colour_at(&s, RED).unwrap().2;
+    assert!(part < whole && part > small, "under the fingers: {part}, between {small} and {whole}");
+    s.lift();
+}

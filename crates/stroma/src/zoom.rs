@@ -121,11 +121,7 @@ impl App {
         }
         // Out: the pointer back on its plane.
         if out {
-            let scales: Vec<f64> = self.heads.iter().map(|h| h.scale).collect();
-            if !self.heads.iter().any(|h| h.zoom.is_on()) {
-                self.cursor.let_go_grown(&scales);
-            }
-            self.place_cursor();
+            self.cursor_small();
         }
         moving
     }

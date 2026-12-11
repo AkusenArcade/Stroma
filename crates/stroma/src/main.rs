@@ -9,6 +9,7 @@
 //!   stroma msg …                  asks a running Stroma (see `stroma msg`)
 //!   stroma config …               reads and changes the configuration's files
 
+mod access;
 mod app;
 mod arrival;
 mod backend;
@@ -16,6 +17,7 @@ mod config_cli;
 mod constraints;
 mod feed;
 mod focus;
+mod found;
 mod foreign_toplevel;
 mod into;
 mod ipc;

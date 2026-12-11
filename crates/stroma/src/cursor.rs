@@ -318,8 +318,12 @@ impl App {
         let head = self.pointer_head();
         // On a panel standing turned, drawn with the frame: the plane's
         // picture and place would have to be turned too. On one zoomed too:
-        // it grows with what it points at, past what a plane may be.
-        let shape = if self.heads[head].transform == smithay::utils::Transform::Normal && !self.heads[head].zoom.is_on() { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
+        // it grows with what it points at, past what a plane may be; and
+        // while it is grown to be found (crate::found), or its colours are
+        // filtered with the frame's.
+        let h = &self.heads[head];
+        let plain = h.transform == smithay::utils::Transform::Normal && !h.zoom.is_on() && !self.found.is_on() && self.config.config().accessibility.colour_filter == stroma_config::ColourFilter::None;
+        let shape = if plain { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
         let names: Vec<(String, (i32, i32))> = self
             .heads
             .iter()
@@ -356,19 +360,32 @@ impl App {
         shown
     }
 
+    /// The pointer its own size again: the shapes drawn grown let go, and
+    /// it back on its plane.
+    pub(crate) fn cursor_small(&mut self) {
+        if !self.heads.iter().any(|h| h.zoom.is_on()) && !self.found.is_on() {
+            let scales: Vec<f64> = self.heads.iter().map(|h| h.scale).collect();
+            self.cursor.let_go_grown(&scales);
+        }
+        self.place_cursor();
+    }
+
     /// The pointer drawn at its place on a head, over everything: on each
     /// head, so one crossing an edge shows on both sides of it.
     pub fn draw_cursor(&mut self, list: &mut DrawList, head: usize) {
         let (x, y) = self.pointer_position();
         let (x, y) = self.heads[head].local(x, y);
         let named = matches!(self.cursor.shown(), CursorImageStatus::Named(_));
-        let pictures = self.cursor.pictures(self.heads[head].scale, 1.0);
+        let times = self.found.times();
+        let pictures = self.cursor.pictures(self.heads[head].scale, times);
+        let times = times as f32;
         if !pictures.is_empty() {
             list.split();
         }
         for mut p in pictures {
-            p.origin = [x as f32 + p.origin[0], y as f32 + p.origin[1]];
-            if named {
+            p.origin = [x as f32 + p.origin[0] * times, y as f32 + p.origin[1] * times];
+            p.size = p.size.map(|v| v * times);
+            if named && times == 1.0 {
                 p.origin = p.origin.map(f32::round);
             }
             list.push_image(p);
@@ -387,8 +404,9 @@ impl App {
         let scale = h.scale;
         let times = 1.0 / (x1 - x0).max(1e-3);
         let at = ((x / w - x0) * times * w * scale, (y / ht - y0) * times * ht * scale);
-        let k = (times * scale) as f32;
-        let mut pictures = self.cursor.pictures(scale, times);
+        let found = self.found.times();
+        let k = (times * found * scale) as f32;
+        let mut pictures = self.cursor.pictures(scale, times * found);
         for p in &mut pictures {
             p.origin = [(at.0 as f32 + p.origin[0] * k).round(), (at.1 as f32 + p.origin[1] * k).round()];
             p.size = p.size.map(|v| v * k);

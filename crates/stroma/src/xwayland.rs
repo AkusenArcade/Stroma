@@ -167,6 +167,7 @@ impl App {
             ("Gdk/UnscaledDPI", Value::Integer(dpi)),
             ("Gtk/CursorThemeSize", Value::Integer(size)),
             ("Gtk/CursorThemeName", Value::String(theme)),
+            ("Gtk/EnableAnimations", Value::Integer(i32::from(!self.config.config().accessibility.reduced_motion))),
         ];
         if let Err(e) = xwm.set_xsettings(settings.into_iter().map(|(k, v)| (k.to_owned(), v))) {
             log::warn!("XSETTINGS not told: {e:?}");

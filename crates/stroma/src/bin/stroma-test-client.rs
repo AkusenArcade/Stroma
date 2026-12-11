@@ -422,6 +422,8 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, Clien
                 let pressed = matches!(state, smithay_client_toolkit::reexports::client::WEnum::Value(wl_keyboard::KeyState::Pressed));
                 println!("key {key} {}", if pressed { "pressed" } else { "released" });
             }
+            // The modifiers held (xkb's: 1 shift, 4 ctrl, 8 alt, 64 super).
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => println!("mods {mods_depressed}"),
             _ => {}
         }
     }

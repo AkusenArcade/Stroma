@@ -115,6 +115,11 @@ pub struct Fingers {
 }
 
 impl Fingers {
+    /// Whether any is on the glass.
+    pub(crate) fn any(&self) -> bool {
+        !self.down.is_empty()
+    }
+
     fn middle(&self) -> (f64, f64) {
         let n = self.down.len().max(1) as f64;
         let (x, y) = self.down.values().fold((0.0, 0.0), |(x, y), f| (x + f.at.0, y + f.at.1));
