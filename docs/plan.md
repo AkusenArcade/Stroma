@@ -987,6 +987,29 @@ saved as a preset and applied to a room.
   it shrinks to a strip or turns transparent so the window can land anywhere
   below; a game's pointer grab taken away while it is open and given back.
 - Tabs and window groups, managed by Stroma so every shell has them.
+- Progress (2026-12-11): **zones and presets** (stroma-space's `zones`,
+  crate::zones, stroma-config's `presets`). A room is whole or divided by a
+  preset, a tree of splits (`columns`, `rows`) whose leaves are its zones:
+  `[presets.NAME]`, given by `[[room]] preset`, `room-preset
+  NAME|none|next|prev`. Each zone has its layout, axis, new columns' width,
+  size (a share, or pixels: `"1920px"`, the window's own), `holds` (no more
+  windows than this), `swaps` and `main`. Stroma's own: `beside`,
+  `center-focus`, `stage`. **Monocle**: one window at a time, the others
+  beside it out of sight, so switching slides as a strip does.
+  - The focus and a window moved go past a zone's edge into the one beside
+    (`focus-column`, `move-column`, across for the rows); `focus-zone`,
+    `send-to-zone`; a window dragged lands in the zone it is over. The keys
+    go by the room's axis, whichever way a zone's strip runs.
+  - A wing's window chosen (a key, or a press let go where it was; never the
+    pointer passing over it) changes places with the middle's, the pointer
+    going with it; a new window takes the middle; the middle's closed, the
+    next takes it.
+  - A window scrolled past its zone is cut there, drawn and pressed, in the
+    overview too. Fullscreen in a divided room is while it has the focus.
+  - The lines between zones show at rest, and are dragged, but beside an
+    exact zone. The session's restore brings a room's preset back.
+  - Left: a room's division saved by name, Bioma's page for it, Rack,
+    Reference, tabs.
 
 ### 8. The map — 4 weeks
 

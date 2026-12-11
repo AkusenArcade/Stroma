@@ -59,6 +59,7 @@ mod window;
 mod workspaces;
 mod xwayland;
 mod virtual_pointer;
+mod zones;
 mod zoom;
 
 use std::{

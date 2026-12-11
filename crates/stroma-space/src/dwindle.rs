@@ -12,15 +12,19 @@ pub enum Layout {
     #[default]
     Scrolling,
     Dwindle,
+    /// One window at a time, the zone's whole size, the others beside it
+    /// out of sight.
+    Monocle,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 2] = [Layout::Scrolling, Layout::Dwindle];
+    pub const ALL: [Layout; 3] = [Layout::Scrolling, Layout::Dwindle, Layout::Monocle];
 
     pub fn name(self) -> &'static str {
         match self {
             Layout::Scrolling => "scrolling",
             Layout::Dwindle => "dwindle",
+            Layout::Monocle => "monocle",
         }
     }
 
@@ -162,7 +166,7 @@ mod tests {
     #[test]
     fn layouts_step_round() {
         assert_eq!(Layout::Scrolling.step(1), Layout::Dwindle);
-        assert_eq!(Layout::Dwindle.step(1), Layout::Scrolling);
-        assert_eq!(Layout::Scrolling.step(-1), Layout::Dwindle);
+        assert_eq!(Layout::Monocle.step(1), Layout::Scrolling);
+        assert_eq!(Layout::Scrolling.step(-1), Layout::Monocle);
     }
 }

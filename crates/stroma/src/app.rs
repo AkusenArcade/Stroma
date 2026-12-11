@@ -133,6 +133,9 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
     })
 }
 
+/// How far a press may stray and still be one, logical units.
+const PRESS: f64 = 6.0;
+
 pub(crate) struct Key {
     pub(crate) mods: u8,
     pub(crate) trigger: Trigger,
@@ -290,6 +293,8 @@ pub struct App {
     pub(crate) holder: Option<Frame>,
     /// The lines between rooms (crate::dividers), by monitor and gap.
     pub(crate) dividers: Vec<((stroma_space::MonitorId, usize), [NodeId; 2])>,
+    /// Rooms' zones (crate::zones).
+    pub(crate) zones: crate::zones::Zones,
     pub(crate) faint: Option<WindowId>,
     /// Windows on their way into a hidden scratchpad, drawn whole until
     /// then.
@@ -428,6 +433,7 @@ impl App {
             moving: None,
             holder: None,
             dividers: Vec::new(),
+            zones: Default::default(),
             faint: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
@@ -549,6 +555,11 @@ impl App {
             {
                 self.space.set_room_layout(room, layout_of(l));
             }
+            if let (Some(room), Some(p)) = (self.space.room_named(&d.name), &d.preset)
+                && self.space.room(room).is_some_and(|r| r.preset().unwrap_or("none") != p)
+            {
+                self.give_preset(room, p);
+            }
         }
     }
 
@@ -572,6 +583,7 @@ impl App {
     }
 
     fn reload_config(&mut self) {
+        let presets = self.config.config().presets.clone();
         if let Err(e) = self.config.reload() {
             // Bioma will show this (phase 1); the last good config stays.
             log::error!("config not reloaded: {e}");
@@ -613,6 +625,7 @@ impl App {
         for i in 0..self.heads.len() {
             self.declare_rooms(i);
         }
+        self.presets_changed(&presets);
         self.apply_scales();
         if self.place_heads() {
             // Arranges and applies the refresh too.
@@ -856,6 +869,12 @@ impl App {
             self.space.active_room(m)
         });
         let room = back.as_ref().and_then(|b| b.room).or(room);
+        // Given back with its room's zones.
+        if let (Some(r), Some(p)) = (room, back.as_ref().and_then(|b| b.preset.clone()))
+            && self.space.room(r).is_some_and(|x| x.preset() != Some(&p))
+        {
+            self.give_preset(r, &p);
+        }
         // A new window opens on the head the pointer is on.
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
@@ -908,7 +927,7 @@ impl App {
                     self.space.set_window_split(id, s);
                 }
                 if let (Some(l), Some(r)) = (b.layout, self.space.place(id).map(|p| p.room))
-                    && self.space.room(r).is_some_and(|x| x.layout() != l)
+                    && self.space.room(r).is_some_and(|x| x.zone_count() == 1 && x.layout() != l)
                 {
                     self.space.set_room_layout(r, l);
                 }
@@ -1349,10 +1368,12 @@ impl App {
         // Dragged by hand, a window follows the pointer at once.
         // What the fingers move keeps up with them (crate::gestures).
         let following = self.following();
-        let timing = if self.dragging.is_some() || self.resizing.is_some() { None } else { Some(following.unwrap_or(self.motion.moving)) };
-        let resizing = self.resizing.is_some();
+        let by_hand = self.resizing.is_some() || self.zones.border.is_some();
+        let timing = if self.dragging.is_some() || by_hand { None } else { Some(following.unwrap_or(self.motion.moving)) };
+        let resizing = by_hand;
         let mut holder = None;
         let placed = self.space.arrange();
+        self.note_zones(&placed, timing.is_some());
         // The windows whose frames go to another size over the moving time:
         // what they show meanwhile (crate::reshape).
         for p in &placed {
@@ -1416,6 +1437,9 @@ impl App {
                 // shows the part of it still over that head. Its old head
                 // gone, it jumps.
                 let opening = self.opening.remove(&p.window);
+                if opening && p.zone.is_some() {
+                    self.zones.opened(p.window, lasting(&self.motion.open));
+                }
                 let from = win.origin.filter(|o| *o != origin).and_then(|o| views.iter().find(|v| v.2 == o)).map(|v| (v.2, v.3));
                 let g = if opening {
                     Some(self.motion.open)
@@ -1759,6 +1783,10 @@ impl App {
             self.move_motion(x, y);
             return;
         }
+        if self.zones.border.is_some() {
+            self.border_motion(x, y);
+            return;
+        }
         // Resizing by hand: the window follows, no client hears the motion.
         if self.resizing.is_some() {
             self.resize_motion(x, y);
@@ -1891,12 +1919,21 @@ impl App {
     }
 
     pub fn pointer_button(&mut self, x: f64, y: f64, button: u32, pressed: bool, time: u32) {
+        const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
         use smithay::wayland::shell::wlr_layer::Layer;
         // A bound button is Stroma's, its press and its release: the
         // client under the pointer hears neither.
         if pressed && let Some(a) = self.pointer_bound(Trigger::Button(button)) {
             self.suppressed_buttons.insert(button);
             self.run(a);
+            return;
+        }
+        if !pressed && self.zones.border.take().is_some() {
+            self.suppressed_buttons.remove(&button);
+            self.cursor.forced = None;
+            self.edge_hover(x, y);
+            self.arrange();
             return;
         }
         if !pressed && self.resizing.is_some() {
@@ -1946,11 +1983,18 @@ impl App {
         }
         // Mod and the left button move a floating window; the client hears
         // neither the press nor the release.
-        const BTN_LEFT: u32 = 0x110;
-        const BTN_RIGHT: u32 = 0x111;
         // A window's edge pressed: resized by hand. Mod and the right
         // button: from the corner nearest the pointer.
         if pressed && !self.lock.is_locked() && !self.overview.open {
+            if button == BTN_LEFT
+                && !self.mod_held()
+                && let Some((b, off)) = self.border_at(x, y)
+            {
+                self.cursor.forced = Some(App::border_cursor(&b));
+                self.zones.border = Some((b, off));
+                self.suppressed_buttons.insert(button);
+                return;
+            }
             let edge = if button == BTN_LEFT && !self.mod_held() { self.edge_at(x, y) } else { None };
             let started = match edge {
                 Some((w, e)) => {
@@ -2032,6 +2076,9 @@ impl App {
                 None => {
                     if let Some((id, _)) = self.under(x, y) {
                         self.space.focus(id);
+                        if button == BTN_LEFT {
+                            self.zones.pressed = Some((id, (x, y)));
+                        }
                         self.layer_keys = None;
                         self.focus_keyboard();
                         self.arrange();
@@ -2046,6 +2093,15 @@ impl App {
             let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
             p.button(self, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time), button, state });
             p.frame(self);
+        }
+        // A window pressed and let go where it was is chosen.
+        if !pressed
+            && button == BTN_LEFT
+            && let Some((id, at)) = self.zones.pressed.take()
+            && (x - at.0).hypot(y - at.1) < PRESS
+            && self.under(x, y).is_some_and(|(w, _)| w == id)
+        {
+            self.chosen(id);
         }
     }
 
@@ -2211,7 +2267,12 @@ impl App {
                 | Action::TakeToRoom(_)
                 | Action::FocusMonitor(_)
                 | Action::SendToMonitor(_)
+                | Action::RoomPreset(_)
+                | Action::FocusZone(_)
+                | Action::SendToZone(_)
         );
+        // Chosen by a key, a window of a zone that swaps takes the middle.
+        let chooses = matches!(action, Action::FocusColumn(_) | Action::FocusRow(_) | Action::FocusWindow(_) | Action::FocusZone(_));
         match action {
             Action::Spawn(cmd) => self.spawn(&cmd),
             Action::Quit => self.exit = true,
@@ -2269,9 +2330,15 @@ impl App {
                         name => stroma_space::Layout::from_name(name).unwrap_or(now),
                     };
                     log::info!("room {}: {}", room.0, layout.name());
-                    self.space.set_room_layout(room, layout);
+                    // A divided room's: the zone's with the focus.
+                    if let Some((zone, _)) = self.space.focused_zone(room) {
+                        self.space.set_zone_layout(room, zone, layout);
+                    }
                 }
             }
+            Action::RoomPreset(to) => self.room_preset(&to),
+            Action::FocusZone(by) => self.space.focus_zone(by as isize),
+            Action::SendToZone(by) => self.space.send_to_zone(by as isize),
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
             Action::MoveColumn(by) => self.space.move_column(by as isize),
             Action::SwitchRoom(by) => {
@@ -2363,6 +2430,9 @@ impl App {
         // surface that had them.
         if self.space.focused() != before {
             self.layer_keys = None;
+            if chooses && let Some(w) = self.space.focused() {
+                self.space.swap_in(w);
+            }
         }
         self.focus_keyboard();
         self.arrange();
@@ -2656,6 +2726,8 @@ impl App {
                         vacant: room.is_vacant(),
                         urgent: room.windows().any(|x| self.windows.get(&x).is_some_and(|w| w.urgent)),
                         focused_window: self.space.room_focus(*id),
+                        layout: room.layout().name().to_owned(),
+                        preset: room.preset().map(str::to_owned),
                     })
                 })
             })
@@ -2793,11 +2865,30 @@ impl App {
         // The window moved by hand is drawn apart, smaller, over the rest.
         let lifted = self.moving.as_ref().and_then(|m| self.windows.get(&m.window)).map(|w| w.frame.node);
         left_out.extend(lifted);
-        let scene = self.scene.draw_list_without(1.0, &left_out);
+        // Windows past their zone's edge (crate::zones): those out of it
+        // not at all, those across it apart, cut there; what stands over
+        // the tiles then over them.
+        let cuts = self.zone_cuts(head);
+        left_out.extend(cuts.hidden.iter().copied());
+        let mut top: Option<genoma_render::DrawList> = None;
+        let scene = if cuts.parts.is_empty() {
+            self.scene.draw_list_without(1.0, &left_out)
+        } else {
+            let tiles: std::collections::HashSet<NodeId> = self.windows.iter().filter(|(id, w)| !w.fullscreen && !self.space.is_floating(**id)).map(|(_, w)| w.frame.node).collect();
+            let first = self.stacked.iter().rposition(|n| tiles.contains(n) && !pad_windows.contains(n)).map_or(self.stacked.len(), |i| i + 1);
+            let over: std::collections::HashSet<NodeId> = self.stacked[first..].iter().copied().collect();
+            let mut under: std::collections::HashSet<NodeId> = self.stacked[..first].iter().copied().collect();
+            under.extend(left_out.iter().copied());
+            top = Some(self.scene.draw_list_without(1.0, &under));
+            let mut without = cuts.all();
+            without.extend(left_out.iter().copied());
+            without.extend(over);
+            self.scene.draw_list_without(1.0, &without)
+        };
         // The scratchpad's glass over a room with nothing under it: the
         // scene frosts only what it draws itself, so Stroma frosts the
         // wallpaper there.
-        if !scene.groups.iter().any(|g| g.live)
+        if !top.as_ref().unwrap_or(&scene).groups.iter().any(|g| g.live)
             && self.config.config().scratchpad.glass == stroma_config::PadGlass::Frost
             && let Some(r) = self.pad_plate_on(head)
         {
@@ -2814,6 +2905,7 @@ impl App {
             let (sigma, filter) = self.shell_glass();
             let mut any = false;
             for id in &self.see_through {
+                let cut = cuts.parts.iter().find(|(_, n)| self.windows.get(id).is_some_and(|w| n.contains(&w.frame.node))).map(|(c, _)| *c);
                 let Some(win) = self.windows.get(id).filter(|w| w.mapped && !left_out.contains(&w.frame.node)) else { continue };
                 if self.head_of_window(*id) != head {
                     continue;
@@ -2829,6 +2921,9 @@ impl App {
                     && let Some(frost) = list.images.last_mut()
                 {
                     frost.mask = self.frost_mask(*id, r, o);
+                    if let Some(cut) = cut {
+                        frost.clip = cut;
+                    }
                 }
                 any = true;
             }
@@ -2839,6 +2934,18 @@ impl App {
         let crossing = self.crossing_over(head);
         if crossing.is_empty() {
             let mut shown = scene.shifted(o.0, o.1);
+            for (cut, nodes) in &cuts.parts {
+                list.append(std::mem::take(&mut shown));
+                let others: std::collections::HashSet<NodeId> = self.stacked.iter().copied().filter(|n| !nodes.contains(n)).collect();
+                let mut part = self.scene.draw_list_without(1.0, &others).shifted(o.0, o.1);
+                cut_to(&mut part, *cut);
+                list.split();
+                list.append(part);
+                list.split();
+            }
+            if let Some(top) = top {
+                shown = top.shifted(o.0, o.1);
+            }
             // The scratchpad's lens bends what is under it: the scene
             // gives it only what the scene draws, so the wallpaper and the
             // shell under it are added, from what the frame holds so far.
@@ -2848,6 +2955,10 @@ impl App {
             list.append(shown);
         } else {
             list.append(scene.clone().shifted(o.0, o.1));
+            if let Some(top) = top {
+                list.split();
+                list.append(top.shifted(o.0, o.1));
+            }
             for (shift, cut) in crossing {
                 let mut part = scene.clone().shifted(shift.0, shift.1);
                 cut_to(&mut part, cut);
@@ -3094,6 +3205,7 @@ impl App {
         motion.moving |= lens_moving;
         motion.moving |= self.step_zoom(now);
         motion.moving |= self.step_found(now);
+        motion.moving |= self.zones_settle(now);
         // Changed for every head: Stroma's own scene, the feed, what is
         // not one surface's. Changed for some: the surfaces touched.
         let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;
@@ -3380,10 +3492,11 @@ enum Took {
 }
 
 /// The config's word for a layout, as the space has it.
-fn layout_of(l: stroma_config::RoomLayout) -> stroma_space::Layout {
+pub(crate) fn layout_of(l: stroma_config::RoomLayout) -> stroma_space::Layout {
     match l {
         stroma_config::RoomLayout::Scrolling => stroma_space::Layout::Scrolling,
         stroma_config::RoomLayout::Dwindle => stroma_space::Layout::Dwindle,
+        stroma_config::RoomLayout::Monocle => stroma_space::Layout::Monocle,
     }
 }
 

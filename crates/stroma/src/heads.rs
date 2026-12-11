@@ -357,6 +357,7 @@ impl App {
         let logical = turned(spec.size, transform);
         let logical = ((f64::from(logical.0) / scale).round().max(1.0), (f64::from(logical.1) / scale).round().max(1.0));
         let monitor = self.space.add_monitor(&spec.name, Size { w: logical.0, h: logical.1 }, axis);
+        self.space.set_monitor_scale(monitor, scale);
         let target = self.next_target;
         self.next_target += 1;
         if !matches!(self.backend, crate::backend::Backend::Nested(_)) {
@@ -497,8 +498,9 @@ impl App {
         if let Some(i) = head.into.take() {
             i.forget(&self.renderer);
         }
-        let monitor = head.monitor;
+        let (monitor, scale) = (head.monitor, head.scale);
         head.lay_out();
+        self.space.set_monitor_scale(monitor, scale);
         self.space.set_monitor_size(monitor, Size { w: f64::from(size.0), h: f64::from(size.1) });
         self.place_heads();
         self.heads[i].set_mode();

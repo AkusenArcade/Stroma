@@ -417,7 +417,7 @@ impl App {
                 continue;
             }
             let Some(e) = self.scene.extent(w.frame.node) else { continue };
-            if !inside(e, px, py) {
+            if !inside(e, px, py) || !self.zone_shows(*id, head, f64::from(lx), f64::from(ly)) {
                 continue;
             }
             let rank = self.stacked.iter().position(|n| *n == w.frame.node).unwrap_or(0);
@@ -890,9 +890,20 @@ impl App {
         // A window dragged goes over all, the scratchpad too: drawn last.
         let lifted = self.space.lifted().and_then(|id| self.windows.get(&id)).map(|w| w.frame.node).filter(|_| self.moving.is_none());
         apart.extend(lifted);
+        // Those past their zone's edge cut there (crate::zones).
+        let cuts = self.zone_cuts(head);
+        apart.extend(cuts.all());
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
         list.split();
         list.append(self.scene.draw_list_without(lens.z, &apart).shifted(shift.0, shift.1));
+        for ([x0, y0, x1, y1], nodes) in &cuts.parts {
+            let [x, y, w, h] = lens.screen([*x0, *y0, x1 - x0, y1 - y0]);
+            let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !nodes.contains(n)).collect();
+            let mut part = self.scene.draw_list_without(lens.z, &others).shifted(shift.0, shift.1);
+            crate::app::cut_to(&mut part, [x, y, x + w, y + h]);
+            list.split();
+            list.append(part);
+        }
         // The scratchpad, through a lens of its own, on frost of its own:
         // drawn alone, its glass has nothing of the scene under it.
         if let Some((pad, plate)) = self.pad_lens(head) {

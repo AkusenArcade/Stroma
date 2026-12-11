@@ -98,6 +98,10 @@ impl App {
             if w.over && self.space.pad_shown().is_none() {
                 continue;
             }
+            // Past its zone's edge, it is not there.
+            if w.zone.is_some_and(|z| !z.contains(p)) {
+                continue;
+            }
             let r = w.rect;
             let outer = Rect::new(r.x - OUTSIDE, r.y - OUTSIDE, r.w + 2.0 * OUTSIDE, r.h + 2.0 * OUTSIDE);
             if !outer.contains(p) {
@@ -130,6 +134,9 @@ impl App {
             e.bottom &= self.space.dwindle_cut(w, false, true).is_some();
             return e;
         }
+        if layout == Layout::Monocle {
+            return Edges::default();
+        }
         let column = self.space.column_of(w);
         let at = column.iter().position(|x| *x == w).unwrap_or(0);
         let (before, after) = (at > 0, at + 1 < column.len());
@@ -148,7 +155,11 @@ impl App {
 
     /// The pointer's shape over a window's edge, or the client's again.
     pub(crate) fn edge_hover(&mut self, x: f64, y: f64) {
-        let wanted = if self.resizing.is_some() { self.cursor.forced } else { self.edge_at(x, y).map(|(_, e)| e.cursor()) };
+        let wanted = if self.resizing.is_some() || self.zones.border.is_some() {
+            self.cursor.forced
+        } else {
+            self.border_at(x, y).map(|(b, _)| App::border_cursor(&b)).or_else(|| self.edge_at(x, y).map(|(_, e)| e.cursor()))
+        };
         if wanted != self.cursor.forced {
             self.cursor.forced = wanted;
             if !self.place_cursor() {

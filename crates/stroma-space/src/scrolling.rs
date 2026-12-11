@@ -426,6 +426,31 @@ impl Strip {
         gap + (0..column).map(|i| self.share(i, length, gap) * (length - gap)).sum::<f64>()
     }
 
+    /// The window `by` places from `w` in the strip's order, whatever
+    /// columns they are in.
+    pub fn in_turn(&self, w: WindowId, by: isize) -> Option<WindowId> {
+        let all: Vec<WindowId> = self.windows().collect();
+        let at = all.iter().position(|x| *x == w)?;
+        all.get(at.checked_add_signed(by)?).copied()
+    }
+
+    /// Monocle: the focused window alone in `area`, the others one after
+    /// another either side of it, out of sight.
+    pub fn arrange_one(&self, area: Rect, axis: Axis, gap: f64) -> Vec<(WindowId, Rect)> {
+        let (length, across) = axis.along(area);
+        let all: Vec<WindowId> = self.windows().collect();
+        let here = self.focused().and_then(|w| all.iter().position(|x| *x == w)).unwrap_or(0) as f64;
+        all.into_iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let from = (i as f64 - here) * length;
+                // Fullscreen: no gaps, as a fullscreen column.
+                let g = if self.full.contains(&w) { 0.0 } else { gap };
+                (w, axis.rect(area, from + g, (length - 2.0 * g).max(1.0), g, (across - 2.0 * g).max(1.0)))
+            })
+            .collect()
+    }
+
     /// Every window's rectangle inside `area`, the strip scrolled.
     pub fn arrange(&self, area: Rect, axis: Axis, gap: f64) -> Vec<(WindowId, Rect)> {
         self.arrange_centring(area, axis, gap, false)

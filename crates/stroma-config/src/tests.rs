@@ -347,3 +347,33 @@ fn gestures_are_actions_as_a_binds_are() {
     assert_eq!((c.input.touchpad.accel_profile, c.input.mouse.accel_speed), (Some(AccelProfile::Flat), Some(-0.5)));
     assert!(toml::from_str::<Config>("[gestures]\nthree-finger-tap = \"fly\"").is_err());
 }
+
+/// A preset's zones, nested and sized either way; Stroma's own are there,
+/// and one of the same name takes its place; what makes no sense is said.
+#[test]
+fn presets_are_read() {
+    let dir = std::env::temp_dir().join(format!("stroma-presets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    let read = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        load(&file)
+    };
+    let c = read("[presets.stage]\nsplit = \"rows\"\nzones = [{ size = \"1080px\", main = true }, { size = 2, zones = [{}, { swaps = true, holds = 1 }] }]\n\n[[room]]\nname = \"game\"\npreset = \"stage\"\n").unwrap().config;
+    let p = &c.presets["stage"];
+    assert_eq!((p.split, p.zones.len()), (Split::Rows, 2));
+    assert_eq!((p.zones[0].size, p.zones[1].size), (ZoneSize::Pixels(1080.0), ZoneSize::Share(2.0)));
+    assert_eq!(p.zones[1].zones[1].holds, Some(1));
+    assert!(c.presets.contains_key("center-focus") && c.presets.contains_key("beside"));
+    for (text, says) in [
+        ("[presets.a]\n", "no `zones`"),
+        ("[presets.a]\nzones = [{ size = 0 }]\n", "a zone's size"),
+        ("[presets.a]\nzones = [{ size = \"wide\" }]\n", "a zone's size"),
+        ("[presets.a]\nzones = [{ main = true, zones = [{}] }]\n", "of its own"),
+        ("[[room]]\nname = \"a\"\npreset = \"b\"\n", "no preset `b`"),
+    ] {
+        let e = read(text).unwrap_err();
+        assert!(e.contains(says), "{text}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

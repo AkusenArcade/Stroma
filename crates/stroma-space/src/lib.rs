@@ -2,12 +2,12 @@
 //!
 //! One plane. Each monitor has a line of **rooms** on it (workspaces), laid
 //! across the monitor's scrolling axis, and is a **camera** on the plane,
-//! resting on its active room. A room holds **zones**, each with a layout
-//! and an axis; today one zone of scrolling. Every placement change is a
+//! resting on its active room. A room holds **zones** (zones.rs), each with
+//! a layout and an axis: one, unless it is divided. Every placement change is a
 //! **transaction** in a log, so it can be undone; what an action applies to
 //! is a **selection**, usually the focused window alone.
 //!
-//! The map, zones side by side, undo and tissues are all shown later; the
+//! The map, undo and tissues are all shown later; the
 //! model has them from the start so that showing them changes nothing here.
 
 pub mod dwindle;
@@ -17,6 +17,7 @@ mod log;
 mod pads;
 pub mod scrolling;
 mod slide;
+mod zones;
 
 use std::collections::HashMap;
 
@@ -27,6 +28,7 @@ pub use log::{Change, Log, Place};
 pub use scrolling::Spot;
 pub use slide::{Slide, Stop, give};
 use scrolling::Strip;
+pub use zones::{Border, Length, Plan, Preset, ZonePlan};
 
 pub type WindowId = u64;
 
@@ -60,12 +62,21 @@ impl Default for Settings {
 
 #[derive(Clone, Debug)]
 pub struct Zone {
-    /// Its share of the room along the room's axis.
-    pub share: f64,
     pub axis: Axis,
     /// How its windows are laid out; the strip holds them either way.
     pub layout: Layout,
+    /// What its preset says of it (zones.rs).
+    column: Option<f64>,
+    holds: Option<usize>,
+    swaps: bool,
+    main: bool,
     strip: Strip,
+}
+
+impl Zone {
+    fn new(axis: Axis, layout: Layout) -> Zone {
+        Zone { axis, layout, column: None, holds: None, swaps: false, main: false, strip: Strip::default() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +84,11 @@ pub struct Room {
     pub id: RoomId,
     /// Declared rooms keep their name and stay when empty.
     pub name: Option<String>,
+    /// The way "along" is in it: its monitor's when it was made.
+    axis: Axis,
+    /// How it is divided into its zones, and the preset that says so.
+    part: zones::Part,
+    preset: Option<String>,
     zones: Vec<Zone>,
     focused_zone: usize,
     /// Windows over the tiles, each with its rectangle from the room's
@@ -90,12 +106,12 @@ impl Room {
     }
 
     fn new(id: RoomId, axis: Axis, layout: Layout) -> Room {
-        Room { id, name: None, zones: vec![Zone { share: 1.0, axis, layout, strip: Strip::default() }], focused_zone: 0, floating: Vec::new(), floating_focus: None }
+        Room { id, name: None, axis, part: zones::Part::Zone(0), preset: None, zones: vec![Zone::new(axis, layout)], focused_zone: 0, floating: Vec::new(), floating_focus: None }
     }
 
-    /// How its (first) zone lays out its windows.
+    /// How its zone with the focus lays out its windows.
     pub fn layout(&self) -> Layout {
-        self.zones[0].layout
+        self.zones[self.focused_zone].layout
     }
 
     fn is_empty(&self) -> bool {
@@ -108,28 +124,22 @@ impl Room {
         self.zones.iter().flat_map(|z| z.strip.windows()).chain(self.floating.iter().map(|(w, _)| *w))
     }
 
+    /// The tiled window that has, or last had, the focus here.
+    fn tile_focus(&self) -> Option<WindowId> {
+        self.zones[self.focused_zone].strip.focused()
+    }
+
     /// The window that has, or last had, the focus here.
     fn focus_here(&self) -> Option<WindowId> {
-        self.floating_focus.or_else(|| self.zones[self.focused_zone].strip.focused())
+        self.floating_focus
+            .or_else(|| self.tile_focus())
+            // Its zone emptied: the main one's, or any.
+            .or_else(|| self.zones[self.main_zone()].strip.focused())
+            .or_else(|| self.zones.iter().find_map(|z| z.strip.focused()))
     }
 
     fn find(&self, w: WindowId) -> Option<(usize, scrolling::Spot)> {
         self.zones.iter().enumerate().find_map(|(i, z)| Some((i, z.strip.find(w)?)))
-    }
-
-    /// The zones' areas inside `area`, along the first zone's axis.
-    fn zone_areas(&self, area: Rect, axis: Axis) -> Vec<Rect> {
-        let (length, across) = axis.along(area);
-        let mut at = 0.0;
-        self.zones
-            .iter()
-            .map(|z| {
-                let len = z.share * length;
-                let r = axis.rect(area, at, len, 0.0, across);
-                at += len;
-                r
-            })
-            .collect()
     }
 }
 
@@ -147,6 +157,8 @@ pub struct Monitor {
     pub axis: Axis,
     /// The layout its new rooms have.
     pub layout: Layout,
+    /// How many of its pixels a logical unit is.
+    pub scale: f64,
     rooms: Vec<RoomId>,
     active: usize,
 }
@@ -180,6 +192,9 @@ pub struct Placed {
     pub floating: bool,
     /// Over the rooms: a scratchpad's window.
     pub over: bool,
+    /// The zone it is in, in a divided room: what it shows of itself past
+    /// that is not seen.
+    pub zone: Option<Rect>,
 }
 
 #[derive(Debug, Default)]
@@ -218,7 +233,7 @@ impl Space {
         let room = RoomId(self.id());
         let layout = self.settings.layout;
         self.rooms.insert(room, Room::new(room, axis, layout));
-        self.monitors.push(Monitor { id, name: name.to_owned(), size, usable: Rect::new(0.0, 0.0, size.w, size.h), axis, layout, rooms: vec![room], active: 0 });
+        self.monitors.push(Monitor { id, name: name.to_owned(), size, usable: Rect::new(0.0, 0.0, size.w, size.h), axis, layout, scale: 1.0, rooms: vec![room], active: 0 });
         self.active.get_or_insert(id);
         id
     }
@@ -346,31 +361,41 @@ impl Space {
         for m in &self.monitors {
             for id in &m.rooms {
                 let (Some(room), Some(rect)) = (self.rooms.get(id), self.room_rect(*id)) else { continue };
-                let axis = room.zones[0].axis;
                 let u = m.usable;
                 let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
-                for (zone, area) in room.zones.iter().zip(room.zone_areas(work, axis)) {
+                let divided = room.zones.len() > 1;
+                let focus = if divided { room.tile_focus() } else { None };
+                for (zone, area) in room.zones.iter().zip(room.zone_areas(work, gap, m.scale)) {
                     let placed = match zone.layout {
                         Layout::Scrolling => zone.strip.arrange_centring(area, zone.axis, gap, self.settings.centre_single),
                         Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
+                        Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
                     };
                     // A fullscreen window is the whole room, exclusive zones
                     // and all, where its column is along the strip; in
-                    // dwindle, the whole room.
+                    // dwindle, or in one zone of several, the whole room
+                    // while it has the focus.
                     let whole = |window: WindowId, r: Rect| -> Rect {
                         if !zone.strip.is_full(window) {
                             return r;
                         }
+                        if divided {
+                            return if focus == Some(window) { rect } else { r };
+                        }
                         match (zone.layout, zone.axis) {
-                            (Layout::Scrolling, Axis::Horizontal) => Rect::new(rect.x + (r.x - area.x), rect.y, rect.w, rect.h),
-                            (Layout::Scrolling, Axis::Vertical) => Rect::new(rect.x, rect.y + (r.y - area.y), rect.w, rect.h),
+                            (Layout::Scrolling | Layout::Monocle, Axis::Horizontal) => Rect::new(rect.x + (r.x - area.x), rect.y, rect.w, rect.h),
+                            (Layout::Scrolling | Layout::Monocle, Axis::Vertical) => Rect::new(rect.x, rect.y + (r.y - area.y), rect.w, rect.h),
                             (Layout::Dwindle, _) if zone.strip.focused() == Some(window) => rect,
                             (Layout::Dwindle, _) => r,
                         }
                     };
-                    out.extend(placed.into_iter().map(|(window, r)| Placed { window, rect: whole(window, r), room: *id, floating: false, over: false }));
+                    out.extend(placed.into_iter().map(|(window, r)| {
+                        let rect = whole(window, r);
+                        let zone = (divided && rect == r).then_some(area);
+                        Placed { window, rect, room: *id, floating: false, over: false, zone }
+                    }));
                 }
-                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false }));
+                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, zone: None }));
             }
         }
         // The scratchpads over the room their monitor shows: the one shown
@@ -391,7 +416,7 @@ impl Space {
                     }
                 }
                 for zone in &room.zones {
-                    out.extend(zone.strip.arrange_centring(area, Axis::Horizontal, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true }));
+                    out.extend(zone.strip.arrange_centring(area, Axis::Horizontal, gap, self.settings.centre_single).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None }));
                 }
             }
         }
@@ -409,7 +434,7 @@ impl Space {
         placed
             .iter()
             .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p) && pad.is_some_and(|a| a.contains(p)))
-            .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p)))
+            .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p) && w.zone.is_none_or(|z| z.contains(p))))
             .map(|w| w.window)
     }
 
@@ -491,8 +516,8 @@ impl Space {
             let r = self.rooms.get_mut(&room).expect("found above");
             r.floating.retain(|(x, _)| *x != w);
             r.floating_focus = None;
-            let zone = r.focused_zone;
-            let width = self.settings.column;
+            let zone = r.zone_for_new();
+            let width = r.zones[zone].column.unwrap_or(self.settings.column);
             let spot = r.zones[zone].strip.open(w, width);
             self.log.record(vec![Change::Moved { window: w, from: None, to: Some(Place { room, zone, spot }) }]);
         } else if let Some(from) = self.take(w) {
@@ -590,13 +615,15 @@ impl Space {
         // A scratchpad's windows take its whole width, and scroll.
         let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
         let r = self.rooms.get_mut(&room)?;
-        let zone = r.focused_zone;
+        let zone = r.zone_for_new();
+        let width = r.zones[zone].column.unwrap_or(width);
         let spot = r.zones[zone].strip.open(w, width);
         let place = Place { room, zone, spot };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
         self.focus(w);
+        self.swap_in(w);
         self.tidy();
-        Some(place)
+        self.place(w)
     }
 
     /// A new tiled window at a given spot of a room's zone, focused: a
@@ -606,6 +633,7 @@ impl Space {
         let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
         let r = self.rooms.get_mut(&room)?;
         let zone = zone.min(r.zones.len() - 1);
+        let width = r.zones[zone].column.unwrap_or(width);
         r.zones[zone].strip.put(w, spot, width);
         let place = Place { room, zone, spot: r.zones[zone].strip.find(w)? };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
@@ -619,13 +647,15 @@ impl Space {
         let room = self.active_room(self.active?)?;
         let width = self.settings.column;
         let r = self.rooms.get_mut(&room)?;
-        let zone = r.focused_zone;
+        let zone = r.zone_for_new();
+        let width = r.zones[zone].column.unwrap_or(width);
         let spot = r.zones[zone].strip.open(w, width);
         let place = Place { room, zone, spot };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
         self.focus(w);
+        self.swap_in(w);
         self.tidy();
-        Some(place)
+        self.place(w)
     }
 
     /// A window gone; the one beside it takes the focus.
@@ -653,6 +683,13 @@ impl Space {
         // closed had scrolled the strip to itself, and left it showing
         // nothing (Akusen, 2026-12-09: Telegram's picture viewer).
         self.keep_in_view(from.room);
+        // Where the windows beside swap with the main zone's, and it was
+        // the last there, the one that takes the focus takes its place.
+        if let Some(f) = self.focused.filter(|f| self.room_of(*f) == Some(from.room))
+            && self.rooms.get(&from.room).is_some_and(|r| r.zones[r.main_zone()].strip.is_empty())
+        {
+            self.swap_in(f);
+        }
         self.tidy();
     }
 
@@ -672,12 +709,7 @@ impl Space {
 
     /// The area a tiled window's zone lays its windows out in, on the plane.
     fn zone_area(&self, place: Place) -> Option<Rect> {
-        let rect = self.room_rect(place.room)?;
-        let (m, _) = self.room_home(place.room)?;
-        let u = self.monitors[m].usable;
-        let room = self.rooms.get(&place.room)?;
-        let work = Rect::new(rect.x + u.x, rect.y + u.y, u.w, u.h);
-        room.zone_areas(work, room.zones[0].axis).into_iter().nth(place.zone)
+        self.zone_areas(place.room).into_iter().nth(place.zone)
     }
 
     /// In a dwindle zone, the cut under one edge of `w` (`vertical`: its
@@ -739,10 +771,14 @@ impl Space {
     /// (in dwindle, while it is focused), as niri does.
     pub fn covers(&self, w: WindowId) -> bool {
         let Some(place) = self.place(w) else { return true };
-        let Some(zone) = self.rooms.get(&place.room).map(|r| &r.zones[place.zone]) else { return true };
+        let Some(r) = self.rooms.get(&place.room) else { return true };
+        if r.zones.len() > 1 {
+            return r.tile_focus() == Some(w);
+        }
+        let zone = &r.zones[place.zone];
         match zone.layout {
             Layout::Scrolling => zone.strip.in_focused_column(w),
-            Layout::Dwindle => zone.strip.focused() == Some(w),
+            Layout::Dwindle | Layout::Monocle => zone.strip.focused() == Some(w),
         }
     }
 
@@ -786,62 +822,97 @@ impl Space {
 
     /// A room's focused zone scrolled so its focused column is seen whole.
     fn keep_in_view(&mut self, room: RoomId) {
+        if let Some(zone) = self.rooms.get(&room).map(|r| r.focused_zone) {
+            self.keep_zone_in_view(room, zone);
+        }
+    }
+
+    /// One of its zones, as `keep_in_view`.
+    fn keep_zone_in_view(&mut self, room: RoomId, zone: usize) {
         let gap = self.settings.gap;
-        let pad = self.pad_monitor().filter(|_| self.is_pad(room)).and_then(|m| self.pad_area(m, true));
-        let size = match pad {
-            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
-            None => self.room_home(room).map(|(m, _)| self.monitors[m].usable),
-        };
-        let (Some(size), Some(r)) = (size, self.rooms.get_mut(&room)) else { return };
-        let zone = &mut r.zones[r.focused_zone];
-        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
-        zone.strip.keep_in_view(length, gap);
+        let Some(length) = self.zone_length(room, zone) else { return };
+        if let Some(z) = self.rooms.get_mut(&room).and_then(|r| r.zones.get_mut(zone)) {
+            z.strip.keep_in_view(length, gap);
+        }
     }
 
     /// The focused column in the middle of its zone.
     pub fn center_column(&mut self) {
         let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
-        let Some(size) = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable) else { return };
+        let Some(length) = self.zone_length(place.room, place.zone) else { return };
         let gap = self.settings.gap;
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
-        let zone = &mut r.zones[place.zone];
-        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, size.w * zone.share, size.h));
-        zone.strip.center(length, gap);
+        r.zones[place.zone].strip.center(length, gap);
     }
 
-    /// The window beside the focused one on the screen, `by` giving the
-    /// way along the zone's axis (`across`: across it), in a dwindle zone;
-    /// None in a scrolling one, which goes by columns and rows instead.
-    fn beside(&self, by: isize, across: bool) -> Option<Option<WindowId>> {
+    /// The window beside the focused one in its zone, `by` places along its
+    /// room's axis (`across`: across it); none past the zone's edge. The
+    /// strip's own focus goes with it in a scrolling zone.
+    fn beside(&mut self, by: isize, across: bool) -> Option<WindowId> {
         let w = self.focused?;
         let place = self.place(w)?;
-        let zone = &self.rooms.get(&place.room)?.zones[place.zone];
-        if zone.layout != Layout::Dwindle {
-            return None;
-        }
-        let placed: Vec<(WindowId, Rect)> = self.arrange().into_iter().filter(|p| p.room == place.room && zone.strip.contains(p.window)).map(|p| (p.window, p.rect)).collect();
-        let step = by.signum() as i32;
-        let horizontal = (zone.axis == Axis::Horizontal) != across;
-        let (dx, dy) = if horizontal { (step, 0) } else { (0, step) };
-        Some(dwindle::neighbour(&placed, w, dx, dy))
+        let (dx, dy) = self.way(place.room, by, across);
+        let placed: Vec<(WindowId, Rect)> = if self.rooms[&place.room].zones[place.zone].layout == Layout::Dwindle {
+            let strip = &self.rooms[&place.room].zones[place.zone].strip;
+            self.arrange().into_iter().filter(|p| p.room == place.room && strip.contains(p.window)).map(|p| (p.window, p.rect)).collect()
+        } else {
+            Vec::new()
+        };
+        let zone = &mut self.rooms.get_mut(&place.room)?.zones[place.zone];
+        // Along the zone's own axis: its columns, or its windows in turn.
+        let along = (zone.axis == Axis::Horizontal) == (dx != 0);
+        let found = match zone.layout {
+            Layout::Dwindle => dwindle::neighbour(&placed, w, dx, dy),
+            Layout::Scrolling if along => zone.strip.focus_column(by),
+            Layout::Scrolling => zone.strip.focus_row(by),
+            Layout::Monocle if along => zone.strip.in_turn(w, by),
+            Layout::Monocle => None,
+        };
+        found.filter(|x| *x != w)
     }
 
-    /// The focused window's place swapped with the one beside it (dwindle).
-    fn swap_beside(&mut self, by: isize, across: bool) -> bool {
-        let Some(found) = self.beside(by, across) else { return false };
-        if let Some(other) = found {
-            self.reshape(|strip, _| strip.swap(other));
+    /// The focus `by` places along its room's axis, or across it: in its
+    /// zone, or past its edge in the one beside.
+    fn step(&mut self, by: isize, across: bool) {
+        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
+        match self.beside(by, across) {
+            Some(w) => self.focus(w),
+            None => {
+                let way = self.way(place.room, by, across);
+                self.focus_beside_zone(way);
+            }
         }
-        true
+    }
+
+    /// The focused window (with its column, along a scrolling zone) moved
+    /// `by` places along its room's axis, or across it: in its zone, or
+    /// past its edge into the one beside.
+    fn shift(&mut self, by: isize, across: bool) {
+        let Some(w) = self.focused else { return };
+        let Some(place) = self.place(w) else { return };
+        let way = self.way(place.room, by, across);
+        let zone = &self.rooms[&place.room].zones[place.zone];
+        let along = (zone.axis == Axis::Horizontal) == (way.0 != 0);
+        match zone.layout {
+            Layout::Scrolling if along => self.reshape(|strip, _| strip.move_column(by).is_some()),
+            Layout::Scrolling => self.reshape(|strip, _| strip.move_row(by)),
+            Layout::Dwindle | Layout::Monocle => {
+                if let Some(other) = self.beside(by, across) {
+                    self.reshape(|strip, _| strip.swap(other));
+                }
+            }
+        }
+        if self.place(w) == Some(place) && self.rooms[&place.room].zones.len() > 1 {
+            self.move_beside_zone(way);
+        }
     }
 
     /// The room the focused window is in (or the active monitor's shown
     /// one) laid out as `layout`; the room `by` layouts along when None.
     pub fn set_room_layout(&mut self, room: RoomId, layout: Layout) {
-        if let Some(r) = self.rooms.get_mut(&room) {
-            for z in &mut r.zones {
-                z.layout = layout;
-            }
+        // A divided room's zones have the layouts its preset says.
+        if let Some(r) = self.rooms.get_mut(&room).filter(|r| r.zones.len() == 1) {
+            r.zones[0].layout = layout;
         }
         if let Some(w) = self.focused {
             self.focus(w);
@@ -864,59 +935,32 @@ impl Space {
         m.layout = layout;
         let rooms = m.rooms.clone();
         for r in rooms {
-            if let Some(room) = self.rooms.get_mut(&r) {
-                for z in &mut room.zones {
-                    z.layout = layout;
-                }
+            if let Some(room) = self.rooms.get_mut(&r).filter(|r| r.zones.len() == 1) {
+                room.zones[0].layout = layout;
             }
         }
         self.tidy();
     }
 
-    /// The column `by` places away, in the focused window's zone, focused.
+    /// The column `by` places away, focused; past the zone's last, the zone
+    /// beside.
     pub fn focus_column(&mut self, by: isize) {
-        if let Some(found) = self.beside(by, false) {
-            if let Some(w) = found {
-                self.focus(w);
-            }
-            return;
-        }
-        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
-        let next = self.rooms.get_mut(&place.room).and_then(|r| r.zones[place.zone].strip.focus_column(by));
-        if let Some(w) = next {
-            self.focus(w);
-        }
+        self.step(by, false);
     }
 
     /// The focused column moved `by` places.
     pub fn move_column(&mut self, by: isize) {
-        if self.swap_beside(by, false) {
-            return;
-        }
-        self.reshape(|strip, _| strip.move_column(by).is_some());
+        self.shift(by, false);
     }
 
     /// The window `by` rows away in the focused window's column, focused.
     pub fn focus_row(&mut self, by: isize) {
-        if let Some(found) = self.beside(by, true) {
-            if let Some(w) = found {
-                self.focus(w);
-            }
-            return;
-        }
-        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
-        let next = self.rooms.get_mut(&place.room).and_then(|r| r.zones[place.zone].strip.focus_row(by));
-        if let Some(w) = next {
-            self.focus(w);
-        }
+        self.step(by, true);
     }
 
     /// The focused window moved `by` rows inside its column.
     pub fn move_row(&mut self, by: isize) {
-        if self.swap_beside(by, true) {
-            return;
-        }
-        self.reshape(|strip, _| strip.move_row(by));
+        self.shift(by, true);
     }
 
     /// The focused window into the column on its `side` (−1 before, 1
@@ -963,9 +1007,7 @@ impl Space {
     pub fn zone_of(&self, w: WindowId) -> Option<(Axis, f64, Layout)> {
         let place = self.place(w)?;
         let zone = &self.rooms.get(&place.room)?.zones[place.zone];
-        let usable = self.room_home(place.room).map(|(m, _)| self.monitors[m].usable)?;
-        let (length, _) = zone.axis.along(Rect::new(0.0, 0.0, usable.w * zone.share, usable.h));
-        Some((zone.axis, length, zone.layout))
+        Some((zone.axis, self.zone_length(place.room, place.zone)?, zone.layout))
     }
 
     /// The windows of a tiled window's column, in order.
@@ -1002,6 +1044,12 @@ impl Space {
         if let Some(r) = self.rooms.get_mut(&place.room) {
             r.zones[place.zone].strip.set_heights(weights);
         }
+    }
+
+    /// How wide a tiled window's column is, a share of its zone.
+    pub fn column_width(&self, w: WindowId) -> Option<f64> {
+        let place = self.place(w)?;
+        self.rooms.get(&place.room)?.zones[place.zone].strip.width_of(w)
     }
 
     /// A window's column `width` wide (a share of its zone), as a rule
@@ -1105,7 +1153,8 @@ impl Space {
             }
             let Some(from) = self.take(*w) else { continue };
             let r = self.rooms.get_mut(&room).unwrap();
-            let zone = r.focused_zone;
+            let zone = r.zone_for_new();
+            let width = r.zones[zone].column.unwrap_or(width);
             let spot = r.zones[zone].strip.open(*w, width);
             changes.push(Change::Moved { window: *w, from: Some(from), to: Some(Place { room, zone, spot }) });
         }

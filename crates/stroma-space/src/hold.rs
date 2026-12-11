@@ -32,7 +32,7 @@ pub(crate) struct Lifted {
     /// The width of the column it came from: the placeholder's.
     width: f64,
     /// Where the placeholder was last put.
-    held: Option<(RoomId, Beside)>,
+    held: Option<(RoomId, usize, Beside)>,
     /// Lifted floating (Mod+Shift over the tiles): its room and place
     /// there, where it goes back unless the placeholder stands somewhere.
     floating: Option<(RoomId, Rect)>,
@@ -99,13 +99,17 @@ impl Space {
         if !self.rooms.contains_key(&room) {
             return false;
         }
-        let placed: Vec<(WindowId, Rect)> = self.arrange().into_iter().filter(|x| x.room == room && !x.floating).map(|x| (x.window, x.rect)).collect();
+        // The zone it is over, and the windows there.
+        let zone = self.zone_at(room, p).unwrap_or(self.rooms[&room].focused_zone);
+        let strip = &self.rooms[&room].zones[zone].strip;
+        let placed: Vec<(WindowId, Rect)> = self.arrange().into_iter().filter(|x| x.room == room && !x.floating && strip.contains(x.window)).map(|x| (x.window, x.rect)).collect();
         // Over the placeholder itself: it stays.
         if placed.iter().any(|(w, r)| *w == HOLDER && r.contains(p)) {
             return false;
         }
-        let axis = self.rooms[&room].zones[0].axis;
-        let dwindle = self.rooms[&room].zones[0].layout == Layout::Dwindle;
+        let axis = self.rooms[&room].zones[zone].axis;
+        let layout = self.rooms[&room].zones[zone].layout;
+        let (dwindle, one) = (layout == Layout::Dwindle, layout == Layout::Monocle);
         let others: Vec<&(WindowId, Rect)> = placed.iter().filter(|(w, _)| *w != HOLDER).collect();
         // A rectangle along the strip's axis and across it: start, length.
         let along = |r: &Rect| -> (f64, f64, f64, f64) {
@@ -131,6 +135,8 @@ impl Space {
                 } else {
                     Beside::Below(*w)
                 }
+            } else if one {
+                if fa < 0.5 { Beside::Before(*w) } else { Beside::After(*w) }
             } else if fc < 0.25 {
                 Beside::Above(*w)
             } else if fc > 0.75 {
@@ -157,13 +163,14 @@ impl Space {
                 None => Beside::Alone,
             }
         };
-        if lifted.held == Some((room, beside)) {
+        if lifted.held == Some((room, zone, beside)) {
             return false;
         }
         // Standing alone where it would go as a column of its own: it is
         // there already.
         if let Some(place) = self.place(HOLDER)
             && place.room == room
+            && place.zone == zone
             && place.spot.alone
             && let Some(r) = self.rooms.get(&room)
         {
@@ -172,11 +179,13 @@ impl Space {
             let there = match beside {
                 Beside::Before(w) => next_to(w, -1),
                 Beside::After(w) => next_to(w, 1),
+                // The only one there.
+                Beside::Alone => true,
                 _ => false,
             };
             if there {
                 if let Some(l) = &mut self.lifted {
-                    l.held = Some((room, beside));
+                    l.held = Some((room, zone, beside));
                 }
                 return false;
             }
@@ -192,13 +201,8 @@ impl Space {
             lifted.width
         };
         let gap = self.settings.gap;
-        let area = match self.pad_monitor().filter(|_| self.is_pad(room)).and_then(|m| self.pad_area(m, true)) {
-            Some(a) => Some(Rect::new(0.0, 0.0, a.w, a.h)),
-            None => self.room_home(room).map(|(m, _)| self.monitors[m].usable),
-        };
+        let length = self.zone_length(room, zone);
         let r = self.rooms.get_mut(&room).expect("checked above");
-        let zone = r.focused_zone.min(r.zones.len() - 1);
-        let length = area.map(|a| r.zones[zone].axis.along(Rect::new(0.0, 0.0, a.w * r.zones[zone].share, a.h)).0);
         let strip = &mut r.zones[zone].strip;
         let spot = match beside {
             Beside::Alone => Spot { column: 0, row: 0, alone: true },
@@ -224,7 +228,7 @@ impl Space {
             strip.focus(f);
         }
         if let Some(l) = &mut self.lifted {
-            l.held = Some((room, beside));
+            l.held = Some((room, zone, beside));
         }
         self.tidy();
         true

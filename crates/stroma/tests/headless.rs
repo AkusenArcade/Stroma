@@ -5070,3 +5070,175 @@ fn reduced_motion_moves_nothing_on_its_own() {
     assert!(part < whole && part > small, "under the fingers: {part}, between {small} and {whole}");
     s.lift();
 }
+
+// Zones (crate::zones).
+
+impl Stroma {
+    /// A window of this colour, its id.
+    fn coloured(&mut self, colour: &str) -> u64 {
+        let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
+        self.client(&["--colour", colour]);
+        self.settle();
+        self.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).expect("a new window")
+    }
+}
+
+/// A room divided by a preset: the windows stay in its main zone, one sent
+/// to the other goes there; whole again by "none". Nothing at rest.
+#[test]
+fn a_preset_divides_a_room_into_zones() {
+    let mut s = Stroma::start();
+    let events = s.events();
+    let mut seen = Seen::default();
+    let (a, b) = (s.window(), s.window());
+    s.act(Action::RoomPreset("beside".into()));
+    s.settle();
+    seen.until(&events, "the preset", |s| s.rooms.first().is_some_and(|r| r.preset.as_deref() == Some("beside")));
+    // Seven tenths of 1920: both there, half of it each.
+    assert_eq!(s.place(a)[0], 12.0);
+    assert!(s.place(b)[0] + s.place(b)[2] <= 1344.0 - 11.0, "{:?}", s.place(b));
+    s.act(Action::SendToZone(1));
+    s.settle();
+    let p = s.place(b);
+    assert_eq!((p[0], p[0] + p[2]), (1356.0, 1908.0), "the strip beside: {p:?}");
+    assert_eq!(s.focused(), Some(b));
+    s.act(Action::FocusColumn(-1));
+    assert_eq!(s.focused(), Some(a), "over the line between them");
+    s.act(Action::FocusZone(1));
+    assert_eq!(s.focused(), Some(b));
+    s.settle();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+    // The layout of the zone with the focus alone.
+    s.act(Action::RoomLayout("monocle".into()));
+    s.settle();
+    assert_eq!(s.place(b)[3], 1056.0, "the zone's whole height");
+    s.act(Action::RoomPreset("none".into()));
+    s.settle();
+    seen.until(&events, "whole again", |s| s.rooms.first().is_some_and(|r| r.preset.is_none()));
+    assert_eq!(s.place(a)[0], 12.0);
+    assert_eq!(s.place(b)[2], s.place(a)[2]);
+}
+
+/// A window scrolled past its zone's edge is cut there, drawn and pressed:
+/// the zone beside it is not its.
+#[test]
+fn a_window_past_its_zones_edge_is_cut_there() {
+    let toml = "[presets.two]\nzones = [{ size = 1 }, { size = 1, main = true, column = 0.7 }]\n\n[input]\nfocus-follows-mouse = false\n";
+    let mut s = Stroma::start_config(toml);
+    s.act(Action::RoomPreset("two".into()));
+    let a = s.coloured("c06040");
+    s.act(Action::SendToZone(-1));
+    s.settle();
+    // Two in the other zone, more than it shows: the first reaches past
+    // its left edge, over the first zone's window.
+    s.act(Action::FocusWindow(a));
+    let b = s.coloured("40c060");
+    s.act(Action::SendToZone(1));
+    s.act(Action::FocusWindow(b));
+    let c = s.coloured("4060c0");
+    s.settle();
+    let (pa, pb, pc) = (s.place(a), s.place(b), s.place(c));
+    assert!(pb[0] < 960.0 && pb[0] + pb[2] > 972.0 && pc[0] > 960.0, "{pa:?} {pb:?} {pc:?}");
+    let shot = s.dir.join("cut.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgb8();
+    let y = 300;
+    let mine = |x: u32| img.get_pixel(x, y).0;
+    let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) < 12);
+    assert!((0..960).all(|x| !near(mine(x), [0x40, 0xc0, 0x60])), "none of it over the other zone");
+    assert!((962..pc[0] as u32).any(|x| near(mine(x), [0x40, 0xc0, 0x60])), "and what is left of it is there");
+    // A press on the first zone, where the strip would reach, is its own.
+    s.input(Input::Motion { x: pb[0].max(pa[0]) + 20.0, y: 300.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(a));
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
+/// The line between two zones, dragged, gives one what the other loses.
+#[test]
+fn the_line_between_two_zones_is_dragged() {
+    let mut s = Stroma::start_config("[presets.two]\nzones = [{ layout = \"monocle\" }, { layout = \"monocle\" }]\n");
+    let a = s.window();
+    s.act(Action::RoomPreset("two".into()));
+    s.settle();
+    assert_eq!(s.place(a), [12.0, 12.0, 936.0, 1056.0]);
+    s.input(Input::Motion { x: 961.0, y: 900.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    for x in [1000.0, 1100.0, 1201.0] {
+        s.input(Input::Motion { x, y: 880.0 });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.place(a)[2], 1176.0, "240 more");
+    s.input(Input::Motion { x: 1400.0, y: 880.0 });
+    s.settle();
+    assert_eq!(s.place(a)[2], 1176.0, "let go");
+    // It shows at rest: the theme's line, in the middle of its length.
+    let shot = s.dir.join("line.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgb8();
+    assert_ne!(img.get_pixel(1200, 540), img.get_pixel(1200, 60), "the line");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
+/// Center focus: the window pressed in a wing takes the middle, the one
+/// there its place; a pointer passing over it does nothing.
+#[test]
+fn center_focus_brings_a_wing_to_the_middle() {
+    let mut s = Stroma::start();
+    let (a, b, c) = (s.window(), s.window(), s.window());
+    s.act(Action::RoomPreset("center-focus".into()));
+    s.settle();
+    let middle = s.place(c);
+    assert!((middle[0] - 434.4).abs() < 1.0 && (middle[2] - 1051.2).abs() < 1.5, "{middle:?}");
+    let wing = s.place(a);
+    s.input(Input::Motion { x: wing[0] + 50.0, y: wing[1] + 50.0 });
+    s.settle();
+    assert_eq!(s.place(a), wing, "passed over");
+    assert_eq!(s.focused(), Some(a));
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!((s.place(a), s.place(c)), (middle, wing));
+    assert_eq!(s.focused(), Some(a));
+    // From the keyboard: the one on the other side.
+    s.act(Action::FocusWindow(b));
+    s.settle();
+    assert_eq!(s.place(b), middle);
+    // A new one is the middle's, and gives it back as it closes.
+    let d = s.window();
+    assert_eq!(s.place(d), middle);
+    s.act(Action::CloseWindow(Some(d)));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.windows().len() != 3 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.settle();
+    let f = s.focused().expect("a focus");
+    assert_eq!(s.place(f), middle);
+}
+
+/// The stage: a window of 1920 by 1080 pixels on a larger screen, whatever
+/// its scale.
+#[test]
+fn the_stage_is_an_exact_size() {
+    for (scale, wide) in [("1", 1920.0), ("1.5", 1280.0)] {
+        CONFIG.with(|c| *c.borrow_mut() = Some(format!("[[monitor]]\nname = \"STROMA-1\"\nscale = {scale}\n")));
+        let mut s = Stroma::start_heads("3440x1440");
+        let a = s.window();
+        s.act(Action::RoomPreset("stage".into()));
+        s.settle();
+        let p = s.place(a);
+        assert!((p[2] - wide).abs() < 0.5 && (p[3] - wide * 9.0 / 16.0).abs() < 0.5, "{scale}: {p:?}");
+        // The next window beside it, not on it.
+        let b = s.window();
+        assert_eq!(s.place(a), p);
+        assert!(s.place(b)[0] >= p[0] + p[2] || s.place(b)[1] >= p[1] + p[3]);
+    }
+}

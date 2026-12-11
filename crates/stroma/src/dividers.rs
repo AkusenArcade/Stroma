@@ -3,11 +3,11 @@
 //! and the next. At rest it is off the screen, as the gap is; switching
 //! rooms, it crosses the screen on the windows' spring, so even between
 //! empty rooms, over a wallpaper that does not move, the switch is seen.
-//! Phase 7's zones are divided by the same line (docs/plan.md).
+//! A room's zones are divided by the same line, there at rest.
 
 use genoma_core::timing::Timing;
 use genoma_scene::{Kind, NodeId, Prop, Role, Value};
-use stroma_space::{MonitorId, Point, Rect};
+use stroma_space::{Axis, MonitorId, Point, Rect};
 
 use crate::{App, app::num};
 
@@ -29,7 +29,8 @@ fn stops(look: &crate::app::Look) -> Value {
 
 impl App {
     /// A line for each gap between two rooms of a head's monitor, where its
-    /// camera shows it, moving as the windows do. None in the overview,
+    /// camera shows it, and for each between two zones of a room, moving as
+    /// the windows do. None in the overview,
     /// where the rooms' plates part them.
     pub(crate) fn place_dividers(&mut self, views: &[(MonitorId, Point, (f32, f32))], timing: Option<Timing>) {
         let shown = !self.overview.open && self.overview.amount <= 0.0;
@@ -51,6 +52,19 @@ impl App {
                     [x - THICK / 2.0, y - len / 2.0, THICK, len]
                 };
                 wanted.push((monitor, i, r));
+            }
+            for room in m.rooms() {
+                for (i, b) in self.space.borders(*room).iter().enumerate() {
+                    let l = b.line;
+                    let (x, y) = (origin.0 + (l.x - view.x) as f32, origin.1 + (l.y - view.y) as f32);
+                    let (w, h) = (l.w as f32, l.h as f32);
+                    let r = match b.axis {
+                        Axis::Horizontal => [x - THICK / 2.0, y + h * (1.0 - LENGTH) / 2.0, THICK, h * LENGTH],
+                        Axis::Vertical => [x + w * (1.0 - LENGTH) / 2.0, y - THICK / 2.0, w * LENGTH, THICK],
+                    };
+                    // A number no gap between rooms has.
+                    wanted.push((monitor, (1 << 40) | (room.0 as usize) << 8 | i, r));
+                }
             }
         }
         // Lines no gap needs any more go; new ones are where they belong at

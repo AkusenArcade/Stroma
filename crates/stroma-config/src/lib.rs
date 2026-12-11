@@ -18,6 +18,9 @@ pub use stroma_ipc::Action;
 use toml::{Table, Value};
 
 pub mod edit;
+mod presets;
+
+pub use presets::{Preset, Split, ZoneDecl, ZoneSize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -33,6 +36,8 @@ pub struct Config {
     pub background: Background,
     pub timing: Timing,
     pub accessibility: Accessibility,
+    /// Rooms divided into zones, by name, Stroma's own among them.
+    pub presets: BTreeMap<String, Preset>,
     #[serde(rename = "monitor")]
     pub monitors: Vec<MonitorConfig>,
     /// Command lines run once, when Stroma starts.
@@ -78,16 +83,21 @@ pub struct RoomDecl {
     /// How it lays out its windows, over its monitor's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<RoomLayout>,
+    /// The preset that divides it into zones, or "none".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 /// How a room lays out its windows: columns in a strip that scrolls (as
-/// niri), or each new window halving the space left (dwindle).
+/// niri), each new window halving the space left (dwindle), or one window
+/// at a time (monocle).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum RoomLayout {
     #[default]
     Scrolling,
     Dwindle,
+    Monocle,
 }
 
 /// A window rule. `app-id` and `title` are regular expressions, matched
@@ -561,10 +571,13 @@ pub struct SavedWindow {
     /// moved the line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split: Option<f64>,
-    /// How its room laid out its windows (`scrolling`, `dwindle`), chosen
+    /// How its room laid out its windows (`scrolling`, `dwindle`…), chosen
     /// by hand or not: the room comes back so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// The preset that divided its room into zones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub fullscreen: bool,
 }
 
@@ -1159,6 +1172,7 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 
 "Mod+Tab" = "toggle-overview"
 "Mod+Ctrl+Space" = "room-layout next"
+"Mod+Ctrl+Shift+Space" = "room-preset next"
 "Mod+Alt+WheelScrollDown" = "zoom-overview 1"
 "Mod+Alt+WheelScrollUp" = "zoom-overview -1"
 "Mod+MouseMiddle" = "toggle-scratchpad"
@@ -1217,6 +1231,19 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
             && ModeAsked::parse(mode).is_none()
         {
             return Err(format!("monitor {}: mode `{mode}`: expected \"WIDTHxHEIGHT\" or \"WIDTHxHEIGHT@HZ\"", m.name));
+        }
+    }
+    for (name, p) in &config.presets {
+        if let Some(e) = presets::wrong(p) {
+            return Err(format!("preset {name}: {e}"));
+        }
+    }
+    for (name, p) in presets::built_in() {
+        config.presets.entry(name).or_insert(p);
+    }
+    for r in &config.rooms {
+        if let Some(p) = r.preset.as_ref().filter(|p| *p != "none" && !config.presets.contains_key(*p)) {
+            return Err(format!("room {}: no preset `{p}`", r.name));
         }
     }
     // A rule that cannot match is a mistake to say now, not a rule

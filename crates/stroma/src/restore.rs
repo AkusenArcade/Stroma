@@ -74,6 +74,8 @@ pub struct Back {
     pub split: Option<f64>,
     /// Its room's layout.
     pub layout: Option<stroma_space::Layout>,
+    /// The preset that divided it.
+    pub preset: Option<String>,
     pub fullscreen: bool,
 }
 
@@ -199,11 +201,16 @@ impl App {
                     room_name: self.space.room(room).and_then(|r| r.name.clone()),
                     floating: w.floating,
                     size: [w.place[2], w.place[3]],
-                    width: (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
+                    width: match self.space.room(room) {
+                        // In a zone, its column's share of it.
+                        Some(r) if r.zone_count() > 1 => self.space.column_width(*id),
+                        _ => (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
+                    },
                     spot: if w.floating { None } else { self.space.place(*id).map(|p| [p.zone, p.spot.column, p.spot.row]) },
                     height: if w.floating { None } else { self.space.window_height(*id) },
                     split: if w.floating { None } else { self.space.window_split(*id) },
                     layout: if w.floating { None } else { self.space.room(room).map(|r| r.layout().name().to_owned()) },
+                    preset: self.space.room(room).and_then(|r| r.preset().map(str::to_owned)),
                     fullscreen: w.fullscreen,
                 })
             })
@@ -308,6 +315,7 @@ impl App {
             height: if w.floating { None } else { w.height },
             split: if w.floating { None } else { w.split },
             layout: if w.floating { None } else { w.layout.as_deref().and_then(stroma_space::Layout::from_name) },
+            preset: w.preset.clone(),
             fullscreen: w.fullscreen,
         })
     }
@@ -339,7 +347,12 @@ impl App {
         // before the first that was after it.
         let before = here.iter().filter(|(_, s)| s[1] < column).map(|(p, _)| p.column).max();
         let after = here.iter().filter(|(_, s)| s[1] > column).map(|(p, _)| p.column).min();
-        let at = before.map(|c| c + 1).or(after)?;
+        let at = match before.map(|c| c + 1).or(after) {
+            Some(at) => at,
+            // The first back of its zone, in a room of several.
+            None if self.space.room(room).is_some_and(|r| r.zone_count() > 1) => 0,
+            None => return None,
+        };
         Some((zone, Spot { column: at, row: 0, alone: true }))
     }
 

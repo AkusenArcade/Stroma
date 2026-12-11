@@ -4,7 +4,7 @@
 //! strip are worked out when the fingers land; between two of them the
 //! strip stands in proportion, and past the last it gives a little.
 
-use crate::{Layout, MonitorId, Rect, RoomId, Space, WindowId};
+use crate::{Layout, MonitorId, RoomId, Space, WindowId};
 
 /// How far past its ends a strip, or a line of rooms, gives: a share of a
 /// step, however far the fingers go on.
@@ -58,7 +58,7 @@ impl Space {
         if z.strip.is_empty() {
             return None;
         }
-        if z.layout == Layout::Dwindle {
+        if z.layout != Layout::Scrolling {
             return Some(Slide { room, zone, stops: Vec::new(), at: 0, from: 0.0, stepped: Some(0) });
         }
         let length = self.zone_length(room, zone)?;
@@ -118,14 +118,9 @@ impl Space {
 
     /// The zone's length along its axis, on the monitor its room is on (a
     /// scratchpad's on its plate).
-    fn zone_length(&self, room: RoomId, zone: usize) -> Option<f64> {
-        let pad = self.pad_monitor().filter(|_| self.is_pad(room)).and_then(|m| self.pad_area(m, true));
-        let size = match pad {
-            Some(a) => Rect::new(0.0, 0.0, a.w, a.h),
-            None => self.room_home(room).map(|(m, _)| self.monitors[m].usable)?,
-        };
-        let z = self.rooms.get(&room)?.zones.get(zone)?;
-        Some(z.axis.along(Rect::new(0.0, 0.0, size.w * z.share, size.h)).0)
+    pub(crate) fn zone_length(&self, room: RoomId, zone: usize) -> Option<f64> {
+        let area = self.zone_areas(room).into_iter().nth(zone)?;
+        Some(self.rooms.get(&room)?.zones.get(zone)?.axis.along(area).0)
     }
 }
 
