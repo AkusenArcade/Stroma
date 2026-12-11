@@ -947,7 +947,8 @@ screen does without a tone-mapping pass of their own.
   this phase's part of it built the same day: `[accessibility]` with
   `reduced-motion`, `sticky-keys`, `slow-keys`, `bounce-keys`,
   `colour-filter` (protanopia, deuteranopia, tritanopia, grey, inverted) and
-  `find-pointer`. Left: Bioma's Settings for them.
+  `find-pointer`. Bioma's Settings have a page for them (its branch
+  `accessibility`, until Akusen runs a Stroma that reads them).
 
 ### 7. Stroma's layouts — 4 weeks
 
