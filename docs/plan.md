@@ -882,6 +882,15 @@ screen does without a tone-mapping pass of their own.
   stretched and never empty: growing, its frame sets out once the client has
   drawn (5 to 19 ms after it is asked, 100 at most); shrinking, the old
   picture stays and fades into the new one as the frame comes to rest.
+- **Windows soften behind an open cell** (Akusen, 2026-12-12; optional,
+  off by default): when the shell opens a cell, the windows below it blur,
+  as Bioma's organisms do, but more lightly and without stepping back (no
+  scale, no fade). The shell says so through stroma-scene-v1 (a panel open,
+  with its progress, so the blur follows the cell's own opening and
+  closing and its timing); Stroma draws the blur, so any shell that says it
+  gets it. Its strength is settable, and a shell may send its own. The
+  window being typed into by the cell (none today) would stay sharp. Open:
+  whether a fullscreen game is left out.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
   texture): so it is, through stroma-scene-v1. Without Bioma (done
   2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =
