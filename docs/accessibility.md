@@ -2,9 +2,10 @@
 
 The list round 4 asked for before deciding what goes in v1 and when
 (questions.md, 37: "a precise list first, then decide when"). Written
-2026-12-11. The days are guesses. **Akusen decides the last column.**
+2026-12-11; the days are guesses. **Decided the same day (Akusen): all as
+proposed**, the last column being when each is done.
 
-| What | What it is | Where it would be done | Days | Proposed |
+| What | What it is | Where it would be done | Days | When |
 |---|---|---|---|---|
 | Native zoom | The screen magnified around the pointer | Stroma (crate::zoom) | done | done |
 | Reduced motion | No motion where nothing is followed by hand | Stroma has `[timing] speed = 0`; a switch in Bioma for its own and Stroma's, told to programs (`enable-animations`) | 1 | phase 6 |

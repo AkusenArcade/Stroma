@@ -943,7 +943,9 @@ screen does without a tone-mapping pass of their own.
     click-method, left-handed) and `[input.mouse]`.
   - libinput tells no taps of four fingers, and tells a tap of three as it
     does a press of the middle button of a touchpad.
-- The accessibility list: docs/accessibility.md, for Akusen to schedule.
+- The accessibility list: docs/accessibility.md, scheduled (2026-12-11). Left
+  in this phase: reduced motion, sticky keys, slow and bounce keys, colour
+  filters, the pointer found by shaking it.
 
 ### 7. Stroma's layouts — 4 weeks
 
