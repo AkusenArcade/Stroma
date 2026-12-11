@@ -889,8 +889,8 @@ screen does without a tone-mapping pass of their own.
   with its progress, so the blur follows the cell's own opening and
   closing and its timing); Stroma draws the blur, so any shell that says it
   gets it. Its strength is settable, and a shell may send its own. The
-  window being typed into by the cell (none today) would stay sharp. Open:
-  whether a fullscreen game is left out.
+  window being typed into by the cell (none today) would stay sharp. A
+  fullscreen game is left out (Akusen, 2026-12-12).
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
   texture): so it is, through stroma-scene-v1. Without Bioma (done
   2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =
