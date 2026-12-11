@@ -691,6 +691,7 @@ impl Space {
         // The column that takes its place seen whole: a fullscreen one
         // closed had scrolled the strip to itself, and left it showing
         // nothing (Akusen, 2026-12-09: Telegram's picture viewer).
+        self.pull_back_zone(from.room, from.zone);
         self.keep_in_view(from.room);
         // Where the windows beside swap with the main zone's, and it was
         // the last there, the one that takes the focus takes its place.
@@ -827,6 +828,17 @@ impl Space {
         if let Some((m, i)) = self.room_home(place.room) {
             self.monitors[m].active = i;
         }
+    }
+
+    /// A zone that lost a column scrolled back as far as its end allows,
+    /// then so its focused column is seen whole.
+    pub(crate) fn pull_back_zone(&mut self, room: RoomId, zone: usize) {
+        let gap = self.settings.gap;
+        let Some(length) = self.zone_length(room, zone) else { return };
+        if let Some(z) = self.rooms.get_mut(&room).and_then(|r| r.zones.get_mut(zone)) {
+            z.strip.pull_back(length, gap);
+        }
+        self.keep_zone_in_view(room, zone);
     }
 
     /// A room's focused zone scrolled so its focused column is seen whole.

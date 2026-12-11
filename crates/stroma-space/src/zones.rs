@@ -489,6 +489,8 @@ impl Space {
         let (gap, scale) = (self.settings.gap, self.scale_of(border.room).max(0.1));
         // A zone this long, as `lengths` measures an exact one.
         let pixels = |len: f64| ((len - 2.0 * gap) * scale).round().max(1.0);
+        let count = self.rooms.get(&border.room).map_or(0, |r| r.zones.len());
+        let before: Vec<Option<f64>> = (0..count).map(|z| self.zone_length(border.room, z)).collect();
         let Some(r) = self.rooms.get_mut(&border.room) else { return };
         let Some(parts) = r.part.split_at(&border.path) else { return };
         let i = border.part;
@@ -506,7 +508,13 @@ impl Space {
                 parts[i + 1].0 = Length::Exact((a + b - first).max(1.0));
             }
         }
-        for zone in 0..self.rooms[&border.room].zones.len() {
+        // Each zone's strip scrolled as far, in proportion, as before.
+        for (zone, was) in before.into_iter().enumerate() {
+            if let (Some(was), Some(is)) = (was, self.zone_length(border.room, zone))
+                && let Some(z) = self.rooms.get_mut(&border.room).and_then(|r| r.zones.get_mut(zone))
+            {
+                z.strip.rescale(was, is, self.settings.gap);
+            }
             self.keep_zone_in_view(border.room, zone);
         }
     }
@@ -602,6 +610,7 @@ impl Space {
         self.log.record(vec![Change::Moved { window: w, from: Some(place), to: now }]);
         self.focus(w);
         self.keep_zone_in_view(place.room, place.zone);
+        self.pull_back_zone(place.room, place.zone);
         self.tidy();
         true
     }
@@ -903,5 +912,31 @@ mod tests {
         s.focus(1);
         assert!(!s.covers(2));
         assert!(rect(&s, 2).x >= 800.0);
+    }
+
+    /// A strip's scroll follows its zone's line, as its columns do, and
+    /// comes back when the windows that made it are sent away (Akusen,
+    /// 2026-12-12: the line dragged left the first column past the zone's
+    /// start and a gap before the line).
+    #[test]
+    fn a_strip_scrolls_with_its_zones_line() {
+        let (mut s, _, room) = space(5);
+        let wide = Preset { name: "wide".into(), whole: Plan::Split { axis: Axis::Horizontal, parts: vec![(Length::Share(0.7), Plan::Zone(ZonePlan { main: true, ..ZonePlan::default() })), (Length::Share(0.3), plan(Layout::Scrolling, Axis::Vertical))] } };
+        s.set_room_preset(room, Some(&wide));
+        for w in [4, 5] {
+            s.focus(w);
+            s.send_to_zone(1);
+        }
+        // Three columns of half the zone: the scroll five had came back.
+        s.focus(3);
+        assert_eq!((rect(&s, 2).x, rect(&s, 3).x), (10.0, 425.0));
+        for at in [600.0, 1000.0, 840.0] {
+            let line = s.borders(room).remove(0);
+            s.move_border(&line, at);
+            let (two, three) = (rect(&s, 2), rect(&s, 3));
+            assert_eq!(two.x, 10.0, "at {at}");
+            assert_eq!(three.x + three.w, at - 10.0, "at {at}: no gap before the line");
+        }
+        assert_eq!(rect(&s, 1).x + rect(&s, 1).w, 0.0, "the first out of sight, its gap at the edge");
     }
 }

@@ -354,6 +354,26 @@ impl Strip {
         Some((before, c.width))
     }
 
+    /// Its zone gone from one length to another: scrolled as far in
+    /// proportion. Its columns are shares of the zone, the scroll is
+    /// length: kept, it left the first column past the zone's start and a
+    /// gap before its end as a line was dragged (Akusen, 2026-12-12).
+    pub fn rescale(&mut self, from: f64, to: f64, gap: f64) {
+        let (was, is) = (from - gap, to - gap);
+        if was > 0.0 && is > 0.0 {
+            self.scroll *= is / was;
+        }
+    }
+
+    /// A column gone: the strip scrolled back as far as its end allows,
+    /// so no room is left empty after its last column while one before is
+    /// out of sight (two sent from beside's room left the third half
+    /// hidden by the scroll four had had).
+    pub fn pull_back(&mut self, length: f64, gap: f64) {
+        let end = self.start_of(self.columns.len(), length, gap);
+        self.scroll = self.scroll.min((end - length).max(0.0));
+    }
+
     /// Scrolled the least that shows the focused column whole.
     pub fn keep_in_view(&mut self, length: f64, gap: f64) {
         self.scroll = if self.columns.get(self.focused).is_some() { self.shown_from(self.focused, self.scroll, length, gap) } else { 0.0 };
