@@ -121,7 +121,7 @@ fn socket() -> Option<PathBuf> {
     Some(stroma_ipc::socket_path(&display))
 }
 
-const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | event-stream | screenshot <file.png> [monitor] | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording> | answer <question> once|always|deny";
+const USAGE: &str = "stroma msg version | windows | monitors | frames | stats | under [x y] | event-stream | screenshot <file.png> [monitor] | action <action …> | input <motion x y | button code press|release | key code press|release | axis dy steps> | replay <recording> | answer <question> once|always|deny";
 
 /// One request to the Stroma at `path`, its answer back.
 fn send(path: &Path, request: &Request) -> Result<Answer, String> {
@@ -159,6 +159,14 @@ pub fn client(args: &[String]) -> i32 {
         Some("monitors") => Request::Monitors,
         Some("frames") => Request::Frames,
         Some("stats") => Request::Stats,
+        Some("under") if args.len() == 1 => Request::Under(None),
+        Some("under") if args.len() == 3 => match (args[1].parse(), args[2].parse()) {
+            (Ok(x), Ok(y)) => Request::Under(Some([x, y])),
+            _ => {
+                eprintln!("under X Y: a point of the layout, in logical units");
+                return 2;
+            }
+        },
         Some("event-stream") => {
             let Some(path) = socket() else {
                 eprintln!("no Stroma here: neither {} nor WAYLAND_DISPLAY is set", stroma_ipc::SOCKET_ENV);

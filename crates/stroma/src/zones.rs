@@ -35,6 +35,11 @@ impl Zones {
     pub(crate) fn opened(&mut self, w: WindowId, lasts: Duration) {
         self.going.insert(w, Instant::now() + lasts);
     }
+
+    /// Whether a window is still on its way to its zone, drawn uncut.
+    pub(crate) fn going(&self, w: WindowId) -> bool {
+        self.going.contains_key(&w)
+    }
 }
 
 /// A preset of the config's as the space has it.

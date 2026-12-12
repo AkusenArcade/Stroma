@@ -366,6 +366,9 @@ pub enum Request {
     Frames,
     /// What drawing has cost since the last time this was asked.
     Stats,
+    /// What Stroma takes to be at a point of the layout (the pointer's,
+    /// by default) and why: lines of text, for finding where a press went.
+    Under(Option<[f64; 2]>),
     /// What the screen shows, drawn again and written as a PNG at this path.
     Screenshot(String),
     /// The same of one monitor, by its name.
@@ -712,6 +715,7 @@ pub enum Reply {
     Monitors(Vec<Monitor>),
     Frames(u64),
     Stats(Stats),
+    Under(Vec<String>),
     Done,
 }
 

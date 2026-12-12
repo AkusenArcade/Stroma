@@ -227,6 +227,11 @@ impl Surfaces {
 
     /// The client's buffer a picture shows, for a monitor to show it
     /// straight (direct scanout): its surface, the dmabuf, and its import.
+    /// The size of the picture a surface shows now, if any.
+    pub fn shown_size(&self, surface: &ObjectId) -> Option<(f32, f32)> {
+        self.shown.get(surface).map(|s| s.size)
+    }
+
     pub fn scanout_buffer(&self, key: u64) -> Result<(ObjectId, Dmabuf, u64), &'static str> {
         let (id, s) = self.shown.iter().find(|(_, s)| s.key == key).ok_or("not a client's picture")?;
         let (Some(held), Some(import)) = (&s.held, s.import) else { return Err("its buffer is not a dmabuf") };

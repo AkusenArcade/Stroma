@@ -5226,6 +5226,25 @@ fn a_window_past_its_zones_edge_is_cut_there() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
 }
 
+/// `under` tells what is at a point, in a divided room too: the window
+/// in its zone, and nothing past the zone's edge.
+#[test]
+fn under_tells_what_is_at_a_point() {
+    let mut s = Stroma::start_config("[presets.two]\nzones = [{ layout = \"monocle\" }, { layout = \"monocle\" }]\n");
+    let a = s.window();
+    s.act(Action::RoomPreset("two".into()));
+    s.settle();
+    let lines = |s: &Stroma, at: [f64; 2]| match s.ask(Request::Under(Some(at))) {
+        Reply::Under(l) => l,
+        r => panic!("{r:?}"),
+    };
+    let here = lines(&s, [100.0, 500.0]);
+    assert!(here.iter().any(|l| l == &format!("window here (`under`): {a} at 12,12")), "{here:#?}");
+    assert!(here.iter().any(|l| l.starts_with(&format!("window {a} ")) && l.contains("model 12,12 936×1056 (here)")), "{here:#?}");
+    let past = lines(&s, [1400.0, 500.0]);
+    assert!(past.iter().any(|l| l == "window here (`under`): none"), "{past:#?}");
+}
+
 /// The line between two zones, dragged, gives one what the other loses.
 #[test]
 fn the_line_between_two_zones_is_dragged() {

@@ -825,14 +825,14 @@ dependencies = [
 
 [[package]]
 name = "genoma-core"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "genoma-render"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "ash",
  "bytemuck",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-scene"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "fast_image_resize",
  "genoma-core",

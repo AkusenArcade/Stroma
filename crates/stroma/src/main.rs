@@ -37,6 +37,7 @@ mod moving;
 mod output_management;
 mod overview;
 mod permissions;
+mod probe;
 mod popups;
 mod portal;
 mod presentation;

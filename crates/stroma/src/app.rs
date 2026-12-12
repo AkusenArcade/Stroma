@@ -183,7 +183,7 @@ pub struct App {
     /// Keys whose press was a bind: their release is not the client's.
     suppressed: HashSet<u32>,
     /// Mouse buttons whose press ran a bind: their release is Stroma's too.
-    suppressed_buttons: HashSet<u32>,
+    pub(crate) suppressed_buttons: HashSet<u32>,
     /// A bound wheel's scroll not yet a whole notch.
     pub(crate) wheel: f64,
     /// The same for a bound horizontal scroll.
@@ -2634,6 +2634,7 @@ impl App {
             // Taken by the socket before it gets here.
             Request::EventStream => Err("an event stream is opened on a connection of its own".into()),
             Request::Frames => Ok(Reply::Frames(self.frames)),
+            Request::Under(at) => Ok(Reply::Under(self.under_report(at))),
             Request::Stats => {
                 let s = self.renderer.stats();
                 let (frames, render, since, late, wakeups) = std::mem::replace(&mut self.tally, (0, 0.0, Instant::now(), self.late, self.wakeups));
