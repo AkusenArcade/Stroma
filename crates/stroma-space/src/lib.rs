@@ -1300,6 +1300,10 @@ impl Space {
         if let Some(f) = self.focused.filter(|f| self.fullscreen.contains(f)) {
             self.focus(f);
         }
+        // A window lifted holds the lines still: the placeholder filling the
+        // empty room at the end, or leaving one, would add and take rooms
+        // under the pointer while it moves. Let go, they settle at once.
+        let held = self.lifted.is_some();
         for m in 0..self.monitors.len() {
             let (axis, layout) = (self.monitors[m].axis, self.monitors[m].layout);
             let active = self.monitors[m].rooms.get(self.monitors[m].active).copied();
@@ -1308,11 +1312,11 @@ impl Space {
             let last = line.len().saturating_sub(1);
             let mut i = 0;
             line.retain(|r| {
-                let keep = i == last || Some(*r) == active || !rooms[r].is_empty() || rooms[r].name.is_some();
+                let keep = held || i == last || Some(*r) == active || !rooms[r].is_empty() || rooms[r].name.is_some();
                 i += 1;
                 keep
             });
-            if line.last().is_none_or(|r| !rooms[r].is_empty() || rooms[r].name.is_some()) {
+            if line.last().is_none_or(|r| !held && (!rooms[r].is_empty() || rooms[r].name.is_some())) {
                 let id = RoomId({
                     self.next += 1;
                     self.next

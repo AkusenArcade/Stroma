@@ -761,3 +761,63 @@ fn rooms_are_put_back_in_order() {
     assert!(s.rooms[&now[3]].is_empty(), "the line still ends in its empty room");
     assert_eq!(order(&s, now[0]), vec![3]);
 }
+
+#[test]
+fn a_lifted_window_holds_the_rooms_still_until_let_go() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open(2);
+    let line = s.monitors()[0].rooms.clone();
+    assert_eq!(line.len(), 2);
+    let (from, empty) = (line[0], line[1]);
+    // Held over the empty room at the end, then over it again and back:
+    // no room comes or goes while the window moves.
+    s.lift(2);
+    let r = s.room_rect(empty).unwrap();
+    s.hold_over(empty, Point { x: r.x + 10.0, y: r.y + 10.0 });
+    assert_eq!(s.monitors()[0].rooms, line);
+    let r = s.room_rect(from).unwrap();
+    s.hold_over(from, Point { x: r.x + r.w - 10.0, y: r.y + 10.0 });
+    assert_eq!(s.monitors()[0].rooms, line);
+    let r = s.room_rect(empty).unwrap();
+    s.hold_over(empty, Point { x: r.x + 10.0, y: r.y + 10.0 });
+    assert_eq!(s.monitors()[0].rooms, line);
+    // Let go there: one empty room after it again.
+    s.drop_lifted();
+    assert_eq!(s.room_of(2), Some(empty));
+    let after = s.monitors()[0].rooms.clone();
+    assert_eq!(after.len(), 3);
+    assert_eq!(&after[..2], &line[..]);
+}
+
+#[test]
+fn a_lone_window_does_not_trade_places_with_the_empty_room_after_it() {
+    let (mut s, _) = space();
+    s.open(1);
+    let line = s.monitors()[0].rooms.clone();
+    let (from, empty) = (line[0], line[1]);
+    s.lift(1);
+    let r = s.room_rect(empty).unwrap();
+    s.hold_over(empty, Point { x: r.x + 10.0, y: r.y + 10.0 });
+    // It would only trade places with the empty room: it stays.
+    assert_eq!(s.monitors()[0].rooms, line);
+    s.drop_lifted();
+    assert_eq!(s.room_of(1), Some(from));
+    assert_eq!(s.monitors()[0].rooms, line);
+}
+
+#[test]
+fn a_lone_window_further_up_still_goes_to_the_empty_room() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.switch_room(m, 1);
+    s.open(2);
+    let line = s.monitors()[0].rooms.clone();
+    assert_eq!(line.len(), 3);
+    let empty = line[2];
+    s.lift(1);
+    let r = s.room_rect(empty).unwrap();
+    s.hold_over(empty, Point { x: r.x + 10.0, y: r.y + 10.0 });
+    s.drop_lifted();
+    assert_eq!(s.room_of(1), Some(empty));
+}

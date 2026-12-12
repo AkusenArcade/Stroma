@@ -99,6 +99,10 @@ impl Space {
         if !self.rooms.contains_key(&room) {
             return false;
         }
+        // Alone in the last room with windows, it has nowhere new to go in
+        // the empty one after it: that room would only take its place, and
+        // another come and the old one go. Over it, it stays where it was.
+        let room = if self.only_trades_places(lifted.from.room, room) { lifted.from.room } else { room };
         // The zone it is over, and the windows there.
         let zone = self.zone_at(room, p).unwrap_or(self.rooms[&room].focused_zone);
         let strip = &self.rooms[&room].zones[zone].strip;
@@ -284,6 +288,23 @@ impl Space {
         }
         self.focus(lifted.window);
         self.tidy();
+    }
+
+    /// Whether a window lifted alone out of `from` would only trade places
+    /// with `to`: `to` the empty room ending the line, just after `from`,
+    /// and nothing else in `from`.
+    fn only_trades_places(&self, from: RoomId, to: RoomId) -> bool {
+        let (Some((m, i)), Some((n, j))) = (self.room_home(from), self.room_home(to)) else { return false };
+        let line = &self.monitors[m].rooms;
+        let (a, b) = (&self.rooms[&from], &self.rooms[&to]);
+        m == n
+            && j == i + 1
+            && j + 1 == line.len()
+            && b.is_empty()
+            && b.name.is_none()
+            && a.name.is_none()
+            && a.floating.is_empty()
+            && a.zones.iter().all(|z| z.strip.windows().all(|w| w == HOLDER))
     }
 
     /// The placeholder out of whatever strip holds it.
