@@ -2,8 +2,13 @@
 # systemd has its environment, so the user's services that belong to a
 # graphical session (graphical-session.target: lan-mouse, trays) start in
 # Stroma too, as under niri or Umbriel; stopped when Stroma ends, which
-# lets graphical-session.target go with it. `scripts/install-session`
-# puts it in ~/.config/systemd/user.
+# lets graphical-session.target go with it. It also asks for
+# xdg-desktop-autostart.target, as niri.service does: the XDG autostart
+# entries (~/.config/autostart over /etc/xdg/autostart, which an
+# application's own "start at login" writes and Bioma's settings list)
+# start with Stroma, each a service systemd-xdg-autostart-generator made,
+# those whose OnlyShowIn leaves Stroma out not at all.
+# `scripts/install-session` puts it in ~/.config/systemd/user.
 [Unit]
 Description=Stroma compositor session
 Documentation=man:systemd.special(7)
@@ -11,3 +16,5 @@ BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 Before=graphical-session.target
+Wants=xdg-desktop-autostart.target
+Before=xdg-desktop-autostart.target

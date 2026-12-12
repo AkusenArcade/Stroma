@@ -673,6 +673,10 @@ Stroma instead of niri/Umbriel, and the first public test package.
   started by `stroma --session`, so the user's graphical-session services
   (lan-mouse, trays) start in Stroma as under niri and Umbriel; lan-mouse
   (layer-shell capture, wlroots emulation) and wayvnc checked headless.
+  It wants xdg-desktop-autostart.target too (2026-12-12, as niri.service):
+  the XDG autostart entries start with Stroma, those Bioma's settings list
+  (AT STARTUP) among them; an entry whose OnlyShowIn leaves Stroma out
+  does not.
   Window casts: no stale pictures, X11 menus (Steam's drop-downs) in them.
   The pointer as a cast's metadata (cursor mode 4, OBS's "show cursor"
   switch): where it is from the source's corner and its picture (a
