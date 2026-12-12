@@ -61,11 +61,29 @@
 //! destroys it that long after mapping (`x11 left`); with `--emptied`, it is
 //! painted clear first.
 //!
+//! `--soften BLUR` tells the compositor, as a shell would over
+//! stroma-scene-v1, to take the windows on the first output BLUR logical
+//! units out of focus, at once (a `soften` timing of none), and says
+//! `softened`.
+//!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
 //! `closed` when asked to close, after which it ends.
 
 use std::time::{Duration, Instant};
+
+/// Stroma's own protocol, as a shell speaks it (`--soften`).
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, dead_code, clippy::all)]
+mod scene_protocol {
+    use smithay_client_toolkit::reexports::client as wayland_client;
+    use smithay_client_toolkit::reexports::client::protocol::*;
+    pub mod __interfaces {
+        use smithay_client_toolkit::reexports::client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocol/stroma-scene-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../../protocol/stroma-scene-v1.xml");
+}
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -980,6 +998,18 @@ fn main() {
         println!("gamma");
         // Kept while the client lives: the ramps go with it.
         std::mem::forget(control);
+    }
+    if let Some(blur) = value("--soften").and_then(|b| b.parse::<f64>().ok()) {
+        use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;
+        let manager: StromaSceneManagerV1 = globals.bind(&qh, 5..=5, Ignore).expect("stroma_scene_manager_v1 version 5");
+        queue.roundtrip(&mut client).expect("the outputs");
+        let output = client.outputs.outputs().next().expect("an output");
+        let name = client.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
+        manager.timing("soften".into(), 0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0);
+        manager.soften(name, blur);
+        queue.roundtrip(&mut client).expect("told");
+        println!("softened");
+        std::mem::forget(manager);
     }
     if let Some(i) = args.iter().position(|a| a == "--point") {
         use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;

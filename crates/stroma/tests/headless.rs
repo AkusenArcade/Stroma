@@ -2278,6 +2278,42 @@ fn a_see_through_window_gone_clear_frosts_nothing() {
     assert!(step > 300, "the stripes frosted behind a clear window: a step of only {step}");
 }
 
+/// The windows on a monitor out of focus behind the shell (`soften` in
+/// stroma-scene-v1; Akusen, 2026-12-12): a striped window's stripes step
+/// at once, sharp, until the shell says how far; then they are soft. A
+/// fullscreen window is left as it is (a game is not softened).
+#[test]
+fn a_shell_softens_the_windows_behind_it() {
+    let mut s = Stroma::start();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--stripes", "48"]);
+    s.settle();
+    let id = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    // The largest step between two pixels along the window's middle row,
+    // away from its edges.
+    let step = |s: &mut Stroma, name: &str| -> u32 {
+        let place = s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+        let shot = s.dir.join(name);
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let p = image::open(&shot).unwrap().to_rgb8();
+        let y = (place[1] + place[3] / 2.0) as u32;
+        let (from, to) = ((place[0] + place[2] * 0.3) as u32, (place[0] + place[2] * 0.7) as u32);
+        let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+        (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap()
+    };
+    let sharp = step(&mut s, "soften-before.png");
+    assert!(sharp > 300, "the stripes soft before anything was said: a step of {sharp}");
+    let _shell = s.client(&["--soften", "8"]);
+    s.settle();
+    let soft = step(&mut s, "soften-after.png");
+    assert!(soft < 120, "the stripes still sharp behind the shell: a step of {soft}");
+    s.act(Action::FocusWindow(id));
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let full = step(&mut s, "soften-fullscreen.png");
+    assert!(full > 300, "a fullscreen window softened: a step of {full}");
+}
+
 #[test]
 fn a_see_through_window_on_the_scratchpad_frosts_what_is_behind() {
     CONFIG.with(|c| *c.borrow_mut() = Some("[scratchpad]\nglass = \"lens\"\n\n[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n".into()));

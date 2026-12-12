@@ -229,6 +229,9 @@ pub struct App {
     active: Option<WindowId>,
     /// Every room seen at once (crate::overview).
     pub overview: crate::overview::Overview,
+    /// The windows out of focus behind the shell, by monitor
+    /// (crate::soften).
+    pub(crate) soften: crate::soften::Soften,
     /// Windows sent to another head, until they have arrived: each head
     /// they cross shows the part of them that is over it (`crossing_over`).
     crossing: HashMap<WindowId, Instant>,
@@ -452,6 +455,7 @@ impl App {
             lit: None,
             active: None,
             overview: Default::default(),
+            soften: Default::default(),
             crossing: HashMap::new(),
             frames: 0,
             tally: (0, 0.0, Instant::now(), 0, 0),
@@ -2836,6 +2840,9 @@ impl App {
             }
         } else {
             self.draw_windows(&mut list, head);
+            if !fullscreen {
+                self.draw_soften(&mut list, head);
+            }
         }
         let over: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
         if arriving {
@@ -3216,6 +3223,7 @@ impl App {
         motion.moving |= self.step_zoom(now);
         motion.moving |= self.step_found(now);
         motion.moving |= self.zones_settle(now);
+        motion.moving |= self.step_soften(now);
         // Changed for every head: Stroma's own scene, the feed, what is
         // not one surface's. Changed for some: the surfaces touched.
         let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;
@@ -3396,11 +3404,14 @@ pub struct Motion {
     pub open: Timing,
     pub close: Timing,
     pub moving: Timing,
-    /// The entries a shell has told (open, close, move): the config's
-    /// `[timing]` no longer sets them.
-    told: [bool; 3],
-    /// The three as they are when motion is not reduced.
-    whole: [Timing; 3],
+    /// The windows going out of focus behind the shell and back
+    /// (crate::soften): Bioma's `emerge` spring until told.
+    pub soften: Timing,
+    /// The entries a shell has told (open, close, move, soften): the
+    /// config's `[timing]` no longer sets them.
+    told: [bool; 4],
+    /// The four as they are when motion is not reduced.
+    whole: [Timing; 4],
     /// Nothing moves on its own (`[accessibility] reduced-motion`).
     reduced: bool,
 }
@@ -3412,7 +3423,8 @@ impl Default for Motion {
         let (flat, close) = ([0.2, 0.9, 0.3, 1.0], [0.5, 0.0, 0.9, 0.5]);
         let spring = Spring { stiffness: 800.0, damping: 2.0 * 800f64.sqrt(), mass: 1.0 };
         let (open, close, moving) = (t(250.0, flat), t(150.0, close), Timing { spring: Some(spring), ..t(0.0, flat) });
-        Motion { open, close, moving, told: [false; 3], whole: [open, close, moving], reduced: false }
+        let soften = Timing { spring: Some(Spring { stiffness: 150.0, damping: 24.0, mass: 1.0 }), ..t(0.0, flat) };
+        Motion { open, close, moving, soften, told: [false; 4], whole: [open, close, moving, soften], reduced: false }
     }
 }
 
@@ -3444,14 +3456,17 @@ impl Motion {
         if !self.told[2] {
             self.whole[2] = scaled(base.moving, None);
         }
+        if !self.told[3] {
+            self.whole[3] = scaled(base.soften, None);
+        }
         self.reduced = reduced;
         self.settle();
     }
 
-    /// The three as they are to be: none at all when motion is reduced.
+    /// The four as they are to be: none at all when motion is reduced.
     fn settle(&mut self) {
         let still = |t: Timing| if self.reduced { Timing { duration: 0.0, delay: 0.0, spring: None, ..t } } else { t };
-        [self.open, self.close, self.moving] = self.whole.map(still);
+        [self.open, self.close, self.moving, self.soften] = self.whole.map(still);
     }
 
     /// An entry the shell told (`timing` in stroma-scene-v1).
@@ -3462,6 +3477,7 @@ impl Motion {
             "window_open" => (self.whole[0], self.told[0]) = (slow(t), true),
             "window_close" => (self.whole[1], self.told[1]) = (slow(t), true),
             "window_move" => (self.whole[2], self.told[2]) = (slow(t), true),
+            "soften" => (self.whole[3], self.told[3]) = (slow(t), true),
             _ => return,
         }
         self.settle();

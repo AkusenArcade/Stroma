@@ -895,6 +895,14 @@ screen does without a tone-mapping pass of their own.
   gets it. Its strength is settable, and a shell may send its own. The
   window being typed into by the cell (none today) would stay sharp. A
   fullscreen game is left out (Akusen, 2026-12-12).
+  **Built 2026-12-12** (crate::soften): `soften(output, blur)` in
+  stroma-scene-v1 version 5, the `soften` timing (Bioma's `emerge`
+  spring, the organisms' blur's); each window on the monitor frosted over
+  itself after the windows and before the shell's layers, the wallpaper
+  and the organisms left as they are; nothing on a monitor showing a
+  fullscreen window. Bioma: STROMA → SOFTEN BEHIND A CELL (off, 3 px).
+  Headless `a_shell_softens_the_windows_behind_it`; seen end to end with an
+  isolated Bioma on a headless Stroma.
 - The wallpaper comes with Bioma's scene and is drawn in Stroma's frame (one
   texture): so it is, through stroma-scene-v1. Without Bioma (done
   2026-12-09): `[background] colour = "#rrggbb"`, `image = "~/…"`, `fit =

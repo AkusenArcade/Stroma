@@ -51,6 +51,7 @@ mod scratchpad;
 mod screencopy;
 mod server;
 mod shortcuts;
+mod soften;
 mod surfaces;
 mod touch;
 mod sync;
