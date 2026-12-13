@@ -1070,6 +1070,38 @@ The candidate killer feature.
   its own resolution and offers it as a PipeWire stream, shown or not; with
   Stage and OBS Touch Control.
 
+### 10. Measured against Umbriel, then optimised
+
+When phases 8 and 9 are in (Akusen, 2026-12-13), the whole is measured
+again against Umbriel, and optimised where the numbers say it can be.
+What is compared is the sum, never a process alone: Stroma draws Bioma's
+scene, so Stroma + Bioma + Xwayland against Umbriel + Bioma + Xwayland.
+
+- **Headless**, as on 2026-12-13: two isolated sessions interleaved, the
+  same configuration, 3440×1440 at 60 Hz, at rest, cells opening and
+  closing, an animated client (`vkcube`).
+- **On the machine**: real sessions on both, the same monitors and the same
+  Bioma (Umbriel's run is Akusen's, when he changes session). Desktop at
+  rest, typing in a terminal, video in a window, a fullscreen game (direct
+  scanout on both, tearing off on Umbriel), the launcher open with its
+  frost, a room change and the overview or the map.
+- **Effects** measured twice: as used, and off on both so the work is the
+  same.
+- **What is read**: CPU, PSS, VRAM and GPU time per process, wake-ups a
+  second, package and card power, late frames.
+
+Baseline, headless, 2026-12-13 (rest / cells / vkcube): CPU 4.6 / 7.7 /
+5.9 % against Umbriel's 4.8 / 7.3 / 5.4; GPU time level within the runs'
+noise; PSS 195–200 MB against 172–180; VRAM about 0.4 GB against 1.75–2.1
+(Umbriel counts Bioma's imported buffers twice, but Bioma alone holds
+193 MB on Stroma and about 950 MB on Umbriel).
+
+Leads already known:
+- Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
+  it draws less there.
+- Stroma's VRAM grows from about 220 to 770 MB with one animated client.
+- The glass's GPU cost (frost rebuilt where damage meets it).
+
 ## Later, or maybe
 
 - Activity memory: things used together drawn near; "as yesterday at 18"
