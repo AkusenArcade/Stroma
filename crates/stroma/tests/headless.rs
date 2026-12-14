@@ -5916,6 +5916,67 @@ fn a_selected_window_is_ringed_in_the_primary() {
     assert!(ring.iter().zip(primary).all(|(p, q)| p.abs_diff(q) < 24), "the ring {ring:?}, the primary {primary:?}");
 }
 
+/// The focused window selected too: the focus's light outside, the
+/// selection's primary inside it, both seen (Akusen 2026-12-14: lit, a
+/// selected window did not look selected).
+#[test]
+fn a_focused_window_selected_shows_both_rings() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let _b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.settle();
+    let pa = s.place(a);
+    let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(p, q)| p.abs_diff(q) < 24);
+    let primary = [0xb9, 0xde, 0x6b];
+    let outer = s.pixel(pa[0] + 1.0, pa[1] + pa[3] / 2.0);
+    let inner = s.pixel(pa[0] + 3.5, pa[1] + pa[3] / 2.0);
+    assert!(!near(outer, primary), "the focus's light outside: {outer:?}");
+    assert!(near(inner, primary), "the selection inside it: {inner:?}");
+    // No longer selected: the window's own picture there again.
+    s.act(Action::ToggleSelected);
+    s.settle();
+    let inner = s.pixel(pa[0] + 3.5, pa[1] + pa[3] / 2.0);
+    assert!(near(inner, [0xc0, 0x60, 0x40]), "the window there: {inner:?}");
+}
+
+/// In the overview Mod, Shift and a click select a window, or no longer,
+/// and the overview stays (Akusen 2026-12-14: it left, onto the window).
+#[test]
+fn in_the_overview_mod_shift_and_a_click_select() {
+    const SHIFT: u32 = 42;
+    let mut s = Stroma::start();
+    let (a, b, c) = three_in_two_rooms(&mut s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let click = |s: &mut Stroma, colour: [u8; 3]| {
+        let (x, y, _) = colour_at(s, colour).unwrap();
+        s.input(Input::Motion { x, y });
+        s.key(SUPER, true);
+        s.key(SHIFT, true);
+        s.input(Input::Button { button: 272, pressed: true });
+        s.input(Input::Button { button: 272, pressed: false });
+        s.key(SHIFT, false);
+        s.key(SUPER, false);
+        s.settle();
+    };
+    let selected = |s: &Stroma| {
+        let mut v: Vec<u64> = s.windows().into_iter().filter(|w| w.selected).map(|w| w.id).collect();
+        v.sort();
+        v
+    };
+    click(&mut s, BLUE);
+    click(&mut s, GREEN);
+    let mut both = vec![b, c];
+    both.sort();
+    assert_eq!(selected(&s), both, "{}", s.log());
+    assert_eq!(s.focused(), Some(a), "the focus where it was");
+    assert!(colour_at(&s, BLUE).is_some() && colour_at(&s, RED).is_some(), "still the overview, both rooms seen");
+    click(&mut s, BLUE);
+    assert_eq!(selected(&s), vec![b]);
+}
+
 // Undo (plan, phase 9).
 
 /// A room's layout, a window floated and a floating window dragged by

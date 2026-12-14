@@ -1248,7 +1248,11 @@ impl Space {
         if room == first || !self.rooms.contains_key(&room) {
             return;
         }
-        let width = if self.is_pad(room) { 1.0 } else { self.settings.column };
+        // A tissue lands as it lay, in its order and its widths (Akusen
+        // 2026-12-14: sent, its windows came in another order).
+        let targets = self.tissues_in_order(targets);
+        let lit = self.focused.filter(|f| targets.contains(f));
+        let pad = self.is_pad(room);
         let mut changes = Vec::new();
         for w in &targets {
             // A floating window keeps its rectangle in the new room.
@@ -1262,10 +1266,11 @@ impl Space {
                 self.rooms.get_mut(&room).expect("in the line").floating.push(f);
                 continue;
             }
+            let own = if self.tissue_of(*w).is_some() { self.place(*w).and_then(|p| self.rooms.get(&p.room)?.zones[p.zone].strip.width_of(*w)) } else { None };
             let Some(from) = self.take(*w) else { continue };
             let r = self.rooms.get_mut(&room).unwrap();
             let zone = r.zone_for_new();
-            let width = r.zones[zone].column.unwrap_or(width);
+            let width = if pad { 1.0 } else { r.zones[zone].column.or(own).unwrap_or(self.settings.column) };
             let spot = r.zones[zone].strip.open(*w, width);
             changes.push(Change::Moved { window: *w, from: Some(from), to: Some(Place { room, zone, spot }) });
         }
@@ -1274,8 +1279,8 @@ impl Space {
         for w in &targets {
             self.bring_rack(*w, room);
         }
-        if let Some(w) = targets.last() {
-            self.focus(*w);
+        if let Some(w) = lit.or(targets.last().copied()) {
+            self.focus(w);
         }
         self.tidy();
     }

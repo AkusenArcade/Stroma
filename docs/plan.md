@@ -1127,7 +1127,11 @@ The candidate killer feature.
   click is Mod's drag (a floating window over the tiles at once, Shift
   held), `clear-selection` or a press on nothing; a selected window's
   ring in the theme's primary, plain, 1 unit wider than the others (his
-  choice 2026-12-14: at 0.55 of the focus's light it did not show). One moved by hand (tiled, in the
+  choice 2026-12-14: at 0.55 of the focus's light it did not show); the
+  focused window selected too keeps the focus's ring, and the selection's
+  goes just inside it, concentric, so both are seen (his note 2026-12-14).
+  In the overview Mod, Shift and a click select too, and the overview
+  stays (his note 2026-12-14: it left, onto the window). One moved by hand (tiled, in the
   overview too) brings the tiled others beside it as columns in the order
   selected, one step to undo; floating ones move by as much as it does;
   sent to a room, by keys or a drag in the overview, they all go. A window
@@ -1152,7 +1156,9 @@ The candidate killer feature.
   them and their tray; moved by hand, the whole tissue is lifted with the
   window taken (the placeholder as wide as all of them, the others and the
   tray carried at the pointer), set down in its order, one step to undo
-  (the room's snapshot). A window closed leaves its tissue; one of one is
+  (the room's snapshot). Sent to another room, a tissue lands in the order
+  it lay and keeps its widths, the focus on the window that had it (his
+  note 2026-12-14: its windows came in another order). A window closed leaves its tissue; one of one is
   none. Not yet: Bioma's own tissue padding and opacity sent to Stroma
   (today Stroma's defaults are Bioma's).
   Not yet: a tissue resized by hand at its outer edge as one.

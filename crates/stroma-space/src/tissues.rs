@@ -121,6 +121,24 @@ impl Space {
         out
     }
 
+    /// `list` with each tissue's windows in the order they lie side by
+    /// side, in the places they held in `list`: sent one after the other,
+    /// a tissue lands as it lay.
+    pub(crate) fn tissues_in_order(&self, mut list: Vec<WindowId>) -> Vec<WindowId> {
+        for t in &self.tissues {
+            let slots: Vec<usize> = list.iter().enumerate().filter(|(_, w)| t.contains(w)).map(|(i, _)| i).collect();
+            if slots.len() < 2 {
+                continue;
+            }
+            let mut members: Vec<WindowId> = slots.iter().map(|i| list[*i]).collect();
+            members.sort_by_key(|w| self.place(*w).map_or((usize::MAX, 0, 0), |p| (p.zone, p.spot.column, p.spot.row)));
+            for (i, w) in slots.into_iter().zip(members) {
+                list[i] = w;
+            }
+        }
+        list
+    }
+
     /// The focused window's tissue moved `by` columns as a block, in a
     /// scrolling zone, when all of it is there: whether it was.
     pub(crate) fn move_tissue(&mut self, by: isize) -> bool {
@@ -274,6 +292,31 @@ mod tests {
         s.send_to_room(1);
         assert_eq!(s.room_of(1), s.room_of(2));
         assert_ne!(s.room_of(1), s.room_of(3));
+    }
+
+    #[test]
+    fn a_tissue_sent_to_another_room_lands_in_its_order_and_widths() {
+        let mut s = space(4);
+        s.select(1, true);
+        s.select(3, true);
+        assert!(s.bind());
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+        let width = |s: &Space, x| {
+            let p = s.place(x).unwrap();
+            s.room(p.room).unwrap().zones[p.zone].strip.width_of(x).unwrap()
+        };
+        s.focus(1);
+        s.resize_column(0.1);
+        let wide = width(&s, 3);
+        // Sent from its second window: still 1 then 3, the focus on 3.
+        s.focus(3);
+        s.send_to_room(1);
+        let (a, b) = (s.place(1).unwrap(), s.place(3).unwrap());
+        assert_eq!(a.room, b.room);
+        assert_ne!(Some(a.room), s.room_of(2));
+        assert!(a.spot.column < b.spot.column, "1 before 3, as they lay");
+        assert_eq!(s.focused(), Some(3));
+        assert!((width(&s, 3) - wide).abs() < 1e-9 && (width(&s, 1) - wide).abs() < 1e-9, "widths kept");
     }
 
     #[test]

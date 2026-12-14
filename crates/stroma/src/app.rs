@@ -36,6 +36,9 @@ pub(crate) struct Frame {
     pub(crate) cut: NodeId,
     pub(crate) content: NodeId,
     pub(crate) ring: NodeId,
+    /// The selection's ring inside the focus's, on the window both lit and
+    /// selected: else one hid the other.
+    pub(crate) mark: NodeId,
 }
 
 /// How the windows are drawn: Bioma's default palette until the shell says
@@ -727,7 +730,13 @@ impl App {
         col(s, ring, Prop::RimTop, look.ring);
         col(s, ring, Prop::RimBottom, look.ring);
         s.append(frame, ring);
-        Frame { node: frame, cut, content, ring }
+        // Pinned to the frame's edges, so it follows its size: no width
+        // of its own.
+        let mark = s.create(Kind::Capsule, Role::None);
+        let _ = s.set(mark, Prop::Overlay, Value::Bool(true), None);
+        let _ = s.set(mark, Prop::Present, Value::Bool(false), None);
+        s.append(frame, mark);
+        Frame { node: frame, cut, content, ring, mark }
     }
 
     /// A frame's size, its content's and its ring's with it.
@@ -747,8 +756,11 @@ impl App {
         let lit = self.lit == Some(id);
         // Selected (plan, phase 9): the theme's primary, plain and a little
         // wider, not the focus's light (Akusen 2026-12-14: a fainter light
-        // did not show). The focused window selected too keeps the focus's.
-        let selected = !lit && self.space.selection().contains(&id);
+        // did not show). The focused window selected too keeps the focus's,
+        // and the selection's goes inside it, concentric (Akusen
+        // 2026-12-14: lit, a selected window did not look selected).
+        let chosen = self.space.selection().contains(&id);
+        let selected = !lit && chosen;
         let look = self.look;
         let s = &mut self.scene;
         let radius = if full { 0.0 } else { look.radius };
@@ -766,6 +778,18 @@ impl App {
         };
         col(s, f.ring, Prop::RimTop, top);
         col(s, f.ring, Prop::RimBottom, bottom);
+        let marked = lit && chosen && !full && look.ring_width > 0.0;
+        let _ = s.set(f.mark, Prop::Present, Value::Bool(marked), None);
+        if marked {
+            let inset = look.ring_width;
+            for edge in [Prop::Left, Prop::Right, Prop::Top, Prop::Bottom] {
+                num(s, f.mark, edge, inset, None);
+            }
+            num(s, f.mark, Prop::Radius, (radius - inset).max(0.0), None);
+            num(s, f.mark, Prop::Stroke, look.ring_width + SELECTED_WIDTH, None);
+            col(s, f.mark, Prop::RimTop, look.tint);
+            col(s, f.mark, Prop::RimBottom, look.tint);
+        }
         self.shade(id);
     }
 

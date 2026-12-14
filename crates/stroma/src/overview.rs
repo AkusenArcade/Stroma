@@ -906,6 +906,12 @@ impl App {
                 self.overview.hovered = self.window_at(head, lx, ly);
                 self.relight();
             }
+            // Mod, Shift and a click: the window selected, or no longer,
+            // the overview kept (Akusen 2026-12-14: it left, onto it).
+            Press { window: Some(id), .. } if self.mod_held() && self.shift_held() => {
+                self.toggle_selected(id);
+                self.relight();
+            }
             Press { window: Some(id), .. } => self.leave_overview(Some(id), true),
             // The camera moved by hand: the map stays.
             Press { window: None, dragged: true, .. } => self.overview.panning = None,
