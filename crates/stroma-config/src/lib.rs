@@ -1184,6 +1184,7 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Ctrl+Shift+Right" = "send-to-monitor 1"
 
 "Mod+Z" = "undo"
+"Mod+Shift+Z" = "redo"
 "Mod+S" = "toggle-selected"
 "Mod+Shift+S" = "clear-selection"
 

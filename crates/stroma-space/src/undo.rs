@@ -184,3 +184,80 @@ mod tests {
         assert!((at(&s) - (moved - 50.0)).abs() < 1e-9);
     }
 }
+
+impl Space {
+    /// The last change undone done again: whether there was one.
+    pub fn redo(&mut self) -> bool {
+        let Some(changes) = self.log.pop_undone() else { return false };
+        let mut done = Vec::new();
+        for c in changes {
+            match c {
+                Change::Moved { window, from, to: Some(to) } => {
+                    if self.take(window).is_some() {
+                        self.put(window, to);
+                        done.push(Change::Moved { window, from, to: Some(to) });
+                    }
+                }
+                Change::Resized { window, from, to } => {
+                    let Some(place) = self.place(window) else { continue };
+                    let Some(r) = self.rooms.get_mut(&place.room) else { continue };
+                    r.zones[place.zone].strip.set_width(window, to);
+                    done.push(Change::Resized { window, from, to });
+                }
+                Change::Room(snapshot) => {
+                    let now = self.rooms.get(&snapshot.0.id).cloned();
+                    if self.restore_room(snapshot)
+                        && let Some(now) = now
+                    {
+                        done.push(Change::Room(Snapshot(Box::new(now))));
+                    }
+                }
+                Change::Moved { .. } => {}
+            }
+        }
+        let any = !done.is_empty();
+        if any {
+            self.log.redid(done);
+            if let Some(w) = self.focused {
+                self.focus(w);
+            }
+            self.tidy();
+        }
+        any
+    }
+}
+
+#[cfg(test)]
+mod redo_tests {
+    use crate::{Axis, Layout, Size, Space};
+
+    #[test]
+    fn undone_then_done_again_then_undone_again() {
+        let mut s = Space::default();
+        s.add_monitor("A", Size { w: 1000.0, h: 600.0 }, Axis::Vertical);
+        for w in 1..=3 {
+            s.open(w);
+        }
+        let room = s.room_of(1).unwrap();
+        s.focus(1);
+        s.move_column(1);
+        s.mark_room(room);
+        s.set_room_layout(room, Layout::Dwindle);
+        s.commit_mark();
+        let column = |s: &Space| s.place(1).unwrap().spot.column;
+        assert_eq!(column(&s), 1);
+        assert!(s.undo());
+        assert!(s.undo());
+        assert_eq!((column(&s), s.room(room).unwrap().layout()), (0, Layout::Scrolling));
+        assert!(s.redo());
+        assert_eq!(column(&s), 1);
+        assert!(s.redo());
+        assert_eq!(s.room(room).unwrap().layout(), Layout::Dwindle);
+        assert!(!s.redo());
+        assert!(s.undo());
+        assert_eq!(s.room(room).unwrap().layout(), Layout::Scrolling);
+        // A new change forgets what was undone.
+        s.move_column(-1);
+        assert!(!s.redo());
+    }
+}

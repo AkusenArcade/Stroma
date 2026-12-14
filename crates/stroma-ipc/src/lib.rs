@@ -70,6 +70,7 @@ pub const PICKABLE: &[&str] = &[
     "send-to-monitor 1",
     "release-pointer",
     "undo",
+    "redo",
     "toggle-selected",
     "clear-selection",
     "switch-layout next",
@@ -129,6 +130,8 @@ pub enum Action {
     SendToRoom(i32),
     /// The last placement change walked back.
     Undo,
+    /// The last change walked back done again.
+    Redo,
     /// The focused window in or out of the selection.
     ToggleSelected,
     ClearSelection,
@@ -224,6 +227,7 @@ impl Action {
             Action::SwitchRoom(_) => "switch-room",
             Action::SendToRoom(_) => "send-to-room",
             Action::Undo => "undo",
+            Action::Redo => "redo",
             Action::ToggleSelected => "toggle-selected",
             Action::ClearSelection => "clear-selection",
             Action::EnterMode(_) => "enter-mode",
@@ -340,6 +344,7 @@ impl FromStr for Action {
             "switch-room" => Ok(Action::SwitchRoom(by()?)),
             "send-to-room" => Ok(Action::SendToRoom(by()?)),
             "undo" => none(Action::Undo),
+            "redo" => none(Action::Redo),
             "toggle-selected" => none(Action::ToggleSelected),
             "clear-selection" => none(Action::ClearSelection),
             "enter-mode" => Ok(Action::EnterMode(text("a mode's name")?)),
@@ -780,6 +785,7 @@ mod tests {
             Action::Spawn("ghostty -e htop".into()),
             Action::FocusColumn(-1),
             Action::Undo,
+            Action::Redo,
             Action::EnterMode("resize".into()),
             Action::CloseWindow(None),
             Action::CloseWindow(Some(4)),

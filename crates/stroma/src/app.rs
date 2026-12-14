@@ -2436,6 +2436,7 @@ impl App {
                 | Action::FocusWindow(_)
                 | Action::ShowRoom(_)
                 | Action::Undo
+                | Action::Redo
                 | Action::CenterColumn
                 | Action::FocusRow(_)
                 | Action::MoveRow(_)
@@ -2542,6 +2543,9 @@ impl App {
             Action::SendToRoom(by) => self.space.send_to_room(by as isize),
             Action::Undo => {
                 self.space.undo();
+            }
+            Action::Redo => {
+                self.space.redo();
             }
             Action::ToggleSelected => {
                 if let Some(w) = self.space.focused() {

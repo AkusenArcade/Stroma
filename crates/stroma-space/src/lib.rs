@@ -1284,25 +1284,39 @@ impl Space {
     pub fn undo(&mut self) -> bool {
         while let Some(changes) = self.log.pop() {
             let mut any = false;
+            // What `redo` does again, in the order it does it.
+            let mut again = Vec::new();
             for c in changes.into_iter().rev() {
                 match c {
-                    Change::Moved { window, from: Some(from), to: Some(_) } => {
+                    Change::Moved { window, from: Some(from), to: Some(to) } => {
                         if self.take(window).is_some() {
                             self.put(window, from);
                             any = true;
+                            again.push(Change::Moved { window, from: Some(from), to: Some(to) });
                         }
                     }
-                    Change::Resized { window, from, .. } => {
+                    Change::Resized { window, from, to } => {
                         let Some(place) = self.place(window) else { continue };
                         let Some(r) = self.rooms.get_mut(&place.room) else { continue };
                         r.zones[place.zone].strip.set_width(window, from);
                         any = true;
+                        again.push(Change::Resized { window, from, to });
                     }
-                    Change::Room(snapshot) => any |= self.restore_room(snapshot),
+                    Change::Room(snapshot) => {
+                        let now = self.rooms.get(&snapshot.0.id).cloned();
+                        if self.restore_room(snapshot)
+                            && let Some(now) = now
+                        {
+                            any = true;
+                            again.push(Change::Room(undo::Snapshot(Box::new(now))));
+                        }
+                    }
                     Change::Moved { .. } => {}
                 }
             }
             if any {
+                again.reverse();
+                self.log.undid(again);
                 if let Some(w) = self.focused {
                     self.focus(w);
                 }

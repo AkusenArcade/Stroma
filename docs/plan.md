@@ -1136,13 +1136,18 @@ The candidate killer feature.
   long the hand took (stroma-space `undo`: the room as it was kept in the
   log). Undone, what opened since stays in it and what closed since does
   not come back. The config and a restored session set layouts unrecorded.
-  Not yet: redo.
+  `redo` (Mod+Shift+Z) does again what was undone, until a new change.
 - **A room as a capture source**: Stroma renders a chosen room offscreen at
   its own resolution and offers it as a PipeWire stream, shown or not; with
   Stage and OBS Touch Control.
   Decided 2026-12-14 (Akusen): offered through Stroma's own ScreenCast
   portal, each room one more monitor in its chooser, so OBS takes it as it
   takes any screen, with no plugin.
+  Done since 2026-12-02/03 (see phase 3's progress): in the overview's
+  chooser a press on a room's plate shares the room as a monitor, shown or
+  not, at its monitor's resolution, its windows kept drawing at the
+  stream's pace; `room:NAME` restores it. Left to OBS Touch Control: a
+  room chosen from its own controls (Genoma app, not Stroma).
 
 ### 10. Measured against Umbriel, then optimised
 
