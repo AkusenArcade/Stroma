@@ -1214,6 +1214,8 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Ctrl+Shift+Space" = "room-preset next"
 "Mod+MouseMiddle" = "toggle-scratchpad"
 "Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
+"Mod+Grave" = "toggle-scratchpad"
+"Mod+Ctrl+Grave" = "send-to-scratchpad"
 
 "Mod+Ctrl+Shift+WheelScrollUp" = "zoom 1"
 "Mod+Ctrl+Shift+WheelScrollDown" = "zoom -1"

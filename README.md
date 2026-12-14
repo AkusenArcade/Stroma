@@ -92,7 +92,7 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+Shift+V | floating |
 | Mod+1…9 | go to a room |
 | Mod+Ctrl+Space | the room's next layout |
-| Mod+middle button | the scratchpad |
+| Mod+middle button, Mod+` | the scratchpad (with Ctrl: the window into it) |
 | Mod+Shift+S | select the window (Mod+Shift+click too) |
 | Mod+Shift+B | bind the selection into a tissue, or unbind |
 | Mod+Shift+G | group with the neighbour, shown as tabs |

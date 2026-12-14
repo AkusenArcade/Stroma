@@ -2259,6 +2259,38 @@ fn the_scratchpad_comes_in_from_the_left_over_the_room() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
 }
 
+/// The scratchpad from the keyboard alone, for a laptop with no mouse:
+/// Mod+Ctrl+` sends the focused window into it, Mod+` shows it and hides
+/// it again.
+#[test]
+fn the_scratchpad_answers_the_keyboard_alone() {
+    const KEY_LEFTMETA: u32 = 125;
+    const KEY_LEFTCTRL: u32 = 29;
+    const KEY_GRAVE: u32 = 41;
+    let mut s = Stroma::start();
+    let chord = |s: &Stroma, keys: &[u32]| {
+        for k in keys {
+            s.input(Input::Key { code: *k, pressed: true });
+        }
+        for k in keys.iter().rev() {
+            s.input(Input::Key { code: *k, pressed: false });
+        }
+    };
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    chord(&s, &[KEY_LEFTMETA, KEY_LEFTCTRL, KEY_GRAVE]);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "sent into the scratchpad");
+    chord(&s, &[KEY_LEFTMETA, KEY_GRAVE]);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_some(), "the scratchpad shown");
+    chord(&s, &[KEY_LEFTMETA, KEY_GRAVE]);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "hidden again");
+}
+
 /// The scratchpad's lens bends the wallpaper under it, not only the
 /// windows: over vertical stripes, near its right edge the stripes are
 /// moved, where the frost-less glass would let them through straight
