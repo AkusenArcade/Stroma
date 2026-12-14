@@ -5,6 +5,16 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.3 — 2026-12-15
+
+- Screen recorders that take only a GPU buffer work: a whole screen
+  captured through wlr-screencopy is offered a dmabuf too, and drawn
+  straight into it. `wl-screenrec` (Bioma's RECORD) failed on Stroma
+  before.
+- The scratchpad from the keyboard: Mod+` shows or hides it, Mod+Ctrl+`
+  sends the window into it (the key under Escape), beside the middle
+  button's, for a laptop with no mouse.
+
 ## 0.1.0-beta.2 — 2026-12-14
 
 - `own-keys = false` in the configuration: the files' binds alone, none of
