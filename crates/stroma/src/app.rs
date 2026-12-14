@@ -314,6 +314,7 @@ pub struct App {
     pub(crate) references: crate::reference::References,
     /// Groups of windows shown as tabs (crate::tabs).
     pub(crate) tabs: crate::tabs::Tabs,
+    pub(crate) tissues: crate::tissues::Tissues,
     pub(crate) faint: Option<WindowId>,
     /// Windows on their way into a hidden scratchpad, drawn whole until
     /// then.
@@ -460,6 +461,7 @@ impl App {
             zones: Default::default(),
             references: Default::default(),
             tabs: Default::default(),
+            tissues: Default::default(),
             faint: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
@@ -1363,6 +1365,8 @@ impl App {
         let mut all: Vec<NodeId> = self.heads.iter().map(|h| h.camera).collect();
         all.extend(self.divider_nodes());
         all.extend(self.holder.map(|f| f.node));
+        // Tissues' bridges under the tiles they join (crate::tissues).
+        all.extend(self.tissue_nodes());
         all.extend(ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         // Groups' strips of tabs over the tiles (crate::tabs).
         all.extend(self.tab_nodes());
@@ -1627,6 +1631,7 @@ impl App {
         let lines: Vec<_> = views.iter().map(|&(m, view, origin, _)| (m, view, origin)).collect();
         self.place_dividers(&lines, timing);
         self.place_tabs(&lines, timing);
+        self.place_tissues(&lines, timing);
         let jumps = std::mem::take(&mut self.pad_jumps);
         self.place_pad_plate(if jumps { None } else { timing });
         self.order();
@@ -2433,6 +2438,8 @@ impl App {
                 | Action::LeaveColumn(_)
                 | Action::GroupWith(_)
                 | Action::Ungroup
+                | Action::Bind
+                | Action::Unbind
                 | Action::Tab(_)
                 | Action::GoToRoom(_)
                 | Action::TakeToRoom(_)
@@ -2555,6 +2562,8 @@ impl App {
                 }
             }
             Action::Tab(by) => self.tab_step(by),
+            Action::Bind => self.bind(),
+            Action::Unbind => self.unbind(),
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::ZoomOverview(by) => self.zoom_overview(by),
@@ -3441,7 +3450,7 @@ impl App {
         }
         self.scene.end_parts();
         self.watch_grounds();
-        if self.lifted_shrinking() | self.references_moving() {
+        if self.lifted_shrinking() | self.references_moving() | self.tissues_dying() {
             self.backend.redraw();
         }
         // Stroma's own motion asked for this frame at the last: it is late

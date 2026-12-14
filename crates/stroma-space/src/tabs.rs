@@ -36,7 +36,7 @@ impl Space {
         if self.fullscreen.remove(&old) {
             self.fullscreen.insert(new);
         }
-        for w in &mut self.selection {
+        for w in self.selection.iter_mut().chain(self.tissues.iter_mut().flatten()) {
             if *w == old {
                 *w = new;
             }

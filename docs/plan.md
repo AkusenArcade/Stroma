@@ -1117,6 +1117,17 @@ The candidate killer feature.
 - **Tissues of windows**: a keybind binds the selected windows into a tissue
   moved and resized as one; binding looks like cells fusing, unbinding like
   mitosis.
+  Progress (2026-12-14): `bind` (Mod+B) binds the selected tiled windows
+  beside the first selected, in the order selected, and spends the
+  selection; `unbind` (Mod+Shift+B) unbinds the focused window's tissue.
+  Bound, they move as a block (`move-column`, a move by hand brings the
+  others beside), go to a room together, and a column resized resizes the
+  others by as much, one step to undo. Between two neighbours a bridge of
+  glass lies in the gap under them: bound, it starts as a thread between
+  where the two are drawn and grows to what they share as they come
+  together (fusing); unbound, it pinches to the middle of the gap and is
+  gone (mitosis). A window closed leaves its tissue; one of one is none.
+  Not yet: a tissue resized by hand at its outer edge as one.
 - **Compositor undo**: placement and layout changes walked back step by step.
 - **A room as a capture source**: Stroma renders a chosen room offscreen at
   its own resolution and offers it as a PipeWire stream, shown or not; with

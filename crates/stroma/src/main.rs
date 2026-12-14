@@ -58,6 +58,7 @@ mod surfaces;
 mod touch;
 mod sync;
 mod tabs;
+mod tissues;
 mod watch;
 mod window;
 mod workspaces;

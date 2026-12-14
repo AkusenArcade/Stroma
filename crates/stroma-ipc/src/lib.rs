@@ -56,6 +56,8 @@ pub const PICKABLE: &[&str] = &[
     "group-with -1",
     "group-with 1",
     "ungroup",
+    "bind",
+    "unbind",
     "tab -1",
     "tab 1",
     "switch-room -1",
@@ -151,6 +153,11 @@ pub enum Action {
     GroupWith(i32),
     /// The focused window out of its group, a window of its own beside it.
     Ungroup,
+    /// The windows selected bound into a tissue, moved, sent and resized
+    /// as one.
+    Bind,
+    /// The focused window's tissue unbound.
+    Unbind,
     /// The tab so many places along in the focused window's group.
     Tab(i32),
     /// The focused column as wide as the screen, or back to its width.
@@ -229,6 +236,8 @@ impl Action {
             Action::LeaveColumn(_) => "leave-column",
             Action::GroupWith(_) => "group-with",
             Action::Ungroup => "ungroup",
+            Action::Bind => "bind",
+            Action::Unbind => "unbind",
             Action::Tab(_) => "tab",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
@@ -343,6 +352,8 @@ impl FromStr for Action {
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
             "group-with" => Ok(Action::GroupWith(side()?)),
             "ungroup" => none(Action::Ungroup),
+            "bind" => none(Action::Bind),
+            "unbind" => none(Action::Unbind),
             "tab" => Ok(Action::Tab(by()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
@@ -783,6 +794,8 @@ mod tests {
             Action::LeaveColumn(1),
             Action::GroupWith(-1),
             Action::Ungroup,
+            Action::Bind,
+            Action::Unbind,
             Action::Tab(2),
             Action::ToggleMaximized,
             Action::CycleWidth,

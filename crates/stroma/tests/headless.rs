@@ -5678,3 +5678,44 @@ fn the_windows_selected_move_together() {
     assert_eq!(room(&s, a), room(&s, c));
     assert_ne!(room(&s, a), room(&s, b));
 }
+
+/// The windows selected bound into a tissue come side by side, a bridge
+/// of glass in the gap between them; they move as one; unbound, the
+/// bridge is gone.
+#[test]
+fn a_tissue_binds_its_windows_with_a_bridge() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    let c = s.coloured("40c080");
+    let column = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.column).unwrap();
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleSelected);
+    s.act(Action::Bind);
+    s.settle();
+    assert_eq!((column(&s, a), column(&s, c), column(&s, b)), (1, 2, 3), "{}", s.log());
+    assert!(s.windows().iter().all(|w| !w.selected), "the selection spent");
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let (pa, pc, pb) = (s.place(a), s.place(c), s.place(b));
+    let gap = |l: [f64; 4], r: [f64; 4]| ((l[0] + l[2] + r[0]) / 2.0, l[1] + l[3] / 2.0);
+    let (bridged, open) = (gap(pa, pc), gap(pc, pb));
+    let (on, off) = (s.pixel(bridged.0, bridged.1), s.pixel(open.0, open.1));
+    assert_ne!(on, off, "a bridge in the tissue's gap, none in the other");
+    // Moved as one: past b.
+    s.act(Action::FocusWindow(a));
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert_eq!((column(&s, b), column(&s, a), column(&s, c)), (1, 2, 3));
+    // Unbound: the bridge pinches out.
+    s.act(Action::Unbind);
+    std::thread::sleep(Duration::from_millis(800));
+    s.settle();
+    let (pa, pc) = (s.place(a), s.place(c));
+    let g = gap(pa, pc);
+    let pb = s.place(b);
+    let o = gap(pb, pa);
+    assert_eq!(s.pixel(g.0, g.1), s.pixel(o.0, o.1), "no bridge once unbound");
+}

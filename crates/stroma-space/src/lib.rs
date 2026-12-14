@@ -20,6 +20,7 @@ pub mod scrolling;
 mod selection;
 mod slide;
 mod tabs;
+mod tissues;
 mod zones;
 
 use std::collections::HashMap;
@@ -214,6 +215,8 @@ pub struct Space {
     active: Option<MonitorId>,
     focused: Option<WindowId>,
     selection: Vec<WindowId>,
+    /// Tissues of windows bound together (crate::tissues).
+    tissues: Vec<Vec<WindowId>>,
     /// The fullscreen windows, wherever they go: each strip is told again
     /// after a window moves (`tidy`).
     fullscreen: std::collections::HashSet<WindowId>,
@@ -700,6 +703,7 @@ impl Space {
                 r.floating_focus = r.floating.last().map(|(x, _)| *x);
             }
             self.selection.retain(|x| *x != w);
+            self.leave_tissue(w);
             if self.focused == Some(w) {
                 self.focused = self.rooms.get(&room).and_then(Room::focus_here);
             }
@@ -708,6 +712,7 @@ impl Space {
         }
         let Some(from) = self.take(w) else { return };
         self.selection.retain(|x| *x != w);
+        self.leave_tissue(w);
         self.log.record(vec![Change::Moved { window: w, from: Some(from), to: None }]);
         if self.focused == Some(w) {
             self.focused = self.rooms.get(&from.room).and_then(Room::focus_here);
@@ -994,8 +999,11 @@ impl Space {
         self.step(by, false);
     }
 
-    /// The focused column moved `by` places.
+    /// The focused column moved `by` places, its tissue with it.
     pub fn move_column(&mut self, by: isize) {
+        if self.move_tissue(by) {
+            return;
+        }
         self.shift(by, false);
     }
 
@@ -1140,8 +1148,14 @@ impl Space {
         let Some(from) = strip.width_of(w) else { return };
         strip.set_width(w, to(from));
         let now = strip.width_of(w).unwrap_or(from);
+        let mut changes = Vec::new();
         if (now - from).abs() > f64::EPSILON {
-            self.log.record(vec![Change::Resized { window: w, from, to: now }]);
+            changes.push(Change::Resized { window: w, from, to: now });
+            // Its tissue's other columns by as much.
+            self.resize_tissue(w, now - from, &mut changes);
+        }
+        if !changes.is_empty() {
+            self.log.record(changes);
         }
         self.focus(w);
     }
@@ -1168,7 +1182,7 @@ impl Space {
     /// The targets sent to a room (another monitor's too), and the focus
     /// with them.
     pub fn send_to(&mut self, room: RoomId) {
-        let targets = self.targets();
+        let targets = self.with_tissues(self.targets());
         self.send_these(targets, room);
     }
 
@@ -1178,6 +1192,7 @@ impl Space {
         // Selected, the others selected go with it.
         let mut these = vec![w];
         these.extend(self.companions(w));
+        let these = self.with_tissues(these);
         self.send_these(these, room);
     }
 

@@ -377,3 +377,17 @@ fn presets_are_read() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A file that does not load: the defaults, and the reason, never a
+/// panic (the defaults were read from a path that is "not a directory").
+#[test]
+fn a_wrong_file_gives_the_defaults_and_why() {
+    let dir = std::env::temp_dir().join(format!("stroma-config-wrong-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[layout]\nno-such-key = 1\n").unwrap();
+    let (keeper, why) = Keeper::open(path);
+    assert!(why.is_some());
+    assert_eq!(keeper.config().layout.column, Config::default().layout.column);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1136,6 +1136,8 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+BracketRight" = "leave-column 1"
 "Mod+G" = "group-with 1"
 "Mod+Shift+G" = "ungroup"
+"Mod+B" = "bind"
+"Mod+Shift+B" = "unbind"
 "Mod+Comma" = "tab -1"
 "Mod+Period" = "tab 1"
 "Mod+C" = "center-column"
@@ -1370,7 +1372,10 @@ impl Keeper {
         match load(&path) {
             Ok(loaded) => (Keeper { path, loaded }, None),
             Err(e) => {
-                let loaded = load(Path::new("/dev/null/none")).expect("the defaults load");
+                // No file at all: the defaults alone (a path under a file
+                // is "not a directory", not "not found", so a reader says so).
+                let none = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+                let loaded = load_with(Path::new("defaults"), &none).expect("the defaults load");
                 (Keeper { path, loaded }, Some(e))
             }
         }

@@ -9,11 +9,16 @@ use crate::{Place, Point, Space, WindowId};
 impl Space {
     /// The other windows selected with `w`, in the order they were
     /// selected; none when `w` is not selected.
+    /// Those of its tissue too.
     pub fn companions(&self, w: WindowId) -> Vec<WindowId> {
-        if !self.selection.contains(&w) {
-            return Vec::new();
+        let selected = if self.selection.contains(&w) { self.selection.clone() } else { Vec::new() };
+        let mut out: Vec<WindowId> = selected.into_iter().filter(|x| *x != w).collect();
+        for x in self.tissue_of(w).unwrap_or(&[]) {
+            if *x != w && !out.contains(x) {
+                out.push(*x);
+            }
         }
-        self.selection.iter().copied().filter(|x| *x != w).collect()
+        out
     }
 
     /// A floating window moved by hand, and the floating windows selected
