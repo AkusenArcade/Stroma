@@ -8,7 +8,8 @@
 # application's own "start at login" writes and Bioma's settings list)
 # start with Stroma, each a service systemd-xdg-autostart-generator made,
 # those whose OnlyShowIn leaves Stroma out not at all.
-# `scripts/install-session` puts it in ~/.config/systemd/user.
+# The package puts it in /usr/lib/systemd/user, `scripts/install-session`
+# in ~/.config/systemd/user.
 [Unit]
 Description=Stroma compositor session
 Documentation=man:systemd.special(7)

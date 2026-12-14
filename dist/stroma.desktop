@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Stroma
+Comment=A Wayland compositor for gaming, streaming and content creation
+Exec=stroma-session
+Type=Application
+DesktopNames=Stroma

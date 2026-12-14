@@ -1,6 +1,7 @@
 #!/bin/sh
-# Stroma as a session, as a greeter starts it (stroma.desktop, which
-# `scripts/install-session` writes): Stroma on the screens, systemd and
+# Stroma as a session, as a greeter starts it (dist/stroma.desktop, which
+# the package installs, or the one `scripts/install-session` writes for a
+# checkout): Stroma on the screens, systemd and
 # D-Bus told where it is. Its startup programs (Bioma, with Bioma's
 # `scripts/install --compositor stroma --autostart`) come from its config.
 #

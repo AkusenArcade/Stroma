@@ -1,13 +1,111 @@
 # Stroma
 
 A Wayland compositor for gaming, streaming and content creation, and the
-compositor of the Bioma suite: Smithay speaks the protocols, Genoma's renderer
-draws the pixels, Bioma runs beside it as a separate process.
+compositor of the Bioma suite. [Smithay](https://github.com/Smithay/smithay)
+speaks the protocols, [Genoma](https://github.com/AkusenArcade/Genoma)'s
+renderer draws the pixels, and the shell runs beside it as a separate
+process: [Bioma](https://github.com/AkusenArcade/Bioma) or any other.
 
-Not usable yet. Where it stands:
+**Beta.** It is the author's daily desktop, on AMD and NVIDIA, one screen or
+several, HDR included; expect rough edges, and report them.
 
+## What it does
+
+- **Layouts**: scrolling columns (as niri), dwindle and monocle, chosen per
+  monitor and per room. **Zones** divide a room into layouts side by side,
+  from presets (`beside`, `center-focus`, `stage`) or your own, with
+  draggable lines; a dialog can go to a **rack** beside its window.
+- **Rooms** (workspaces) on a **map**: one plane, every monitor a camera on
+  it. The overview is the map from afar, zoomed continuously from one room
+  to all of them, with window numbers, typing to find a window, and drags
+  between rooms.
+- **Scratchpad**: a layer from the left edge, over the room, never pushing
+  it.
+- **Groups** shown as tabs; **selection** of several windows moved together;
+  **tissues**, selected windows bound side by side as one window (scrolling
+  only); **undo and redo** of layout changes.
+- **Games**: pointer lock and confine, a key that always frees the pointer,
+  fullscreen at the right mode, variable refresh, direct scanout; Xwayland
+  built in and started at the first X11 client.
+- **HDR and colour**: HDR10 output, colour management for clients,
+  per-monitor SDR brightness.
+- **Capture**: its own portal backend for screen casts (monitors, windows,
+  a whole room), remote desktop and global shortcuts; screencopy for tools
+  such as grim and OBS.
+- **Touch, touchpad and zoom**: gestures with fixed travel, native zoom,
+  accessibility (colour filters, slow and sticky keys).
+- **The shell's look on windows**: a shell speaking `stroma-scene-v1` (Bioma
+  does) gives the windows its rings, corners, glass and motion; without
+  one, Stroma has its own.
+
+## Install
+
+On Arch Linux, from the AUR:
+
+```sh
+paru -S stroma          # or yay, or makepkg from packaging/aur
+```
+
+Then choose **Stroma** in your display manager, or run `stroma-session`
+from a text console. `stroma` with no options runs it in a window inside
+another compositor, to try it.
+
+From source: clone [Genoma](https://github.com/AkusenArcade/Genoma) beside
+this repository (`Genoma/` next to `Stroma/`), then `cargo build --release
+-p stroma`. `scripts/install-session` builds it and writes a session entry
+for the greeter.
+
+It needs a Vulkan driver, libinput, seatd or logind, PipeWire for screen
+casts, and Xwayland for X11 programs.
+
+## With Bioma
+
+Install `bioma-shell`, start a Stroma session, run `bioma-shell start` once
+from a terminal, then `bioma-install --compositor stroma --autostart` (or,
+from Bioma's own checkout, `scripts/install --compositor stroma --autostart`):
+Bioma's keys and autostart go into Stroma's
+configuration as files of their own, and Bioma's Settings get a STROMA page.
+
+## Configuration
+
+One TOML file, `~/.config/stroma/config.toml`, which may `include` others;
+a running Stroma reads it again when it is saved, and refuses a file it
+cannot read, keeping the last good one.
+
+```sh
+stroma config check          # is the configuration readable?
+stroma config binds          # every key, and where it comes from
+stroma config bind mine Mod+B "spawn firefox"   # into mine.toml
+stroma msg windows           # the running compositor, as JSON
+stroma msg action toggle-overview
+```
+
+Stroma's own keys lie under what the files bind. The first ones to know:
+
+| Key | Does |
+| --- | --- |
+| Mod+T | a terminal (`xdg-terminal-exec`) |
+| Mod+Q | close the window |
+| Mod+Tab | the overview |
+| Mod+arrows | focus the column or row beside |
+| Mod+F / Mod+Shift+F | maximise / fullscreen |
+| Mod+Shift+V | floating |
+| Mod+1…9 | go to a room |
+| Mod+Ctrl+Space | the room's next layout |
+| Mod+middle button | the scratchpad |
+| Mod+Shift+S | select the window (Mod+Shift+click too) |
+| Mod+Shift+B | bind the selection into a tissue, or unbind |
+| Mod+Shift+G | group with the neighbour, shown as tabs |
+| Mod+Shift+Z / Mod+Ctrl+Shift+Z | undo / redo |
+| Mod+Escape | free the pointer from a game |
+| Mod+Shift+E | quit |
+
+## Documents
+
+- `CHANGELOG.md`: what each release changed.
+- `docs/plan.md`: the plan, phase by phase, with what each one built.
+- `docs/scene-protocol.md` and `protocol/stroma-scene-v1.xml`: how a shell
+  hands its surfaces and look to Stroma.
 - `docs/questions.md`: what Stroma is, settled question by question.
-- `docs/prototype.md`: the nested prototype that chose the base.
-- `docs/plan.md`: the plan, phase by phase.
 
 GPL-3.0-or-later.
