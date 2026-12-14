@@ -5369,6 +5369,42 @@ fn a_division_is_saved_by_name() {
     assert!(!std::fs::read_to_string(s.dir.join("presets.toml")).unwrap().contains("next"));
 }
 
+/// A dialog floats, in the middle, with the focus, however it says it is
+/// one: a parent named before its first commit or just after (GTK's
+/// portal, Figma's export: Akusen 2026-12-12), xdg-dialog-v1, or a
+/// portal's window with no parent at all.
+#[test]
+fn a_dialog_floats_however_it_says_so() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--export"]);
+    let handle = c.wait_for("exported ", Duration::from_secs(5)).trim_start_matches("exported ").to_owned();
+    s.settle();
+    let main = s.windows()[0].id;
+    let cases: [&[&str]; 4] = [&["--import", &handle], &["--import-late", &handle], &["--dialog"], &["--app-id", "xdg-desktop-portal-gtk"]];
+    for args in cases {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(args);
+        let until = Instant::now() + Duration::from_secs(5);
+        while s.windows().len() == before.len() {
+            assert!(Instant::now() < until, "{args:?}: no window");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.settle();
+        let all = s.windows();
+        let w = all.iter().find(|w| !before.contains(&w.id)).unwrap();
+        assert!(w.floating && w.focused, "{args:?}: {w:?}");
+        assert!((w.rect[0] + w.rect[2] / 2.0 - 960.0).abs() < 1.0, "{args:?} in the middle: {w:?}");
+        let m = all.iter().find(|w| w.id == main).unwrap();
+        assert!(!m.floating, "the program's window stays tiled");
+        s.act(Action::CloseWindow(Some(w.id)));
+        let until = Instant::now() + Duration::from_secs(5);
+        while s.windows().len() != before.len() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// A dialog a rule racks is tiled beside its program's window, which makes
 /// room for it and has it back when it closes.
 #[test]

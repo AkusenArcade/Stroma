@@ -230,6 +230,10 @@ impl CompositorHandler for App {
             // the unmap then took it out for good: gamescope's window, its
             // game replacing its launcher, stayed a 40 × 28 frame.
             self.committed(&root);
+            // A portal's dialog with no parent yet waits for one (App::hold_for_parent).
+            if self.hold_for_parent(&t) {
+                return;
+            }
             self.place_new(&root);
             t.send_configure();
             return;
@@ -256,6 +260,9 @@ impl XdgShellHandler for App {
     }
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.window_closed(surface.wl_surface());
+    }
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.dialog_named(&surface);
     }
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         App::new_popup(self, surface, positioner);

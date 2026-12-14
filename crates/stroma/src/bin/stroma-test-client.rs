@@ -11,6 +11,10 @@
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!
+//! `--export` exports its window (xdg-foreign) and says `exported <handle>`;
+//! `--import HANDLE` names that window its parent before its first commit,
+//! `--import-late HANDLE` just after; `--dialog` and `--modal` mark it a
+//! dialog (xdg-dialog-v1).
 //! `--bar` makes it a layer surface instead of a window: on the top layer,
 //! along the screen's top edge, keeping HEIGHT for itself (its exclusive
 //! zone), as a shell's bar would. `--popup` opens a popup of W × H once
@@ -232,6 +236,24 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
             Event::TfNamed { tf } => println!("screen tf {tf:?}"),
             Event::Luminances { reference_lum, .. } => println!("screen reference {reference_lum}"),
             _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2::{self, ZxdgExportedV2},
+    zxdg_exporter_v2::ZxdgExporterV2,
+};
+
+/// `--export`: its window exported (xdg-foreign), the handle told
+/// (`exported <handle>`) for another client to name it as a parent, as a
+/// program does for the portal.
+struct Exported;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZxdgExportedV2, Client> for Exported {
+    fn event(&self, _: &mut Client, _: &ZxdgExportedV2, event: zxdg_exported_v2::Event, _: &Connection, _: &QueueHandle<Client>) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            println!("exported {handle}");
         }
     }
 }
@@ -913,7 +935,34 @@ fn main() {
             if args.iter().any(|a| a == "--maximized") {
                 window.set_maximized();
             }
+            // `--dialog`: marked a dialog (xdg-dialog-v1), with no parent;
+            // `--modal` also modal.
+            let modal = args.iter().any(|a| a == "--modal");
+            if modal || args.iter().any(|a| a == "--dialog") {
+                use smithay_client_toolkit::reexports::protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
+                let dialogs: XdgWmDialogV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_wm_dialog_v1");
+                let dialog = dialogs.get_xdg_dialog(window.xdg_toplevel(), &qh, Ignore);
+                if modal {
+                    dialog.set_modal();
+                }
+            }
+            // `--import HANDLE`: another client's exported window named as
+            // its parent before its first commit (as Genoma does);
+            // `--import-late HANDLE` just after it (as GTK's portal does).
+            let import = |late: bool| {
+                use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_importer_v2::ZxdgImporterV2;
+                if let Some(handle) = value(if late { "--import-late" } else { "--import" }) {
+                    let importer: ZxdgImporterV2 = globals.bind(&qh, 1..=1, Ignore).expect("zxdg_importer_v2");
+                    importer.import_toplevel(handle, &qh, Ignore).set_parent_of(window.wl_surface());
+                }
+            };
+            import(false);
             window.commit();
+            import(true);
+            if args.iter().any(|a| a == "--export") {
+                let exporter: ZxdgExporterV2 = globals.bind(&qh, 1..=1, Ignore).expect("zxdg_exporter_v2");
+                exporter.export_toplevel(window.wl_surface(), &qh, Exported);
+            }
             Shell::Window(window)
         }
     };

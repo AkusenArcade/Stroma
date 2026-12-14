@@ -94,6 +94,14 @@ pub(crate) struct Win {
     /// It asked to come forward unasked by the person (an activation not
     /// earned): told as urgent until it has the focus.
     pub(crate) urgent: bool,
+    /// A portal's dialog waiting for its parent before it is placed
+    /// (App::hold_for_parent).
+    held: bool,
+    /// Placed again as a dialog after it was told its tiled size
+    /// (App::dialog_named): put in the middle again at the size it draws
+    /// once it has answered this configure, its first pictures being
+    /// still the tiled size.
+    centre_after: Option<smithay::utils::Serial>,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -341,6 +349,11 @@ type PointerTarget = (WlSurface, (f64, f64));
 
 /// How long a transition takes. A spring has no duration: it is given the
 /// time a critically damped one takes to come within a pixel in a thousand.
+/// How long a portal's dialog waits for its program's window to be named
+/// as its parent before it is placed without one (App::hold_for_parent):
+/// GTK's portal names it a moment after its first commit.
+const PARENT_WAIT: Duration = Duration::from_millis(60);
+
 pub(crate) fn lasting(t: &Timing) -> Duration {
     let lasts = t.spring.map_or(t.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
     Duration::from_secs_f64(lasts + t.delay)
@@ -648,7 +661,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false, held: false, centre_after: None });
         self.order();
     }
 
@@ -959,6 +972,74 @@ impl App {
             self.rooms_in_order(&b.monitor);
         }
         self.order();
+        self.arrange();
+    }
+
+    /// A portal's dialog with no parent at its first commit: placed when
+    /// the program's window is named over it, or after `PARENT_WAIT`
+    /// without one (the program named none). GTK's portal commits its file
+    /// chooser first and names the parent only after (xdg-foreign), in a
+    /// read of its own; placed at once, the chooser was told the tiled size
+    /// and kept it (Figma's export, Akusen 2026-12-12). True: held.
+    pub fn hold_for_parent(&mut self, t: &smithay::wayland::shell::xdg::ToplevelSurface) -> bool {
+        let Some(id) = self.window_of(t.wl_surface()) else { return false };
+        let Some(win) = self.windows.get_mut(&id) else { return false };
+        if win.held {
+            return true;
+        }
+        if t.parent().is_some() || !crate::window::is_portal(&win.toplevel.title_and_app().1) {
+            return false;
+        }
+        win.held = true;
+        let held = t.clone();
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(PARENT_WAIT);
+        let _ = self.server.events.insert_source(timer, move |_, _, app: &mut App| {
+            app.place_held(&held);
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+        true
+    }
+
+    /// A held dialog placed and told its first configure (once).
+    fn place_held(&mut self, t: &smithay::wayland::shell::xdg::ToplevelSurface) {
+        let Some(id) = self.window_of(t.wl_surface()) else { return };
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        if !std::mem::take(&mut win.held) || !t.alive() || t.is_initial_configure_sent() {
+            return;
+        }
+        self.place_new(t.wl_surface());
+        t.send_configure();
+    }
+
+    /// A parent named, or the window said to be a dialog (xdg-dialog-v1):
+    /// a held dialog placed now; one placed already but not yet shown
+    /// placed again, as the dialog it is (a client naming it after its
+    /// first commit). A window already shown stays where it is.
+    pub fn dialog_named(&mut self, t: &smithay::wayland::shell::xdg::ToplevelSurface) {
+        let root = t.wl_surface();
+        let Some(id) = self.window_of(root) else { return };
+        let Some(win) = self.windows.get(&id) else { return };
+        if win.held {
+            self.place_held(t);
+            return;
+        }
+        if win.mapped || !win.toplevel.is_dialog() || self.space.room_of(id).is_none() || self.space.is_floating(id) {
+            return;
+        }
+        log::debug!("window {id}: named a dialog before it showed, placed again");
+        self.space.close(id);
+        self.place_new(root);
+        if self.space.is_floating(id) {
+            let win = self.windows.get_mut(&id).expect("found above");
+            // Asked the tiled size before: now its client's (which it may
+            // keep), unless a rule gave one (asked by the placing).
+            if win.asked.is_none() || win.asked_place.is_some() {
+                win.asked = None;
+                win.asked_place = None;
+                win.toplevel.ask((0, 0), (0, 0));
+            }
+            win.centre_after = t.send_pending_configure();
+        }
         self.arrange();
     }
 
@@ -1339,7 +1420,12 @@ impl App {
                     win.toplevel.send();
                 }
             }
-            if !self.windows[&id].mapped {
+            let win = self.windows.get_mut(&id).expect("found above");
+            let answered = win.centre_after.is_some_and(|serial| win.toplevel.acked(serial));
+            if answered {
+                win.centre_after = None;
+            }
+            if !win.mapped || answered {
                 self.space.recentre_floating(id, size);
             } else {
                 self.space.resize_floating(id, size);

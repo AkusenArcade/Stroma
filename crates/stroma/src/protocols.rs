@@ -7,8 +7,8 @@
 //! over the field it writes into); virtual keyboards; the list of windows
 //! for docks; activation, with which a program started from Bioma comes to
 //! the front; content types; windows of other clients named as parents
-//! (xdg-foreign: a portal's dialog over its program); and buffers of one
-//! colour.
+//! (xdg-foreign: a portal's dialog over its program); windows that say
+//! they are dialogs (xdg-dialog-v1); and buffers of one colour.
 
 use std::collections::{HashMap, HashSet};
 
@@ -78,6 +78,8 @@ pub struct Protocols {
     /// A window of one client named as the parent of another's: a portal's
     /// dialog over the program that asked for it.
     foreign: smithay::wayland::xdg_foreign::XdgForeignState,
+    /// Windows that say they are dialogs, with a parent or without.
+    _dialogs: smithay::wayland::shell::xdg::dialog::XdgDialogState,
     /// Buffers of one colour, drawn stretched to their viewport.
     _single_pixel: smithay::wayland::single_pixel_buffer::SinglePixelBufferState,
 }
@@ -112,6 +114,7 @@ impl Protocols {
             _commit_timing: smithay::wayland::commit_timing::CommitTimingManagerState::unmanaged::<App>(dh),
             _content_type: smithay::wayland::content_type::ContentTypeState::new::<App>(dh),
             foreign: smithay::wayland::xdg_foreign::XdgForeignState::new::<App>(dh),
+            _dialogs: smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<App>(dh),
             _single_pixel: smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<App>(dh),
             listed: HashMap::new(),
             activation: XdgActivationState::new::<App>(dh),
@@ -315,6 +318,12 @@ impl smithay::input::tablet::TabletSeatHandler for App {
     type ToolFocus = WlSurface;
 }
 
+
+impl smithay::wayland::shell::xdg::dialog::XdgDialogHandler for App {
+    fn dialog_hint_changed(&mut self, toplevel: smithay::wayland::shell::xdg::ToplevelSurface, _: smithay::wayland::shell::xdg::dialog::ToplevelDialogHint) {
+        self.dialog_named(&toplevel);
+    }
+}
 
 impl smithay::wayland::xdg_foreign::XdgForeignHandler for App {
     fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {

@@ -54,11 +54,28 @@ impl Toplevel {
         }
     }
 
-    /// A dialog: a window with a parent (X11: transient for one).
+    /// A dialog: a window with a parent (X11: transient for one), one that
+    /// says it is (xdg-dialog-v1), or a portal's (`is_portal`) even
+    /// without a parent.
     pub fn is_dialog(&self) -> bool {
         match self {
-            Toplevel::Xdg(t) => t.parent().is_some(),
+            Toplevel::Xdg(t) => {
+                t.parent().is_some()
+                    || with_states(t.wl_surface(), |s| {
+                        s.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| d.lock().is_ok_and(|d| d.dialog_hint != smithay::wayland::shell::xdg::dialog::ToplevelDialogHint::Unknown))
+                    })
+                    || is_portal(&self.title_and_app().1)
+            }
             Toplevel::X11(x, _) => x.is_transient_for().is_some(),
+        }
+    }
+
+    /// Whether the picture it last committed answers the configure of
+    /// `serial` or a later one (an X11 window: always).
+    pub fn acked(&self, serial: smithay::utils::Serial) -> bool {
+        match self {
+            Toplevel::Xdg(t) => t.with_cached_state(|c| c.last_acked.as_ref().is_some_and(|a| a.serial.is_no_older_than(&serial))),
+            Toplevel::X11(..) => true,
         }
     }
 
@@ -200,4 +217,11 @@ impl Toplevel {
             }
         }
     }
+}
+
+/// A window of a portal's backend (xdg-desktop-portal-gtk, -gnome, KDE's):
+/// a file chooser or another question asked for a program, a dialog even
+/// when the program named no window of its own as its parent.
+pub fn is_portal(app_id: &str) -> bool {
+    app_id.starts_with("xdg-desktop-portal") || app_id == "org.freedesktop.impl.portal.desktop.kde"
 }
