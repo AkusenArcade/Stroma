@@ -78,7 +78,7 @@ pub(crate) struct Win {
     /// The size last asked of the client.
     pub(crate) asked: Option<(i32, i32)>,
     /// The size its frame was last sent to.
-    shape: Option<(f32, f32)>,
+    pub(crate) shape: Option<(f32, f32)>,
     /// The surfaces its last picture was made of (the root and its
     /// subsurfaces): what it takes with it when it leaves.
     parts: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -1815,6 +1815,19 @@ impl App {
         self.backend.redraw();
     }
 
+    /// No window selected any more, their rings saying so.
+    pub(crate) fn clear_selection(&mut self) {
+        let was = self.space.selection().to_vec();
+        if was.is_empty() {
+            return;
+        }
+        self.space.clear_selection();
+        for w in was {
+            self.ring_of(w);
+        }
+        self.backend.redraw();
+    }
+
     /// Where the pointer is on the screen.
     pub fn pointer_position(&self) -> (f64, f64) {
         self.pointer
@@ -1941,6 +1954,9 @@ impl App {
             self.layers_dirty = true;
             self.backend.redraw();
         }
+        // A tab pulled off its strip: its window out of the group, moved by
+        // hand from here.
+        self.tab_pulled(x, y);
         // Moving by hand: the window follows, the placeholder goes where
         // it would land, no client hears the motion.
         if self.moving.is_some() {
@@ -2275,6 +2291,9 @@ impl App {
                         self.layer_keys = None;
                         self.focus_keyboard();
                         self.arrange();
+                    } else if button == BTN_LEFT {
+                        // A press on nothing lets the selection go.
+                        self.clear_selection();
                     }
                 }
             }
@@ -2335,6 +2354,13 @@ impl App {
         // every WHEEL_FINGER of travel).
         let up = self.pointer_bound(Trigger::Wheel(-1));
         let down = self.pointer_bound(Trigger::Wheel(1));
+        // In the overview the wheel that changes rooms zooms the map: Mod
+        // and the wheel, where the hand goes for it (Akusen 2026-12-14).
+        let open = self.overview.open;
+        let (up, down) = [up, down].map(|a| a.map(|a| match a {
+            Action::SwitchRoom(by) if open => Action::ZoomOverview(by),
+            a => a,
+        })).into();
         if up.is_some() || down.is_some() {
             self.wheel += if steps != 0 { f64::from(steps) / 120.0 } else { dy / WHEEL_FINGER };
             while self.wheel >= 1.0 {
@@ -2469,6 +2495,8 @@ impl App {
                 | Action::Ungroup
                 | Action::Bind
                 | Action::Unbind
+                | Action::ToggleGroup
+                | Action::ToggleTissue
                 | Action::Tab(_)
                 | Action::GoToRoom(_)
                 | Action::TakeToRoom(_)
@@ -2575,13 +2603,7 @@ impl App {
                     self.toggle_selected(w);
                 }
             }
-            Action::ClearSelection => {
-                let was = self.space.selection().to_vec();
-                self.space.clear_selection();
-                for w in was {
-                    self.ring_of(w);
-                }
-            }
+            Action::ClearSelection => self.clear_selection(),
             Action::EnterMode(name) => {
                 if self.modes.contains_key(&name) {
                     self.mode = Some(name);
@@ -2605,6 +2627,20 @@ impl App {
             Action::Tab(by) => self.tab_step(by),
             Action::Bind => self.bind(),
             Action::Unbind => self.unbind(),
+            // One key, both ways (Akusen 2026-12-14: Mod and a letter are
+            // for programs, so each of Stroma's takes one key, with Shift).
+            Action::ToggleGroup => {
+                if let Some(f) = self.space.focused() {
+                    if self.in_group(f) { self.tab_leave(f) } else { self.group_with(1) }
+                }
+            }
+            Action::ToggleTissue => {
+                if self.space.chosen().len() > 1 {
+                    self.bind();
+                } else {
+                    self.unbind();
+                }
+            }
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::ZoomOverview(by) => self.zoom_overview(by),

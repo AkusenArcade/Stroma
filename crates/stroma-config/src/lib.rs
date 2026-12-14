@@ -1107,9 +1107,36 @@ fn modes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<
         .collect()
 }
 
-/// What Stroma binds when no file binds anything: Akusen's list (his vault,
-/// "Stroma compositor", 2026-12-02). The keys whose action Stroma does not
-/// have yet are kept here as comments, waiting for it.
+/// `theirs` (the files' binds) over Stroma's own: a key a file binds is the
+/// file's, whatever it does, and `"none"` takes it away. Stroma's keys new
+/// in a later version reach a configuration that binds its own (Akusen
+/// 2026-12-14: a copy of them written into his file kept every new one
+/// out).
+fn with_own_keys(theirs: Table) -> Table {
+    let own: Table = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
+    let mut out: Table = own.into_iter().filter(|(c, _)| !theirs.keys().any(|t| same_chord(c, t))).collect();
+    out.extend(theirs.into_iter().filter(|(_, v)| v.as_str() != Some(UNBOUND)));
+    out
+}
+
+/// A bind's action that takes the key away, a key of Stroma's own included.
+pub const UNBOUND: &str = "none";
+
+/// Two chords one key: Mod is Super in a session of Stroma's own, so
+/// Bioma's Super+T and Stroma's Mod+T are one key there.
+pub fn same_chord(a: &str, b: &str) -> bool {
+    let held = |m: u8| if m & mods::MOD != 0 { (m & !mods::MOD) | mods::SUPER } else { m };
+    match (a.parse::<Chord>(), b.parse::<Chord>()) {
+        (Ok(a), Ok(b)) => held(a.mods) == held(b.mods) && a.key.eq_ignore_ascii_case(&b.key),
+        _ => a == b,
+    }
+}
+
+/// Stroma's own keys: Akusen's list (his vault, "Stroma compositor",
+/// 2026-12-02), laid under what the files bind (`with_own_keys`). Mod and
+/// a letter are left to programs, but for a window's basics (Q, F, R, C)
+/// and the terminal; Stroma's own doings take Shift, one key both ways
+/// (Akusen 2026-12-14).
 pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+T" = "spawn xdg-terminal-exec"
 "Mod+Q" = "close-window"
@@ -1134,17 +1161,15 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+Down" = "move-row 1"
 "Mod+BracketLeft" = "join-column -1"
 "Mod+BracketRight" = "leave-column 1"
-"Mod+G" = "group-with 1"
-"Mod+Shift+G" = "ungroup"
-"Mod+B" = "bind"
-"Mod+Shift+B" = "unbind"
+"Mod+Shift+G" = "toggle-group"
+"Mod+Shift+B" = "toggle-tissue"
 "Mod+Comma" = "tab -1"
 "Mod+Period" = "tab 1"
 "Mod+C" = "center-column"
 
 "Mod+F" = "toggle-maximized"
 "Mod+Shift+F" = "toggle-fullscreen"
-"Mod+V" = "toggle-floating"
+"Mod+Shift+V" = "toggle-floating"
 "Mod+R" = "cycle-width"
 "Mod+Minus" = "resize-column -10"
 "Mod+Equal" = "resize-column 10"
@@ -1183,16 +1208,13 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Ctrl+Shift+Left" = "send-to-monitor -1"
 "Mod+Ctrl+Shift+Right" = "send-to-monitor 1"
 
-"Mod+Z" = "undo"
-"Mod+Shift+Z" = "redo"
-"Mod+S" = "toggle-selected"
-"Mod+Shift+S" = "clear-selection"
+"Mod+Shift+Z" = "undo"
+"Mod+Ctrl+Shift+Z" = "redo"
+"Mod+Shift+S" = "toggle-selected"
 
 "Mod+Tab" = "toggle-overview"
 "Mod+Ctrl+Space" = "room-layout next"
 "Mod+Ctrl+Shift+Space" = "room-preset next"
-"Mod+Alt+WheelScrollDown" = "zoom-overview 1"
-"Mod+Alt+WheelScrollUp" = "zoom-overview -1"
 "Mod+MouseMiddle" = "toggle-scratchpad"
 "Mod+Ctrl+MouseMiddle" = "send-to-scratchpad"
 
@@ -1235,9 +1257,18 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     let mut files = Vec::new();
     let mut table = read(path, 0, &mut files, reader)?;
     same_monitors_joined(&mut table);
-    if !table.contains_key("keybinds") {
-        let defaults: Table = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
-        table.insert("keybinds".into(), Value::Table(defaults));
+    // Stroma's own keys under what the files bind (one that is not a
+    // table is left for the reading to refuse).
+    match table.remove("keybinds") {
+        Some(Value::Table(theirs)) => {
+            table.insert("keybinds".into(), Value::Table(with_own_keys(theirs)));
+        }
+        Some(v) => {
+            table.insert("keybinds".into(), v);
+        }
+        None => {
+            table.insert("keybinds".into(), Value::Table(with_own_keys(Table::new())));
+        }
     }
     let mut config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
     // One name, one room and one monitor: the later says how it is, where

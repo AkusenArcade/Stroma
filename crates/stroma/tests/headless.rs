@@ -5545,12 +5545,73 @@ fn a_group_of_tabs_shows_one_window_under_its_strip() {
     s.settle();
     assert_eq!(s.focused(), Some(b), "{}", s.log());
     assert_eq!(s.pixel(middle.0, middle.1), BLUE);
-    // Out of the group: two windows, no band.
-    s.act(Action::Ungroup);
+    // Out of the group (one key both ways): two windows, no band.
+    s.act(Action::ToggleGroup);
     s.settle();
     assert_eq!(s.windows().len(), 2);
     assert!((s.place(a)[1] - alone[1]).abs() < 1.0, "the band went with the group");
     assert_ne!(s.place(a)[0], s.place(b)[0]);
+}
+
+/// A tab shown after its group moved shows in the group's place at once:
+/// kept out of the space, its frame stayed where it was before it joined,
+/// and it came in from the side the first time (Akusen 2026-12-14).
+#[test]
+fn a_tab_shown_after_its_group_moved_does_not_come_from_the_side() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    let mut s = Stroma::start();
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(b));
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    // A window beside: the group's column goes from the middle to the left.
+    let before = s.place(b);
+    s.coloured("40c080");
+    s.act(Action::FocusWindow(b));
+    s.settle();
+    let p = s.place(b);
+    assert!((p[0] - before[0]).abs() > 100.0, "the group moved: {before:?} {p:?}");
+    s.act(Action::Tab(1));
+    std::thread::sleep(Duration::from_millis(40));
+    let middle = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    assert_eq!(s.pixel(middle.0, middle.1), ORANGE, "a in its place at once\n{}", s.log());
+    s.settle();
+    assert_eq!(s.focused(), Some(a));
+}
+
+/// A tab pulled off its strip: its window leaves the group as the pointer
+/// goes and is moved by hand from there, seen while it goes, then lands
+/// where it is let go (Akusen 2026-12-14).
+#[test]
+fn a_tab_pulled_off_its_strip_is_seen_while_it_goes() {
+    let mut s = Stroma::start();
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(b));
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    s.act(Action::Tab(1));
+    s.settle();
+    assert_eq!(s.focused(), Some(a));
+    let p = s.place(a);
+    // b's capsule, the second half of the strip, pulled down and right.
+    let tab = (p[0] + p[2] * 0.75, p[1] - 34.0 + 14.0);
+    s.input(Input::Motion { x: tab.0, y: tab.1 });
+    s.input(Input::Button { button: 272, pressed: true });
+    let to = (tab.0 + 500.0, tab.1 + 400.0);
+    for i in 1..=10 {
+        s.input(Input::Motion { x: tab.0 + (to.0 - tab.0) * f64::from(i) / 10.0, y: tab.1 + (to.1 - tab.1) * f64::from(i) / 10.0 });
+    }
+    s.settle();
+    assert_eq!(s.windows().len(), 2, "out of the group while it goes");
+    // Moved by hand from there: the lifted window is drawn apart from
+    // the scene a screenshot reads, so the log says it.
+    assert!(s.log().contains(&format!("window {b}: moved by hand")), "{}", s.log());
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.windows().len(), 2);
+    assert_ne!(s.place(a)[0], s.place(b)[0], "a window of its own");
 }
 
 /// A window moved by hand onto another's middle joins its group; the one
@@ -5614,11 +5675,20 @@ fn the_map_zooms_near_and_its_camera_moves_when_asked() {
     s.act(Action::ToggleOverview);
     s.settle();
     let (_, _, overview) = colour_at(&s, RED).expect("the first window, drawn back");
-    // Nearer: the window larger, the map still open.
-    s.act(Action::ZoomOverview(-1));
+    // Further back, then nearer again, by Mod and the wheel (in the
+    // overview the wheel that changes rooms zooms the map); the map open.
+    s.key(SUPER, true);
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    s.key(SUPER, false);
+    s.settle();
+    let (_, _, back) = colour_at(&s, RED).expect("further back");
+    assert!(back * 6 / 5 < overview, "{back} of {overview}");
+    s.key(SUPER, true);
+    s.input(Input::Axis { dy: -15.0, steps: -120 });
+    s.key(SUPER, false);
     s.settle();
     let (x0, _, nearer) = colour_at(&s, RED).expect("nearer");
-    assert!(nearer > overview * 3 / 2, "{nearer} of {overview}");
+    assert!(nearer > back * 6 / 5, "{nearer} of {back}");
     // The arrows: the plane moves the other way, as a camera does.
     s.key(LEFT, true);
     s.key(LEFT, false);
@@ -5647,15 +5717,32 @@ fn the_map_zooms_near_and_its_camera_moves_when_asked() {
     s.act(Action::FocusWindow(b));
     s.settle();
     assert!(colour_at(&s, GREEN).is_some_and(|g| g.2 > 1000), "brought in");
-    // Further notches nearer leave it once a room is the screen.
-    for _ in 0..4 {
-        s.act(Action::ZoomOverview(-1));
-    }
+    // Never nearer than niri's distance: from there a notch nearer leaves,
+    // the overview's own leaving (Akusen 2026-12-14).
+    s.act(Action::ZoomOverview(-1));
     s.settle();
     assert!(s.log().contains("overview left"));
 }
 
 // Several windows selected (plan, phase 9).
+
+/// A press on nothing (the wallpaper beside a lone column) lets the
+/// selection go (Akusen 2026-12-14).
+#[test]
+fn a_press_on_nothing_lets_the_selection_go() {
+    let mut s = Stroma::start();
+    let a = s.window();
+    s.act(Action::ToggleSelected);
+    s.settle();
+    assert!(s.windows().iter().any(|w| w.id == a && w.selected));
+    let p = s.place(a);
+    assert!(p[0] > 100.0, "a lone column in the middle: {p:?}");
+    s.input(Input::Motion { x: p[0] / 2.0, y: p[1] + p[3] / 2.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert!(s.windows().iter().all(|w| !w.selected), "{}", s.log());
+}
 
 /// Mod, Ctrl and a click select a window; one of those selected moved by
 /// hand brings the others beside it; sent to another room, they all go.
@@ -5725,7 +5812,8 @@ fn a_tissue_binds_its_windows_with_a_bridge() {
     s.act(Action::ToggleSelected);
     s.act(Action::FocusWindow(c));
     s.act(Action::ToggleSelected);
-    s.act(Action::Bind);
+    // One key both ways: with windows selected it binds them.
+    s.act(Action::ToggleTissue);
     s.settle();
     assert_eq!((column(&s, a), column(&s, c), column(&s, b)), (1, 2, 3), "{}", s.log());
     assert!(s.windows().iter().all(|w| !w.selected), "the selection spent");
@@ -5741,8 +5829,9 @@ fn a_tissue_binds_its_windows_with_a_bridge() {
     s.act(Action::MoveColumn(1));
     s.settle();
     assert_eq!((column(&s, b), column(&s, a), column(&s, c)), (1, 2, 3));
-    // Unbound: the bridge pinches out.
-    s.act(Action::Unbind);
+    // Unbound (none selected: the focused window's tissue): the bridge
+    // pinches out.
+    s.act(Action::ToggleTissue);
     std::thread::sleep(Duration::from_millis(800));
     s.settle();
     let (pa, pc) = (s.place(a), s.place(c));

@@ -139,9 +139,12 @@ Progress (2026-12-01):
   `bioma-cursor.toml` and `bioma-binds.toml` beside config.toml, which
   is made to include them and loses the keys they set; the keybinds page
   rewrites any bind where it stands. Lists (`rule`, `room`, `monitor`,
-  `startup`) join across files instead of replacing. The first file to
-  bind a key writes Stroma's own keys into config.toml, so they are not
-  lost.
+  `startup`) join across files instead of replacing. Stroma's own keys
+  lie under what the files bind, key by key (Mod is Super), so a later
+  version's new keys reach every configuration; `"none"` takes one away,
+  and changing one of them from the keybinds page writes that change
+  alone into config.toml (2026-12-14: they used to be copied there whole
+  when a file first bound a key, which kept every new one out).
 - ext-workspace (2026-12-01): each monitor a group, each room a
   workspace (a declared room's name its id), shown one active; a bar can
   activate one (bars other than Bioma: waybar and the like).
@@ -496,6 +499,15 @@ Stroma instead of niri/Umbriel, and the first public test package.
   from DRM), wp-fifo and wp-commit-timing (vkcube keeps its pace through
   both). Left: drag between X11 and Wayland, starting Xwayland at the
   first X11 client, Xft.dpi, content type, gamescope and overlays checked.
+- Progress (2026-12-14), the default keys again (Akusen): Mod and a
+  letter are for programs (his: B browser, T terminal, E files, V the
+  audio visualiser). Stroma keeps Q, F, R and C; its own doings take
+  Shift, one key both ways: Mod+Shift+V floating, Mod+Shift+G a group
+  (`toggle-group`), Mod+Shift+B a tissue (`toggle-tissue`), Mod+Shift+S
+  selected (a press on nothing lets the selection go), Mod+Shift+Z undo,
+  Mod+Ctrl+Shift+Z redo. In the overview Mod and the wheel zoom the map
+  (they change rooms outside it). A tab pulled off its strip is moved by
+  hand from there, seen while it goes.
 - Progress (2026-12-02), the default keys: Stroma's own keys follow
   Akusen's list (his vault, "Stroma compositor"). New actions for them:
   focus and move inside a column (`focus-row`, `move-row`), a window into
@@ -1067,10 +1079,10 @@ saved as a preset and applied to a room.
     window; over it a band of 34 units holds the strip (a track of 28,
     outline-less, in the shell's background; the chosen tab a pill of the
     primary on the windows' spring; titles in the expressive face). Formed
-    by `group-with -1|1` (Mod+G), a window moved by hand let go over
+    by `group-with -1|1` or `toggle-group` (Mod+Shift+G), a window moved by hand let go over
     another's middle (that window lit by the placeholder), or a rule's
     `group = true`; `tab -1|1` (Mod+Comma, Mod+Period) and a press on a tab
-    change the one shown; `ungroup` (Mod+Shift+G) or a tab dragged away
+    change the one shown; `ungroup` (or `toggle-group` again) or a tab pulled away
     from the strip takes a window out. The shown one closing gives its place
     to the next; a group of one is none. Hidden tabs are not in `windows`.
     Not yet: the strip in the overview, icons in the tabs.
@@ -1091,10 +1103,12 @@ The candidate killer feature.
   close.
 - The overview of the other compositors is simply the far end of the zoom.
 - Progress (2026-12-14): the map is the overview zoomed on (crate::overview).
-  `zoom-overview` (Mod and the wheel) draws it from where a room is the
-  whole screen out to where every room fits, stopping anywhere; a notch
-  nearer than that leaves. Pinch keeps its own floor at niri's distance, a
-  pinch apart from there still leaves. The camera moves only when asked: a
+  `zoom-overview` (Mod and the wheel, in the overview) draws it from
+  niri's distance out to where every room fits, stopping anywhere; a notch
+  nearer than niri's leaves, and a pinch apart from there too: the way
+  from a room the whole screen to niri's distance is the overview's own
+  opening and leaving, both ways (Akusen 2026-12-14: drawn nearer than
+  niri's, leaving from a room already the whole screen was only a fade). The camera moves only when asked: a
   drag on nothing (the plane stays under the pointer), the arrows (a
   quarter of the screen, on the moving spring), a window dragged within 56
   units of a screen's edge (faster the nearer), the focus going to a
@@ -1107,8 +1121,8 @@ The candidate killer feature.
 
 - **Multi-selection**: several windows moved together, in place or to another
   room.
-  Progress (2026-12-14): selected by `toggle-selected` (Mod+S) or Mod,
-  Ctrl and a click, `clear-selection` (Mod+Shift+S); a selected window's
+  Progress (2026-12-14): selected by `toggle-selected` (Mod+Shift+S) or Mod,
+  Ctrl and a click, `clear-selection` or a press on nothing; a selected window's
   ring lit at 0.55 of the focus's light. One moved by hand (tiled, in the
   overview too) brings the tiled others beside it as columns in the order
   selected, one step to undo; floating ones move by as much as it does;
@@ -1117,9 +1131,9 @@ The candidate killer feature.
 - **Tissues of windows**: a keybind binds the selected windows into a tissue
   moved and resized as one; binding looks like cells fusing, unbinding like
   mitosis.
-  Progress (2026-12-14): `bind` (Mod+B) binds the selected tiled windows
+  Progress (2026-12-14): `bind` (or `toggle-tissue`, Mod+Shift+B, with windows selected) binds the selected tiled windows
   beside the first selected, in the order selected, and spends the
-  selection; `unbind` (Mod+Shift+B) unbinds the focused window's tissue.
+  selection; `unbind` (or `toggle-tissue` with none selected) unbinds the focused window's tissue.
   Bound, they move as a block (`move-column`, a move by hand brings the
   others beside), go to a room together, and a column resized resizes the
   others by as much, one step to undo. Between two neighbours a bridge of
@@ -1129,14 +1143,14 @@ The candidate killer feature.
   gone (mitosis). A window closed leaves its tissue; one of one is none.
   Not yet: a tissue resized by hand at its outer edge as one.
 - **Compositor undo**: placement and layout changes walked back step by step.
-  Progress (2026-12-14): besides moves and widths, `undo` (Mod+Z) walks
+  Progress (2026-12-14): besides moves and widths, `undo` (Mod+Shift+Z) walks
   back what changes a room as a whole: `room-layout`, `room-preset`, a
   window floated or tiled (by key or by hand), a zone's border dragged, a
   window resized by hand, a floating window dragged; each one step however
   long the hand took (stroma-space `undo`: the room as it was kept in the
   log). Undone, what opened since stays in it and what closed since does
   not come back. The config and a restored session set layouts unrecorded.
-  `redo` (Mod+Shift+Z) does again what was undone, until a new change.
+  `redo` (Mod+Ctrl+Shift+Z) does again what was undone, until a new change.
 - **A room as a capture source**: Stroma renders a chosen room offscreen at
   its own resolution and offers it as a PipeWire stream, shown or not; with
   Stage and OBS Touch Control.

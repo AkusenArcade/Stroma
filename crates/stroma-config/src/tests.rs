@@ -42,8 +42,10 @@ fn the_users_file_wins_over_what_it_includes_key_by_key() {
     assert_eq!((c.layout.gap, c.layout.column), (8.0, 0.6));
     let t = c.keybinds.iter().find(|b| b.chord.key == "T").unwrap();
     assert_eq!(t.action, Action::Spawn("ghostty".into()));
-    // Bioma's other bind stays; the defaults are not added once any file binds.
-    assert_eq!(c.keybinds.len(), 2);
+    // Bioma's other bind stays, and Stroma's own keys lie under both.
+    assert_eq!(c.keybinds.iter().filter(|b| b.chord.key == "T").count(), 1);
+    assert!(c.keybinds.iter().any(|b| b.chord.key == "Q" && b.action == Action::CloseWindow(None)));
+    assert!(c.keybinds.iter().any(|b| b.action == Action::Quit));
     assert_eq!(loaded.files.len(), 2);
 }
 
@@ -206,26 +208,53 @@ fn a_bind_is_rekeyed_and_removed_where_it_stands() {
     let text = std::fs::read_to_string(&main).unwrap();
     assert_eq!(text, "[keybinds]\n# leave\n\"Mod+Alt+E\" = \"quit\" # Leave\n\"Mod+Q\" = \"close-window\"\n");
     let list = edit::binds(&main).unwrap();
-    assert_eq!(list[0].title.as_deref(), Some("Leave"));
+    assert_eq!(list.iter().find(|b| b.chord == "Mod+Alt+E").and_then(|b| b.title.as_deref()), Some("Leave"));
     edit::unbind(&main, &main, "Mod+Q").unwrap();
     assert_eq!(std::fs::read_to_string(&main).unwrap(), "[keybinds]\n# leave\n\"Mod+Alt+E\" = \"quit\" # Leave\n");
     assert!(edit::unbind(&main, &main, "Mod+Q").is_err());
     assert!(edit::rebind(&main, &main, "Mod+Alt+E", "Mod+Hyper+E").is_err());
 }
 
+/// One of Stroma's own keys changed is written into the main file as that
+/// change alone: the key taken away (`"none"`), the new one bound. The
+/// others stay Stroma's, so a later version's reach this file too.
 #[test]
 fn stromas_own_keys_are_changed_in_the_main_file() {
     let d = Dir::new("own");
     let main = d.0.join("config.toml");
     let empty = Path::new("");
     edit::rebind(&main, empty, "Mod+Q", "Mod+W").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert!(text.contains("\"Mod+Q\" = \"none\"") && text.contains("\"Mod+W\" = \"close-window\""), "{text}");
     let list = edit::binds(&main).unwrap();
-    assert!(list.iter().all(|b| b.file == main.display().to_string()));
-    assert!(list.iter().any(|b| b.chord == "Mod+W" && b.action == "close-window"));
+    let mine = main.display().to_string();
+    assert!(list.iter().any(|b| b.chord == "Mod+W" && b.action == "close-window" && b.file == mine));
     assert!(!list.iter().any(|b| b.chord == "Mod+Q"));
-    // Written now: the empty path means nothing any more.
+    assert!(list.iter().any(|b| b.chord == "Mod+Shift+E" && b.file.is_empty()), "the others still Stroma's");
+    // Mod+W is the file's now, not one of Stroma's own.
     assert!(edit::unbind(&main, empty, "Mod+W").is_err());
     edit::unbind(&main, &main, "Mod+W").unwrap();
+    edit::unbind(&main, empty, "Mod+Shift+E").unwrap();
+    let c = load(&main).unwrap().config;
+    assert!(!c.keybinds.iter().any(|b| b.action == Action::Quit || b.action == Action::CloseWindow(None)), "{:?}", c.keybinds);
+}
+
+/// A file binding keys of its own still gets Stroma's (new ones too); a key
+/// it binds is its own, and `"none"` takes one of Stroma's away (Akusen
+/// 2026-12-14: Mod+B his browser, his copy of the defaults kept every new
+/// key out).
+#[test]
+fn stromas_own_keys_lie_under_a_files() {
+    let d = Dir::new("under");
+    let p = d.write("config.toml", "[keybinds]\n\"Super+B\" = \"spawn zen\"\n\"Mod+Shift+V\" = \"none\"\n");
+    let c = load(&p).unwrap().config;
+    let b: Vec<_> = c.keybinds.iter().filter(|b| b.chord.key.eq_ignore_ascii_case("b")).map(|b| (b.chord.mods, b.action.clone())).collect();
+    assert!(b.contains(&(crate::mods::SUPER, Action::Spawn("zen".into()))), "{b:?}");
+    assert!(b.iter().all(|(m, a)| *m & crate::mods::SHIFT != 0 || *a == Action::Spawn("zen".into())), "Stroma's plain Mod+B is gone: {b:?}");
+    assert!(c.keybinds.iter().any(|b| b.action == Action::ToggleGroup));
+    assert!(!c.keybinds.iter().any(|b| b.action == Action::ToggleFloating));
+    let list = edit::binds(&p).unwrap();
+    assert!(!list.iter().any(|b| b.action == "none"));
 }
 
 #[test]
@@ -257,7 +286,9 @@ fn a_bind_taken_from_the_main_file_stays_as_a_comment() {
     edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+Space\" = \"spawn bioma\"\n\"Mod+Return\" = \"spawn x\"\n").unwrap();
     let text = std::fs::read_to_string(&main).unwrap();
     assert!(text.contains("# \"Mod+Return\" = \"spawn foot\"  # the key is bioma-binds.toml's now"), "{text}");
-    assert_eq!(load(&main).unwrap().config.keybinds.len(), 2);
+    let c = load(&main).unwrap().config;
+    let ret: Vec<_> = c.keybinds.iter().filter(|b| b.chord.key == "Return").collect();
+    assert_eq!((ret.len(), &ret[0].action), (1, &Action::Spawn("x".into())));
 }
 
 /// Bioma's file places a monitor, the person's own sets its refresh: one
@@ -283,14 +314,14 @@ fn a_monitor_says_its_variable_refresh() {
 }
 
 /// Bioma's Super+T and Stroma's own Mod+T are one key in a session: the
-/// file that binds it has it, and Stroma's is left as a comment.
+/// file that binds it has it, and Stroma's own are not copied anywhere.
 #[test]
 fn super_and_mod_are_one_key_when_a_file_takes_it() {
     let d = Dir::new("supermod");
     let main = d.0.join("config.toml");
     edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+T\" = \"spawn bioma-terminal\"\n").unwrap();
     let text = std::fs::read_to_string(&main).unwrap();
-    assert!(text.contains("# \"Mod+T\" = \"spawn xdg-terminal-exec\"  # the key is bioma-binds.toml's now"), "{text}");
+    assert!(!text.contains("keybinds"), "{text}");
     let c = load(&main).unwrap().config;
     let t: Vec<_> = c.keybinds.iter().filter(|b| b.chord.key == "T").collect();
     assert_eq!(t.len(), 1, "{t:?}");

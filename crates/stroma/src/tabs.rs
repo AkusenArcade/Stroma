@@ -58,6 +58,11 @@ impl App {
         self.tabs.groups.iter().position(|g| g.members.contains(&w))
     }
 
+    /// A window in a group, shown or not.
+    pub(crate) fn in_group(&self, w: WindowId) -> bool {
+        self.group_of(w).is_some()
+    }
+
     /// A window kept in a group, not the one it shows.
     pub(crate) fn tab_hidden(&self, w: WindowId) -> bool {
         self.group_of(w).is_some_and(|g| self.tabs.groups[g].members[self.tabs.groups[g].shown] != w)
@@ -74,12 +79,32 @@ impl App {
         }
     }
 
-    /// `new` shown in its group's place instead of `old`.
+    /// `new` shown in its group's place instead of `old`, from where `old`
+    /// is drawn. Kept out of the space, `new`'s frame stayed where it was
+    /// last placed (before it joined, or where the group was when it was
+    /// last shown): moved from there, it came in from the side the first
+    /// time (Akusen 2026-12-14).
     fn swap_shown(&mut self, old: WindowId, new: WindowId) {
-        if self.space.stand_in(old, new) {
-            self.present(old, false);
-            self.present(new, true);
+        if !self.space.stand_in(old, new) {
+            return;
         }
+        if let (Some(o), Some(n)) = (self.windows.get(&old), self.windows.get(&new)) {
+            let (from, to, origin, shape) = (o.frame, n.frame, o.origin, o.shape);
+            let s = &mut self.scene;
+            for prop in [Prop::OffsetX, Prop::OffsetY] {
+                if let Some(Value::Number(v)) = s.value(from.node, prop) {
+                    num(s, to.node, prop, v, None);
+                }
+            }
+            if let Some((w, h)) = shape {
+                App::size_frame(s, to, w, h, None);
+            }
+            let n = self.windows.get_mut(&new).expect("found above");
+            n.origin = origin;
+            n.shape = shape;
+        }
+        self.present(old, false);
+        self.present(new, true);
     }
 
     fn new_strip(&mut self) -> (NodeId, NodeId) {
@@ -341,6 +366,28 @@ impl App {
         let Some(w) = self.tab_at(x, y) else { return false };
         self.tabs.pressed = Some((w, (x, y)));
         true
+    }
+
+    /// The pointer moved with a capsule pressed: past `OUT` from where it
+    /// was pressed and off the strip, its window leaves the group and is
+    /// moved by hand from there, hanging under the pointer by its top as
+    /// the capsule held it, so what is taken out is seen while it goes
+    /// (Akusen 2026-12-14). Let go, it lands where the placeholder is, or
+    /// joins the group under it.
+    pub(crate) fn tab_pulled(&mut self, x: f64, y: f64) {
+        let Some((w, at)) = self.tabs.pressed else { return };
+        if (x - at.0).hypot(y - at.1) <= OUT || self.tab_at(x, y).is_some() {
+            return;
+        }
+        self.tabs.pressed = None;
+        self.tab_leave(w);
+        let Some(rect) = self.space.arrange().into_iter().find(|p| p.window == w).map(|p| p.rect) else { return };
+        if self.move_begin(w, x, y)
+            && let Some(m) = self.moving.as_mut()
+        {
+            // The caller moves it there.
+            m.grab = ((rect.w / 2.0) as f32, -(BAND / 2.0) as f32);
+        }
     }
 
     /// The left button let go: on the capsule pressed, its tab shown; far

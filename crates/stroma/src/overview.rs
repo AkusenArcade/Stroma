@@ -46,9 +46,6 @@ pub(crate) const ZOOM: f32 = 0.5;
 const FIT: f32 = 0.9;
 /// How much further back a notch of the wheel draws the overview.
 const NOTCH: f64 = 1.3;
-/// The map (plan, phase 8): the nearest it is drawn, a room the whole
-/// screen, as `far` (niri's distance is 1).
-const NEAREST: f64 = ZOOM as f64;
 /// A window dragged this near a screen's edge, logical units, moves the
 /// camera that way, this fast at the edge (units of the screen a second).
 const EDGE: f64 = 56.0;
@@ -222,8 +219,9 @@ impl App {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let (x0, y0, x1, y1) = line_of(&rooms);
         let fit = fit_zoom(w, h, (x0, y0, x1, y1));
-        // Nearer than niri's, as far as a room the whole screen (the map).
-        let z = (ZOOM / self.overview.far_now.max(NEAREST) as f32).max(fit).min(1.0);
+        // Never nearer than niri's: nearer is the way out, the overview's
+        // own leaving (Akusen 2026-12-14).
+        let z = (ZOOM / self.overview.far_now.max(1.0) as f32).max(fit).min(1.0);
         // The room shown is at the head's own corner, its whole screen: in
         // the middle at niri's distance, as niri has it (the wheel brings
         // each room there). Drawn further back, the line comes to the
@@ -296,7 +294,10 @@ impl App {
 
     /// The wheel's notch: the overview drawn further back (`by` > 0) or
     /// nearer. Closed, a notch back opens it; at niri's distance, a notch
-    /// nearer leaves it.
+    /// nearer leaves it, as the pinch does: the way from a room the whole
+    /// screen to niri's distance is the overview's opening and leaving,
+    /// both ways (Akusen 2026-12-14: leaving from a room already the whole
+    /// screen was only a fade).
     pub(crate) fn zoom_overview(&mut self, by: i32) {
         if !self.overview.open {
             if by > 0 {
@@ -305,7 +306,7 @@ impl App {
             return;
         }
         let ov = &self.overview;
-        if by < 0 && ov.far <= NEAREST + 1e-3 {
+        if by < 0 && ov.far <= 1.0 + 1e-3 {
             let hovered = ov.hovered;
             self.leave_overview(hovered, true);
             return;
@@ -316,7 +317,7 @@ impl App {
     /// The overview drawn so many times further back than niri's, as far
     /// as it goes.
     pub(crate) fn overview_far(&mut self, far: f64) {
-        let far = far.clamp(NEAREST, self.farthest());
+        let far = far.clamp(1.0, self.farthest());
         self.overview.far = if (far - 1.0).abs() < 1e-3 { 1.0 } else { far };
         self.backend.redraw();
     }

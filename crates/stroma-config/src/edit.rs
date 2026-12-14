@@ -19,7 +19,7 @@ use std::{
 use serde::Serialize;
 use toml_edit::{Array, DocumentMut, Item, Key, Table, TableLike, Value};
 
-use crate::{Chord, DEFAULT_KEYBINDS, LISTS, load_with};
+use crate::{Chord, DEFAULT_KEYBINDS, LISTS, UNBOUND, load_with, same_chord};
 
 /// What a file starts with when a change is the first thing written in it.
 const MAIN_HEAD: &str = "\
@@ -85,11 +85,6 @@ impl Pending {
         Ok(out)
     }
 
-    /// Whether any file binds a key: if none does, Stroma's own are in use.
-    fn binds_any(&self) -> Result<bool, String> {
-        Ok(self.walk()?.iter().any(|(_, d)| d.get("keybinds").is_some()))
-    }
-
     /// The configuration as the change would leave it, read as Stroma reads it.
     fn check(&self) -> Result<(), String> {
         load_with(&self.main, &|p| self.text(p)).map(|_| ())
@@ -138,17 +133,6 @@ fn beside(main: &Path, name: &str) -> Result<PathBuf, String> {
         return Err(format!("`{name}` is the main file"));
     }
     Ok(main.parent().unwrap_or(Path::new(".")).join(name))
-}
-
-fn same_chord(a: &str, b: &str) -> bool {
-    // Mod is Super in a session of Stroma's own: Bioma's Super+T and
-    // Stroma's Mod+T are one key there, and the file that binds it later has
-    // it.
-    let held = |m: u8| if m & crate::mods::MOD != 0 { (m & !crate::mods::MOD) | crate::mods::SUPER } else { m };
-    match (a.parse::<Chord>(), b.parse::<Chord>()) {
-        (Ok(a), Ok(b)) => held(a.mods) == held(b.mods) && a.key.eq_ignore_ascii_case(&b.key),
-        _ => a == b,
-    }
 }
 
 /// `name` in the main document's `include` list, at its end, once.
@@ -253,10 +237,8 @@ fn take_out(base: &mut dyn TableLike, over: &dyn TableLike, top: bool, by: &str)
 }
 
 /// `text` written as the file `name` beside the main one, `main` made to
-/// include it and what it sets taken out of `main`. When this file is the
-/// first to bind a key, Stroma's own binds are written into `main` first, so
-/// they are not lost (a configuration that binds anything uses only what it
-/// binds). Nothing is written if the configuration would not read.
+/// include it and what it sets taken out of `main`. Nothing is written if
+/// the configuration would not read.
 pub fn write_included(main: &Path, name: &str, text: &str) -> Result<(), String> {
     let path = beside(main, name)?;
     let theirs: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("{name}: {}", e.to_string().trim()))?;
@@ -264,12 +246,8 @@ pub fn write_included(main: &Path, name: &str, text: &str) -> Result<(), String>
         return Err(format!("{name}: a file of Bioma's includes nothing"));
     }
     let mut p = Pending::new(main);
-    let defaults_in_use = !p.binds_any()?;
     let mut doc = main_doc(&p)?;
     include(&mut doc, name)?;
-    if defaults_in_use && theirs.contains_key("keybinds") && !doc.contains_key("keybinds") {
-        doc.insert("keybinds", Item::Table(own_keys()));
-    }
     take_out(doc.as_table_mut(), theirs.as_table(), true, name);
     p.set(&path, text.to_owned());
     p.set(main, doc.to_string());
@@ -281,7 +259,7 @@ pub fn write_included(main: &Path, name: &str, text: &str) -> Result<(), String>
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct BindLine {
     /// The file it is written in; empty for Stroma's own, in use because no
-    /// file binds anything.
+    /// file binds its key.
     pub file: String,
     pub chord: String,
     pub action: String,
@@ -289,21 +267,25 @@ pub struct BindLine {
     pub title: Option<String>,
 }
 
-/// The binds of `[keybinds]`, in the order Stroma lays them down: a file's
-/// after those of the files it includes, so of two binds of one chord the
-/// later wins.
+/// The binds of `[keybinds]`, in the order Stroma lays them down: its own
+/// whose key no file binds, then a file's after those of the files it
+/// includes, so of two binds of one chord the later wins. A key taken away
+/// (`"none"`) is not listed.
 pub fn binds(main: &Path) -> Result<Vec<BindLine>, String> {
     let p = Pending::new(main);
     let mut out = Vec::new();
-    let mut any = false;
+    let mut theirs: Vec<String> = Vec::new();
     for (path, doc) in p.walk()? {
         let Some(table) = doc.get("keybinds").and_then(Item::as_table_like) else { continue };
-        any = true;
         for (chord, item) in table.iter() {
+            theirs.push(chord.to_owned());
             let Some(v) = item.as_value() else { continue };
             let title = v.decor().suffix().and_then(|s| s.as_str()).and_then(|s| s.trim().strip_prefix('#')).map(|s| s.trim().to_owned());
             // A plain action, or a table's `action`.
             let action = v.as_str().or_else(|| v.as_inline_table().and_then(|t| t.get("action")).and_then(Value::as_str));
+            if action == Some(UNBOUND) {
+                continue;
+            }
             out.push(BindLine {
                 file: path.display().to_string(),
                 chord: chord.to_owned(),
@@ -312,18 +294,9 @@ pub fn binds(main: &Path) -> Result<Vec<BindLine>, String> {
             });
         }
     }
-    if !any {
-        let doc: DocumentMut = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
-        for (chord, item) in doc.iter() {
-            out.push(BindLine {
-                file: String::new(),
-                chord: chord.to_owned(),
-                action: item.as_str().unwrap_or_default().to_owned(),
-                title: None,
-            });
-        }
-    }
-    Ok(out)
+    let own = own_keys().into_iter().filter(|(c, _)| !theirs.iter().any(|t| same_chord(c, t)));
+    let own: Vec<BindLine> = own.map(|(chord, action)| BindLine { file: String::new(), chord, action, title: None }).collect();
+    Ok(own.into_iter().chain(out).collect())
 }
 
 /// `chord` bound to `action` in the file `name` beside the main one (made
@@ -349,12 +322,39 @@ pub fn bind(main: &Path, name: &str, chord: &str, action: &str, title: Option<&s
     write_included(main, name, &doc.to_string())
 }
 
-/// Stroma's own keys as a `[keybinds]` table, a comment saying why they
-/// are written where they are.
-fn own_keys() -> Table {
-    let mut own: Table = DEFAULT_KEYBINDS.trim_start().parse::<DocumentMut>().expect("the default keybinds are TOML").as_table().clone();
-    own.decor_mut().set_prefix("\n# Stroma's own keys, written here when another file first bound one.\n");
-    own
+/// Stroma's own keys, chord and action, in their order.
+fn own_keys() -> Vec<(String, String)> {
+    let doc: DocumentMut = DEFAULT_KEYBINDS.parse().expect("the default keybinds are TOML");
+    doc.iter().map(|(c, i)| (c.to_owned(), i.as_str().unwrap_or_default().to_owned())).collect()
+}
+
+/// One of Stroma's own keys changed: in the main file's `[keybinds]` the
+/// key `old` taken away (`"none"`) and, if `new` is given, that key bound
+/// to what `old` did. A file binding `old` already, or none of Stroma's
+/// keys being `old`, is a mistake.
+fn change_own(main: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
+    let Some((_, action)) = own_keys().into_iter().find(|(c, _)| same_chord(c, old)) else {
+        return Err(format!("{old} is not one of Stroma's own keys"));
+    };
+    let mut p = Pending::new(main);
+    if p.walk()?.iter().any(|(_, d)| d.get("keybinds").and_then(Item::as_table_like).is_some_and(|t| t.iter().any(|(c, _)| same_chord(c, old)))) {
+        return Err(format!("{old} is bound in a file: Stroma's own key is not in use"));
+    }
+    let mut doc = main_doc(&p)?;
+    let table = doc.entry("keybinds").or_insert(Item::Table(Table::new()));
+    let Some(table) = table.as_table_like_mut() else { return Err("config.toml: `keybinds` is not a table".into()) };
+    table.insert(old, Item::Value(Value::from(UNBOUND)));
+    if let Some(new) = new {
+        let gone: Vec<String> = table.iter().map(|(c, _)| c.to_owned()).filter(|c| same_chord(c, new)).collect();
+        for c in gone {
+            table.remove(&c);
+        }
+        table.insert(new, Item::Value(Value::from(action)));
+    }
+    let main = p.main.clone();
+    p.set(&main, doc.to_string());
+    p.check()?;
+    p.commit()
 }
 
 /// The main file, as it is or as it starts.
@@ -363,17 +363,8 @@ fn main_doc(p: &Pending) -> Result<DocumentMut, String> {
 }
 
 /// The file of the configuration a bind is in, by its path, and that path.
-/// An empty path is Stroma's own keys, in use because no file binds any:
-/// they are written into the main file, to be changed there.
+/// (An empty path, Stroma's own keys, is changed by `change_own`.)
 fn holding(p: &Pending, file: &Path) -> Result<(PathBuf, DocumentMut), String> {
-    if file.as_os_str().is_empty() {
-        if p.binds_any()? {
-            return Err("Stroma's own keys are not in use: a file binds keys".into());
-        }
-        let mut doc = main_doc(p)?;
-        doc.insert("keybinds", Item::Table(own_keys()));
-        return Ok((p.main.clone(), doc));
-    }
     p.walk()?
         .into_iter()
         .find(|(path, _)| path == file)
@@ -388,6 +379,9 @@ fn binds_of<'a>(doc: &'a mut DocumentMut, file: &Path) -> Result<&'a mut Table, 
 
 /// The bind of `chord` taken out of `file`, where it stands.
 pub fn unbind(main: &Path, file: &Path, chord: &str) -> Result<(), String> {
+    if file.as_os_str().is_empty() {
+        return change_own(main, chord, None);
+    }
     let mut p = Pending::new(main);
     let (file, mut doc) = holding(&p, file)?;
     let table = binds_of(&mut doc, &file)?;
@@ -404,6 +398,9 @@ pub fn unbind(main: &Path, file: &Path, chord: &str) -> Result<(), String> {
 /// action and comment kept.
 pub fn rebind(main: &Path, file: &Path, old: &str, new: &str) -> Result<(), String> {
     new.parse::<Chord>()?;
+    if file.as_os_str().is_empty() {
+        return change_own(main, old, Some(new));
+    }
     let mut p = Pending::new(main);
     let (file, mut doc) = holding(&p, file)?;
     let table = binds_of(&mut doc, &file)?;

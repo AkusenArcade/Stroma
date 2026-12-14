@@ -58,6 +58,8 @@ pub const PICKABLE: &[&str] = &[
     "ungroup",
     "bind",
     "unbind",
+    "toggle-group",
+    "toggle-tissue",
     "tab -1",
     "tab 1",
     "switch-room -1",
@@ -161,6 +163,11 @@ pub enum Action {
     Bind,
     /// The focused window's tissue unbound.
     Unbind,
+    /// The focused window out of its group, or grouped with the next one.
+    ToggleGroup,
+    /// The selected windows bound into a tissue, or else the focused
+    /// window's tissue unbound.
+    ToggleTissue,
     /// The tab so many places along in the focused window's group.
     Tab(i32),
     /// The focused column as wide as the screen, or back to its width.
@@ -242,6 +249,8 @@ impl Action {
             Action::Ungroup => "ungroup",
             Action::Bind => "bind",
             Action::Unbind => "unbind",
+            Action::ToggleGroup => "toggle-group",
+            Action::ToggleTissue => "toggle-tissue",
             Action::Tab(_) => "tab",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
@@ -359,6 +368,8 @@ impl FromStr for Action {
             "ungroup" => none(Action::Ungroup),
             "bind" => none(Action::Bind),
             "unbind" => none(Action::Unbind),
+            "toggle-group" => none(Action::ToggleGroup),
+            "toggle-tissue" => none(Action::ToggleTissue),
             "tab" => Ok(Action::Tab(by()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
