@@ -6127,3 +6127,33 @@ fn a_tissue_is_not_bound_in_dwindle_and_the_key_says_so() {
     assert_eq!(s.windows().iter().filter(|w| w.selected).count(), 2, "the selection kept");
     assert!(s.log().contains("notice: Tissues work in scrolling only"), "{}", s.log());
 }
+
+/// The shell's tissues (`tissue_look`): its padding is the margin the
+/// windows are drawn in by, its opacity the tray's fill (Bioma's
+/// `tissue.padding` and `tissue.opacity`).
+#[test]
+fn a_tissue_takes_the_shells_padding_and_opacity() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(b));
+    s.act(Action::ToggleSelected);
+    s.act(Action::ToggleTissue);
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let (pa, pb) = (s.place(a), s.place(b));
+    assert!((pb[0] - (pa[0] + pa[2]) - 4.0).abs() < 0.5, "Stroma's own margin of 2: {pa:?} {pb:?}");
+    let between = (pa[0] + pa[2] + 2.0, pa[1] + pa[3] / 2.0);
+    let before = s.pixel(between.0, between.1);
+    let shell = s.client(&["--tissue-look", "0.9", "8"]);
+    shell.wait_for("tissue look", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let (qa, qb) = (s.place(a), s.place(b));
+    assert!((qb[0] - (qa[0] + qa[2]) - 16.0).abs() < 0.5, "the shell's padding of 8, twice between: {qa:?} {qb:?}");
+    assert!((qa[1] - (pa[1] - 2.0 + 8.0)).abs() < 0.5, "drawn in by 8 from the top: {pa:?} {qa:?}");
+    let between = (qa[0] + qa[2] + 4.0, qa[1] + qa[3] / 2.0);
+    assert_ne!(s.pixel(between.0, between.1), before, "the tray's fill as the shell says");
+}

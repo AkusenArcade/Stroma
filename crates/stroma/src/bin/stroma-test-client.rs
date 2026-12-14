@@ -1060,6 +1060,15 @@ fn main() {
         println!("softened");
         std::mem::forget(manager);
     }
+    if let Some(i) = args.iter().position(|a| a == "--tissue-look") {
+        use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;
+        let (opacity, padding): (f64, f64) = (args[i + 1].parse().expect("opacity"), args[i + 2].parse().expect("padding"));
+        let manager: StromaSceneManagerV1 = globals.bind(&qh, 6..=6, Ignore).expect("stroma_scene_manager_v1 version 6");
+        manager.tissue_look(opacity, padding);
+        queue.roundtrip(&mut client).expect("told");
+        println!("tissue look");
+        std::mem::forget(manager);
+    }
     if let Some(i) = args.iter().position(|a| a == "--point") {
         use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
         let (x, y): (u32, u32) = (args[i + 1].parse().expect("x"), args[i + 2].parse().expect("y"));

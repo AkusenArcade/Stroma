@@ -21,7 +21,8 @@ use crate::app::{App, col, lasting, num};
 /// primary: Bioma's tissue is its background a step lighter (`--tissue`,
 /// rgba(29, 36, 24) on #12160f).
 const TINT: f32 = 0.07;
-/// The tray's fill opacity: Bioma's `tissue.opacity`.
+/// The tray's fill opacity, until the shell says its own (`tissue_look`):
+/// Bioma's `tissue.opacity`.
 const OPACITY: f32 = 0.5;
 
 #[derive(Default)]
@@ -31,6 +32,8 @@ pub(crate) struct Tissues {
     trays: HashMap<WindowId, Tray>,
     /// Trays drawing back, and when they are gone.
     dying: Vec<(NodeId, Instant)>,
+    /// The fill's opacity the shell said (`tissue_look`).
+    opacity: Option<f32>,
 }
 
 struct Tray {
@@ -99,7 +102,7 @@ impl App {
         }
         let look = self.look;
         let mut fill: [f32; 4] = std::array::from_fn(|i| look.ring[i] + (look.tint[i] - look.ring[i]) * TINT);
-        fill[3] = OPACITY;
+        fill[3] = self.tissues.opacity.unwrap_or(OPACITY);
         let radius = look.radius + margin as f32;
         let fuse = Some(self.motion.moving);
         for (key, run, [x, y, w, h]) in &wanted {
@@ -158,6 +161,21 @@ impl App {
             self.scene.remove(n);
         }
         !self.tissues.dying.is_empty()
+    }
+
+    /// The shell's tissues (`tissue_look`): its padding the margin the
+    /// windows are drawn in by, its opacity the tray's fill. The trays
+    /// and their windows go there at once.
+    pub fn tissue_look(&mut self, opacity: f64, padding: f64) {
+        let opacity = opacity.clamp(0.0, 1.0) as f32;
+        let padding = padding.clamp(0.0, 64.0);
+        if self.tissues.opacity == Some(opacity) && self.space.settings.tissue_margin == padding {
+            return;
+        }
+        self.tissues.opacity = Some(opacity);
+        self.space.settings.tissue_margin = padding;
+        self.arrange();
+        self.backend.redraw();
     }
 
     /// The selection bound into a tissue (`bind`).
