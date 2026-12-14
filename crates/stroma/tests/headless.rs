@@ -265,6 +265,9 @@ impl Drop for Stroma {
 }
 
 fn rest(s: &Stroma) -> Stats {
+    // A second after its last frame the renderer lets its waiting textures
+    // go, once (App::watch_rest): rest is what follows.
+    std::thread::sleep(Duration::from_millis(1100));
     s.stats();
     std::thread::sleep(Duration::from_secs(1));
     s.stats()
