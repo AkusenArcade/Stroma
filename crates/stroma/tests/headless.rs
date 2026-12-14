@@ -3412,7 +3412,10 @@ fn mod_shift_tiles_a_floating_window_where_it_is_let_go() {
     let t = s.windows().into_iter().find(|x| x.id == tile).unwrap();
     let drag = |s: &Stroma, shift: bool| {
         let at = s.windows().into_iter().find(|x| x.id == w.id).unwrap().place;
-        let (x, y) = (at[0] + 50.0, at[1] + 50.0);
+        // Taken further in the second time: it lies where the first left
+        // it, and Mod+Shift let go where pressed is a click (it selects).
+        let into = if shift { 150.0 } else { 50.0 };
+        let (x, y) = (at[0] + into, at[1] + into);
         s.input(Input::Motion { x, y });
         s.key(SUPER, true);
         if shift {
@@ -5744,19 +5747,20 @@ fn a_press_on_nothing_lets_the_selection_go() {
     assert!(s.windows().iter().all(|w| !w.selected), "{}", s.log());
 }
 
-/// Mod, Ctrl and a click select a window; one of those selected moved by
-/// hand brings the others beside it; sent to another room, they all go.
+/// Mod, Shift and a click select a window (the modifiers of Mod+Shift+S);
+/// one of those selected moved by hand brings the others beside it; sent
+/// to another room, they all go.
 #[test]
 fn the_windows_selected_move_together() {
     const LEFT_BUTTON: u32 = 272;
-    const CTRL: u32 = 29;
+    const SHIFT: u32 = 42;
     let mut s = Stroma::start();
     let a = s.window();
     let b = s.window();
     let c = s.window();
     let column = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.column);
     let selected = |s: &Stroma| s.windows().into_iter().filter(|w| w.selected).map(|w| w.id).collect::<Vec<_>>();
-    // a by the key, c by Mod, Ctrl and a click.
+    // a by the key, c by Mod, Shift and a click.
     s.act(Action::FocusWindow(a));
     s.act(Action::ToggleSelected);
     s.act(Action::FocusWindow(c));
@@ -5764,10 +5768,10 @@ fn the_windows_selected_move_together() {
     let pc = s.place(c);
     s.input(Input::Motion { x: pc[0] + pc[2] / 2.0, y: pc[1] + pc[3] / 2.0 });
     s.key(SUPER, true);
-    s.key(CTRL, true);
+    s.key(SHIFT, true);
     s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
     s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
-    s.key(CTRL, false);
+    s.key(SHIFT, false);
     s.key(SUPER, false);
     s.settle();
     let mut sel = selected(&s);

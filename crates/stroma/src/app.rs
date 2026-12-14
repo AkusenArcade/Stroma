@@ -195,6 +195,10 @@ pub struct App {
     suppressed: HashSet<u32>,
     /// Mouse buttons whose press ran a bind: their release is Stroma's too.
     pub(crate) suppressed_buttons: HashSet<u32>,
+    /// Mod, Shift and the left button pressed on a window, where: let go
+    /// there, it is selected (as Mod+Shift+S); dragged, it is moved as
+    /// Mod and the button move it.
+    select_press: Option<(WindowId, (f64, f64))>,
     /// A bound wheel's scroll not yet a whole notch.
     pub(crate) wheel: f64,
     /// The same for a bound horizontal scroll.
@@ -459,6 +463,7 @@ impl App {
             mode: None,
             suppressed: HashSet::new(),
             suppressed_buttons: HashSet::new(),
+            select_press: None,
             wheel: 0.0,
             tilt: 0.0,
             windows: HashMap::new(),
@@ -1832,10 +1837,6 @@ impl App {
         self.server.seat.get_keyboard().is_some_and(|k| k.modifier_state().shift)
     }
 
-    pub(crate) fn ctrl_held(&self) -> bool {
-        self.server.seat.get_keyboard().is_some_and(|k| k.modifier_state().ctrl)
-    }
-
     /// A window selected, or no longer (plan, phase 9), its ring saying so.
     pub(crate) fn toggle_selected(&mut self, w: WindowId) {
         let on = !self.space.selection().contains(&w);
@@ -1957,7 +1958,52 @@ impl App {
         }
     }
 
+    /// Mod and the left button pressed on a window at (x, y): a floating
+    /// one dragged, a tiled one moved by hand. Whether it was.
+    fn mod_press(&mut self, id: WindowId, x: f64, y: f64) -> bool {
+        if self.space.is_floating(id) {
+            self.space.mark_room_of(id);
+            self.dragging = Some((id, (x, y)));
+            self.space.focus(id);
+            self.layer_keys = None;
+            self.focus_keyboard();
+            self.arrange();
+            return true;
+        }
+        if self.overview.open {
+            return false;
+        }
+        self.space.focus(id);
+        self.layer_keys = None;
+        self.focus_keyboard();
+        self.move_begin(id, x, y)
+    }
+
+    /// Mod, Shift and the left button pressed on a window, and the pointer
+    /// gone further than a click: no selection, the drag Mod's own from
+    /// where it was pressed (a floating window over the tiles at once,
+    /// Shift being held). Whether it was.
+    fn select_dragged(&mut self, x: f64, y: f64) -> bool {
+        let Some((id, at)) = self.select_press else { return false };
+        if (x - at.0).hypot(y - at.1) <= PRESS {
+            return true;
+        }
+        self.select_press = None;
+        if !self.mod_press(id, at.0, at.1) {
+            return true;
+        }
+        // Its release ends the drag now, not a click.
+        self.suppressed_buttons.remove(&0x110);
+        self.pointer = at;
+        self.pointer_moved(x, y, 0);
+        true
+    }
+
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
+        if self.select_press.is_some() && self.select_dragged(x, y) {
+            self.pointer = (x, y);
+            return;
+        }
         let from = std::mem::replace(&mut self.pointer, (x, y));
         self.own_question_hover(x, y);
         self.casts_follow_pointer();
@@ -2158,6 +2204,12 @@ impl App {
             self.resize_end();
             return;
         }
+        // Mod, Shift and a click: the window selected, or no longer.
+        if !pressed && button == BTN_LEFT && let Some((id, _)) = self.select_press.take() {
+            self.suppressed_buttons.remove(&button);
+            self.toggle_selected(id);
+            return;
+        }
         if !pressed && self.suppressed_buttons.remove(&button) {
             return;
         }
@@ -2242,42 +2294,25 @@ impl App {
                 self.repoint();
                 return;
             }
-            // Mod, Ctrl and the left button: the window selected, or no
-            // longer.
+            // Mod, Shift and the left button, the modifiers of Mod+Shift+S
+            // (Akusen 2026-12-14): a click selects the window, or no
+            // longer; a drag is Mod's (`select_dragged`).
             if pressed
                 && self.mod_held()
-                && self.ctrl_held()
+                && self.shift_held()
+                && !self.overview.open
                 && let Some((id, _)) = self.under(x, y)
             {
-                self.toggle_selected(id);
+                self.select_press = Some((id, (x, y)));
                 self.suppressed_buttons.insert(button);
                 return;
             }
             if pressed
                 && self.mod_held()
                 && let Some((id, _)) = self.under(x, y)
-                && self.space.is_floating(id)
+                && self.mod_press(id, x, y)
             {
-                self.space.mark_room_of(id);
-                self.dragging = Some((id, (x, y)));
-                self.space.focus(id);
-                self.layer_keys = None;
-                self.focus_keyboard();
-                self.arrange();
                 return;
-            }
-            // Mod and the left button on a tiled window: moved by hand.
-            if pressed
-                && self.mod_held()
-                && !self.overview.open
-                && let Some((id, _)) = self.under(x, y)
-            {
-                self.space.focus(id);
-                self.layer_keys = None;
-                self.focus_keyboard();
-                if self.move_begin(id, x, y) {
-                    return;
-                }
             }
         }
         if pressed && !self.lock.is_locked() && self.popup_under(x, y).is_none() {

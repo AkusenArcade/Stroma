@@ -1122,7 +1122,10 @@ The candidate killer feature.
 - **Multi-selection**: several windows moved together, in place or to another
   room.
   Progress (2026-12-14): selected by `toggle-selected` (Mod+Shift+S) or Mod,
-  Ctrl and a click, `clear-selection` or a press on nothing; a selected window's
+  Shift and a click, the same modifiers (his word 2026-12-14; it was Mod,
+  Ctrl and a click); Mod and Shift pressed and dragged further than a
+  click is Mod's drag (a floating window over the tiles at once, Shift
+  held), `clear-selection` or a press on nothing; a selected window's
   ring in the theme's primary, plain, 1 unit wider than the others (his
   choice 2026-12-14: at 0.55 of the focus's light it did not show). One moved by hand (tiled, in the
   overview too) brings the tiled others beside it as columns in the order
