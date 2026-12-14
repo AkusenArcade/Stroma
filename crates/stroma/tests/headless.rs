@@ -5727,6 +5727,34 @@ fn the_map_zooms_near_and_its_camera_moves_when_asked() {
     assert!(s.log().contains("overview left"));
 }
 
+/// A drag on nothing draws the map at each step of the pointer, not when
+/// something else asks for a frame (Akusen 2026-12-14: "very jerky").
+/// Headless the pointer is drawn in the frame, so its motion asks for one
+/// anyway: this holds the drag to a frame a step, the jerk itself is seen
+/// only where a cursor plane carries the pointer (a terminal).
+#[test]
+fn the_map_dragged_on_nothing_is_drawn_at_each_step() {
+    let mut s = Stroma::start();
+    three_in_two_rooms(&mut s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    // On nothing, away from the screen's edges.
+    let (px, py) = (200.0, 700.0);
+    s.input(Input::Motion { x: px, y: py });
+    s.input(Input::Button { button: 272, pressed: true });
+    // Past the drag's start.
+    s.input(Input::Motion { x: px, y: py - 20.0 });
+    s.settle();
+    let before = s.frames();
+    for i in 1..=10 {
+        s.input(Input::Motion { x: px, y: py - 20.0 - 10.0 * f64::from(i) });
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let drawn = s.frames() - before;
+    s.input(Input::Button { button: 272, pressed: false });
+    assert!(drawn >= 9, "{drawn} frames for 10 steps of the drag\n{}", s.log());
+}
+
 // Several windows selected (plan, phase 9).
 
 /// A press on nothing (the wallpaper beside a lone column) lets the

@@ -17,13 +17,13 @@ impl Space {
             return false;
         }
         let lead = chosen[0];
+        for w in &chosen {
+            self.leave_tissue(*w);
+        }
         // Beside the first, in the order selected.
         self.selection = chosen.clone();
         self.gather(lead);
         self.selection.clear();
-        for w in &chosen {
-            self.leave_tissue(*w);
-        }
         self.tissues.push(chosen);
         true
     }
@@ -106,6 +106,48 @@ impl Space {
             t.retain(|x| *x != w);
         }
         self.tissues.retain(|t| t.len() > 1);
+    }
+
+    /// `w`'s tissue in its columns' order when it lies whole side by side
+    /// in `w`'s zone, each alone in its column; else nothing.
+    pub(crate) fn tissue_lying(&self, w: WindowId) -> Vec<WindowId> {
+        let Some(members) = self.tissue_of(w) else { return Vec::new() };
+        let Some(at) = self.place(w) else { return Vec::new() };
+        let Some(strip) = self.rooms.get(&at.room).map(|r| &r.zones[at.zone].strip) else { return Vec::new() };
+        let mut cols: Vec<(usize, WindowId)> = Vec::new();
+        for m in members {
+            match self.place(*m) {
+                Some(p) if p.room == at.room && p.zone == at.zone && strip.column_of(*m).len() == 1 => cols.push((p.spot.column, *m)),
+                _ => return Vec::new(),
+            }
+        }
+        cols.sort();
+        let side_by_side = cols.windows(2).all(|x| x[0].0 + 1 == x[1].0);
+        if side_by_side { cols.into_iter().map(|(_, m)| m).collect() } else { Vec::new() }
+    }
+
+    /// How many columns `w`, at `place`, moves `by` one: a tissue lying
+    /// just there, not its own, is stepped over whole.
+    pub(crate) fn tissue_ahead(&self, w: WindowId, place: crate::Place, by: isize) -> isize {
+        let Some(strip) = self.rooms.get(&place.room).map(|r| &r.zones[place.zone].strip) else { return 1 };
+        let next = place.spot.column as isize + by.signum();
+        let Some(x) = strip.windows().find(|x| strip.find(*x).is_some_and(|s| s.column as isize == next)) else { return 1 };
+        let t = self.tissue_lying(x);
+        if t.len() > 1 && !t.contains(&w) { t.len() as isize } else { 1 }
+    }
+
+    /// Where a window held `beside` another would stand, a tissue lying
+    /// there taken as one window: before its first, or after its last,
+    /// never inside it or in one of its columns.
+    pub(crate) fn beside_tissue(&self, beside: crate::hold::Beside) -> crate::hold::Beside {
+        use crate::hold::Beside;
+        let (Beside::Before(w) | Beside::After(w) | Beside::Above(w) | Beside::Below(w)) = beside else { return beside };
+        let t = self.tissue_lying(w);
+        let (Some(first), Some(last)) = (t.first(), t.last()) else { return beside };
+        match beside {
+            Beside::Before(_) | Beside::Above(_) => Beside::Before(*first),
+            _ => Beside::After(*last),
+        }
     }
 
     /// The windows `list` names and those bound with them.
@@ -252,6 +294,73 @@ mod tests {
         assert!(s.lift(3));
         s.cancel_lifted();
         assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn a_tissue_dragged_into_another_room_keeps_its_order() {
+        for (lifted, other) in [(3u64, true), (3, false), (1, true)] {
+            let mut s = space(4);
+            s.select(1, true);
+            s.select(3, true);
+            assert!(s.bind());
+            s.focus(4);
+            s.send_to_room(1);
+            let there = s.room_of(4).unwrap();
+            let room = if other { there } else { s.room_of(2).unwrap() };
+            assert!(s.lift(lifted));
+            // Over the end of 4 (another room), or of 2 (its own).
+            let w = if other { 4 } else { 2 };
+            let r = s.arrange().into_iter().find(|p| p.window == w).unwrap().rect;
+            s.hold_over(room, crate::Point { x: r.x + r.w * 0.9, y: r.y + r.h / 2.0 });
+            s.drop_lifted();
+            // As the overview and a drag by hand do after a drop.
+            s.gather(lifted);
+            let (a, b) = (s.place(1).unwrap(), s.place(3).unwrap());
+            assert_eq!(a.room, b.room);
+            assert!(a.spot.column < b.spot.column, "lifted {lifted}, other {other}: 1 before 3, as they lay ({} {})", a.spot.column, b.spot.column);
+        }
+    }
+
+    #[test]
+    fn a_tissue_is_one_window_to_the_others() {
+        // Bound 1, 3: order 1 3 2 4.
+        let bound = || {
+            let mut s = space(4);
+            s.select(1, true);
+            s.select(3, true);
+            assert!(s.bind());
+            assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+            s
+        };
+        // A window opened with the tissue's first focused: after its last.
+        let mut s = bound();
+        s.focus(1);
+        s.open(5);
+        assert_eq!(order(&s, 5), vec![1, 3, 5, 2, 4]);
+        assert_eq!(s.tissue_runs(), vec![vec![1, 3]]);
+        // Moved by keys from beside it: over it whole.
+        let mut s = bound();
+        s.focus(2);
+        s.move_column(-1);
+        assert_eq!(order(&s, 4), vec![2, 1, 3, 4]);
+        s.move_column(1);
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+        // Held over the middle of the tissue's first: before it, or after
+        // its last; never inside it.
+        let mut s = bound();
+        assert!(s.lift(4));
+        let r1 = s.arrange().into_iter().find(|p| p.window == 1).unwrap().rect;
+        s.hold_over(s.room_of(1).unwrap(), crate::Point { x: r1.x + r1.w * 0.9, y: r1.y + r1.h / 2.0 });
+        s.drop_lifted();
+        assert_eq!(order(&s, 4), vec![1, 3, 4, 2]);
+        assert_eq!(s.tissue_runs(), vec![vec![1, 3]]);
+        let mut s = bound();
+        assert!(s.lift(4));
+        let r3 = s.arrange().into_iter().find(|p| p.window == 3).unwrap().rect;
+        s.hold_over(s.room_of(3).unwrap(), crate::Point { x: r3.x + r3.w * 0.5, y: r3.y + r3.h * 0.1 });
+        s.drop_lifted();
+        assert_eq!(order(&s, 4), vec![4, 1, 3, 2]);
+        assert_eq!(s.tissue_runs(), vec![vec![1, 3]]);
     }
 
     #[test]

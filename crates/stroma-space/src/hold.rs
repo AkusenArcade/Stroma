@@ -315,6 +315,8 @@ impl Space {
             Beside::Below(w) if self.block.is_some() => Beside::After(w),
             b => b,
         };
+        // A tissue lying there is one window: nothing goes inside it.
+        let beside = self.beside_tissue(beside);
         if lifted.held == Some((room, zone, beside)) {
             return false;
         }

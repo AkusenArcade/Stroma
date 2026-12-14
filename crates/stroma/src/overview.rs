@@ -118,6 +118,11 @@ pub struct Overview {
     pan_drawn: std::collections::HashMap<stroma_space::MonitorId, [f64; 4]>,
     /// A drag on nothing moving the camera: where the pointer was.
     panning: Option<(f64, f64)>,
+    /// The camera drawn somewhere new at once since the last frame: the
+    /// next is wanted on every head of it, as a spring's step is (a drag
+    /// on nothing moved it, and no frame came until something else asked:
+    /// Akusen 2026-12-14, "very jerky").
+    snapped: bool,
     /// When a window held at a screen's edge last moved the camera.
     edge_last: Option<Instant>,
     /// The window in focus the camera last saw: when the focus goes to
@@ -605,7 +610,8 @@ impl App {
     pub(crate) fn step_overview(&mut self, now: Instant) -> bool {
         let edge = self.edge_pan(now);
         let focus = self.focus_pan();
-        self.step_overview_springs(now) | edge | focus
+        let snapped = std::mem::take(&mut self.overview.snapped);
+        self.step_overview_springs(now) | edge | focus | snapped
     }
 
     /// The focus gone to a window the map does not show whole: the camera
@@ -684,7 +690,10 @@ impl App {
     fn snap_pan(&mut self, head: usize) {
         let m = self.heads[head].monitor;
         let pan = self.overview.pan.get(&m).copied().unwrap_or_default();
-        self.overview.pan_drawn.insert(m, [pan.0, pan.1, 0.0, 0.0]);
+        let now = [pan.0, pan.1, 0.0, 0.0];
+        if self.overview.pan_drawn.insert(m, now) != Some(now) {
+            self.overview.snapped = true;
+        }
     }
 
     fn step_overview_springs(&mut self, now: Instant) -> bool {

@@ -590,7 +590,7 @@ impl Space {
             r.floating_focus = None;
             let zone = r.zone_for_new();
             let width = r.zones[zone].column.unwrap_or(self.settings.column);
-            r.zones[zone].strip.open(w, width);
+            self.open_beside(room, zone, w, width);
         } else if let Some(from) = self.take(w) {
             let rect = self.centred(from.room, size);
             self.rooms.get_mut(&from.room).expect("its room").floating.push((w, rect));
@@ -691,7 +691,7 @@ impl Space {
         let r = self.rooms.get_mut(&room)?;
         let zone = r.zone_for_new();
         let width = r.zones[zone].column.unwrap_or(width);
-        let spot = r.zones[zone].strip.open(w, width);
+        let spot = self.open_beside(room, zone, w, width);
         let place = Place { room, zone, spot };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
         self.focus(w);
@@ -723,13 +723,31 @@ impl Space {
         let r = self.rooms.get_mut(&room)?;
         let zone = r.zone_for_new();
         let width = r.zones[zone].column.unwrap_or(width);
-        let spot = r.zones[zone].strip.open(w, width);
+        let spot = self.open_beside(room, zone, w, width);
         let place = Place { room, zone, spot };
         self.log.record(vec![Change::Moved { window: w, from: None, to: Some(place) }]);
         self.focus(w);
         self.swap_in(w);
         self.tidy();
         self.place(w)
+    }
+
+    /// A new window's spot in a zone's strip, put there: after the focused
+    /// column, or after the last window of the focused window's tissue
+    /// when it lies side by side there (Akusen 2026-12-14: a tissue is
+    /// one window, nothing opens inside it).
+    pub(crate) fn open_beside(&mut self, room: RoomId, zone: usize, w: WindowId, width: f64) -> Spot {
+        let focused = self.rooms.get(&room).and_then(|r| r.zones[zone].strip.focused());
+        let after = focused.and_then(|f| self.tissue_lying(f).last().copied());
+        let strip = &mut self.rooms.get_mut(&room).expect("the room asked").zones[zone].strip;
+        match after.and_then(|a| strip.find(a)) {
+            Some(s) => {
+                let spot = Spot { column: s.column + 1, row: 0, alone: true };
+                strip.put(w, spot, width);
+                spot
+            }
+            None => strip.open(w, width),
+        }
     }
 
     /// A window gone; the one beside it takes the focus.
@@ -992,7 +1010,11 @@ impl Space {
         let zone = &self.rooms[&place.room].zones[place.zone];
         let along = (zone.axis == Axis::Horizontal) == (way.0 != 0);
         match zone.layout {
-            Layout::Scrolling if along => self.reshape(|strip, _| strip.move_column(by).is_some()),
+            // A tissue on the way is stepped over whole, as one window.
+            Layout::Scrolling if along => {
+                let steps = self.tissue_ahead(w, place, by);
+                self.reshape(|strip, _| strip.move_column(by * steps).is_some());
+            }
             Layout::Scrolling => self.reshape(|strip, _| strip.move_row(by)),
             Layout::Dwindle | Layout::Monocle | Layout::Reference => {
                 if let Some(other) = self.beside(by, across) {
@@ -1271,7 +1293,7 @@ impl Space {
             let r = self.rooms.get_mut(&room).unwrap();
             let zone = r.zone_for_new();
             let width = if pad { 1.0 } else { r.zones[zone].column.or(own).unwrap_or(self.settings.column) };
-            let spot = r.zones[zone].strip.open(*w, width);
+            let spot = self.open_beside(room, zone, *w, width);
             changes.push(Change::Moved { window: *w, from: Some(from), to: Some(Place { room, zone, spot }) });
         }
         self.log.record(changes);

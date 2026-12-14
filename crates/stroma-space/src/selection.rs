@@ -35,7 +35,13 @@ impl Space {
     /// in the order they were selected; floating ones come into its room
     /// as they are. One step to undo.
     pub fn gather(&mut self, lead: WindowId) {
-        let others = self.companions(lead);
+        // Its tissue lying side by side already (carried with it) stays as
+        // it lies, and the others come after its last window (Akusen
+        // 2026-12-14: dragged to another room, the window taken first
+        // was put first).
+        let lying = self.tissue_lying(lead);
+        let after = lying.last().copied().unwrap_or(lead);
+        let others: Vec<WindowId> = self.companions(lead).into_iter().filter(|w| !lying.contains(w)).collect();
         if others.is_empty() {
             return;
         }
@@ -53,12 +59,11 @@ impl Space {
             let Some(from) = self.take(w) else { continue };
             // Its lead tiled: beside it, in its zone; floating: a new
             // column of the room's.
-            let to = match self.place(lead) {
+            let to = match self.place(lead).and(self.place(after)) {
                 Some(at) => Place { room, zone: at.zone, spot: Spot { column: at.spot.column + 1 + placed, row: 0, alone: true } },
                 None => {
-                    let r = self.rooms.get_mut(&room).expect("its room");
-                    let zone = r.zone_for_new();
-                    let spot = r.zones[zone].strip.open(w, width);
+                    let zone = self.rooms.get(&room).expect("its room").zone_for_new();
+                    let spot = self.open_beside(room, zone, w, width);
                     changes.push(Change::Moved { window: w, from: Some(from), to: Some(Place { room, zone, spot }) });
                     continue;
                 }
