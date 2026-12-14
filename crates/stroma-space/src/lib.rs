@@ -21,6 +21,7 @@ mod selection;
 mod slide;
 mod tabs;
 mod tissues;
+mod undo;
 mod zones;
 
 use std::collections::HashMap;
@@ -217,6 +218,8 @@ pub struct Space {
     selection: Vec<WindowId>,
     /// Tissues of windows bound together (crate::tissues).
     tissues: Vec<Vec<WindowId>>,
+    /// A room as it was when a change by hand began (crate::undo).
+    marked: Option<Box<Room>>,
     /// The fullscreen windows, wherever they go: each strip is told again
     /// after a window moves (`tidy`).
     fullscreen: std::collections::HashSet<WindowId>,
@@ -548,17 +551,20 @@ impl Space {
     /// A tiled window made floating in its room, in the middle, at `size`;
     /// a floating one tiled again where the room's focus is.
     pub fn toggle_floating(&mut self, w: WindowId, size: Size) {
+        let before = self.room_of(w).and_then(|r| self.rooms.get(&r)).cloned();
         if let Some(room) = self.floating_room(w) {
             let r = self.rooms.get_mut(&room).expect("found above");
             r.floating.retain(|(x, _)| *x != w);
             r.floating_focus = None;
             let zone = r.zone_for_new();
             let width = r.zones[zone].column.unwrap_or(self.settings.column);
-            let spot = r.zones[zone].strip.open(w, width);
-            self.log.record(vec![Change::Moved { window: w, from: None, to: Some(Place { room, zone, spot }) }]);
+            r.zones[zone].strip.open(w, width);
         } else if let Some(from) = self.take(w) {
             let rect = self.centred(from.room, size);
             self.rooms.get_mut(&from.room).expect("its room").floating.push((w, rect));
+        }
+        if let Some(before) = before {
+            self.record_room(before);
         }
         self.focus(w);
         self.tidy();
@@ -1292,6 +1298,7 @@ impl Space {
                         r.zones[place.zone].strip.set_width(window, from);
                         any = true;
                     }
+                    Change::Room(snapshot) => any |= self.restore_room(snapshot),
                     Change::Moved { .. } => {}
                 }
             }

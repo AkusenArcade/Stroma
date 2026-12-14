@@ -2078,6 +2078,7 @@ impl App {
             return;
         }
         if !pressed && self.zones.border.take().is_some() {
+            self.space.commit_mark();
             self.suppressed_buttons.remove(&button);
             self.cursor.forced = None;
             self.edge_hover(x, y);
@@ -2139,6 +2140,8 @@ impl App {
                 && let Some((b, off)) = self.border_at(x, y)
             {
                 self.cursor.forced = Some(App::border_cursor(&b));
+                // One step to undo, however far it is dragged.
+                self.space.mark_room(b.room);
                 self.zones.border = Some((b, off));
                 self.suppressed_buttons.insert(button);
                 return;
@@ -2161,6 +2164,7 @@ impl App {
             // Let go: the window under the pointer is entered again, if
             // it was left as the move began (crate::moving).
             if !pressed && self.dragging.take().is_some() {
+                self.space.commit_mark();
                 self.arrange();
                 self.repoint();
                 return;
@@ -2186,6 +2190,7 @@ impl App {
                 && let Some((id, _)) = self.under(x, y)
                 && self.space.is_floating(id)
             {
+                self.space.mark_room_of(id);
                 self.dragging = Some((id, (x, y)));
                 self.space.focus(id);
                 self.layer_keys = None;
@@ -2506,13 +2511,22 @@ impl App {
                         name => stroma_space::Layout::from_name(name).unwrap_or(now),
                     };
                     log::info!("room {}: {}", room.0, layout.name());
-                    // A divided room's: the zone's with the focus.
+                    // A divided room's: the zone's with the focus. One
+                    // step to undo.
                     if let Some((zone, _)) = self.space.focused_zone(room) {
+                        self.space.mark_room(room);
                         self.space.set_zone_layout(room, zone, layout);
+                        self.space.commit_mark();
                     }
                 }
             }
-            Action::RoomPreset(to) => self.room_preset(&to),
+            Action::RoomPreset(to) => {
+                if let Some(room) = self.space.current_room() {
+                    self.space.mark_room(room);
+                }
+                self.room_preset(&to);
+                self.space.commit_mark();
+            }
             Action::SavePreset(name) => self.save_preset(&name),
             Action::FocusZone(by) => self.space.focus_zone(by as isize),
             Action::SendToZone(by) => self.space.send_to_zone(by as isize),

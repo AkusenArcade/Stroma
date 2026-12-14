@@ -150,6 +150,9 @@ impl App {
         let join = self.tabs.joining.take();
         self.land(m.window, Some(&m));
         self.space.drop_lifted();
+        // Floating before it was tiled by hand: the room it floated in is
+        // one step to undo.
+        self.space.commit_mark();
         self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
         self.arrange();
@@ -168,6 +171,7 @@ impl App {
         self.tabs.joining = None;
         self.land(m.window, Some(&m));
         self.space.cancel_lifted();
+        self.space.commit_mark();
         self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
         self.arrange();
@@ -326,6 +330,7 @@ impl App {
         }
         let (x, y) = self.pointer;
         if self.space.is_floating(id) {
+            self.space.mark_room_of(id);
             self.dragging = Some((id, (x, y)));
             self.space.focus(id);
             self.arrange();

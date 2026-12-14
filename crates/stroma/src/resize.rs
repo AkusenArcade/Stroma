@@ -172,6 +172,8 @@ impl App {
     /// A resize begun on these edges of `w`, the pointer at (x, y).
     pub(crate) fn resize_begin(&mut self, w: WindowId, edges: Edges, x: f64, y: f64) {
         let Some(rect) = self.space.arrange().into_iter().find(|p| p.window == w).map(|p| p.rect) else { return };
+        // One step to undo, however far it goes.
+        self.space.mark_room_of(w);
         let floating = self.space.is_floating(w);
         let (axis, length) = self.space.zone_of(w).map_or((Axis::Horizontal, 1.0), |(a, l, _)| (a, l));
         let placed = self.space.arrange();
@@ -292,6 +294,7 @@ impl App {
         if self.resizing.take().is_none() {
             return false;
         }
+        self.space.commit_mark();
         let (x, y) = self.pointer;
         self.cursor.forced = None;
         self.edge_hover(x, y);

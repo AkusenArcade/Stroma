@@ -1129,6 +1129,14 @@ The candidate killer feature.
   gone (mitosis). A window closed leaves its tissue; one of one is none.
   Not yet: a tissue resized by hand at its outer edge as one.
 - **Compositor undo**: placement and layout changes walked back step by step.
+  Progress (2026-12-14): besides moves and widths, `undo` (Mod+Z) walks
+  back what changes a room as a whole: `room-layout`, `room-preset`, a
+  window floated or tiled (by key or by hand), a zone's border dragged, a
+  window resized by hand, a floating window dragged; each one step however
+  long the hand took (stroma-space `undo`: the room as it was kept in the
+  log). Undone, what opened since stays in it and what closed since does
+  not come back. The config and a restored session set layouts unrecorded.
+  Not yet: redo.
 - **A room as a capture source**: Stroma renders a chosen room offscreen at
   its own resolution and offers it as a PipeWire stream, shown or not; with
   Stage and OBS Touch Control.

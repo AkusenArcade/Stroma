@@ -5719,3 +5719,51 @@ fn a_tissue_binds_its_windows_with_a_bridge() {
     let o = gap(pb, pa);
     assert_eq!(s.pixel(g.0, g.1), s.pixel(o.0, o.1), "no bridge once unbound");
 }
+
+// Undo (plan, phase 9).
+
+/// A room's layout, a window floated and a floating window dragged by
+/// hand: each one step, walked back in turn.
+#[test]
+fn undo_walks_back_layout_floating_and_moves_by_hand() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    let _c = s.window();
+    let tiled = (s.place(a), s.place(b));
+    // A layout.
+    s.act(Action::RoomLayout("dwindle".into()));
+    s.settle();
+    let dwindle = (s.place(a), s.place(b));
+    assert_ne!(dwindle, tiled);
+    // b floated, then dragged by hand.
+    s.act(Action::FocusWindow(b));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    let floated = s.place(b);
+    let from = (floated[0] + floated[2] / 2.0, floated[1] + floated[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: from.0 - 10.0 * f64::from(i), y: from.1 + 5.0 * f64::from(i) });
+    }
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let dragged = s.place(b);
+    assert!((dragged[0] - (floated[0] - 100.0)).abs() < 1.0, "{floated:?} {dragged:?}");
+    let floating = |s: &Stroma| s.windows().into_iter().find(|w| w.id == b).unwrap().floating;
+    // Back, one step at a time.
+    s.act(Action::Undo);
+    s.settle();
+    assert_eq!(s.place(b), floated, "the drag, at once");
+    s.act(Action::Undo);
+    s.settle();
+    assert!(!floating(&s));
+    assert_eq!((s.place(a), s.place(b)), dwindle);
+    s.act(Action::Undo);
+    s.settle();
+    assert_eq!((s.place(a), s.place(b)), tiled);
+}

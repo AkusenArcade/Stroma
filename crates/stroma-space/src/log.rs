@@ -17,6 +17,8 @@ pub enum Change {
     /// The column holding the window made wider or narrower (shares of
     /// its zone).
     Resized { window: WindowId, from: f64, to: f64 },
+    /// A room changed as a whole: as it was (crate::undo).
+    Room(crate::undo::Snapshot),
 }
 
 /// The transactions, oldest first. One action is one transaction, however
@@ -54,6 +56,7 @@ impl Log {
         for change in self.done.iter_mut().flatten() {
             match change {
                 Change::Moved { window, .. } | Change::Resized { window, .. } if *window == old => *window = new,
+                Change::Room(s) => s.rename(old, new),
                 _ => {}
             }
         }
