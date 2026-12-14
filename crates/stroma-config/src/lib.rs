@@ -98,6 +98,9 @@ pub enum RoomLayout {
     Scrolling,
     Dwindle,
     Monocle,
+    /// Live thumbnails, the one under the pointer grown: a zone's, given
+    /// by a preset.
+    Reference,
 }
 
 /// A window rule. `app-id` and `title` are regular expressions, matched

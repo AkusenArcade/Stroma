@@ -647,7 +647,8 @@ impl Space {
         let Some(place) = self.place(w) else { return false };
         let Some(r) = self.rooms.get(&place.room) else { return false };
         let main = r.main_zone();
-        if !r.zones[place.zone].swaps || place.zone == main {
+        let zone = &r.zones[place.zone];
+        if !(zone.swaps || zone.layout == Layout::Reference) || place.zone == main {
             return false;
         }
         match r.zones[main].strip.focused() {

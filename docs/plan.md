@@ -1051,7 +1051,17 @@ saved as a preset and applied to a room.
     plugin's window, a palette) in a rack beside the room's zones, made for
     the first and gone with the last; its program sent to another room, it
     goes along. A window of one size takes its length in it.
-  - Left: Reference, tabs and groups.
+  - **Reference** (2026-12-14, stroma-space's `reference`,
+    crate::reference): a zone layout given by a preset (`layout =
+    "reference"`; Stroma's own `reference` preset, the work and a strip of
+    18%). Its windows run the long way of the zone, each told half the
+    room's breadth and drawn small in its slot; the one under the pointer
+    grows toward the room (at most 80% of it, its shape kept) over what is
+    there, without the focus, and no client hears the pointer over it. A
+    press let go where it was brings it into the main zone. Not in the
+    room-layout cycle: a whole room of thumbnails is no way to work. Not yet
+    drawn in the overview (hidden there).
+  - Left: tabs and groups.
 
 ### 8. The map — 4 weeks
 

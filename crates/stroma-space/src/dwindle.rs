@@ -15,16 +15,22 @@ pub enum Layout {
     /// One window at a time, the zone's whole size, the others beside it
     /// out of sight.
     Monocle,
+    /// Live thumbnails, the one under the pointer grown (crate::reference).
+    Reference,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 3] = [Layout::Scrolling, Layout::Dwindle, Layout::Monocle];
+    pub const ALL: [Layout; 4] = [Layout::Scrolling, Layout::Dwindle, Layout::Monocle, Layout::Reference];
+    /// What a room's layout key steps through: a whole room of thumbnails
+    /// is no way to work, so Reference is a zone's, given by a preset.
+    const CYCLE: [Layout; 3] = [Layout::Scrolling, Layout::Dwindle, Layout::Monocle];
 
     pub fn name(self) -> &'static str {
         match self {
             Layout::Scrolling => "scrolling",
             Layout::Dwindle => "dwindle",
             Layout::Monocle => "monocle",
+            Layout::Reference => "reference",
         }
     }
 
@@ -34,9 +40,9 @@ impl Layout {
 
     /// The layout `by` places along the list, round.
     pub fn step(self, by: isize) -> Layout {
-        let n = Layout::ALL.len() as isize;
-        let at = Layout::ALL.iter().position(|l| *l == self).unwrap_or(0) as isize;
-        Layout::ALL[(at + by).rem_euclid(n) as usize]
+        let n = Layout::CYCLE.len() as isize;
+        let at = Layout::CYCLE.iter().position(|l| *l == self).unwrap_or(0) as isize;
+        Layout::CYCLE[(at + by).rem_euclid(n) as usize]
     }
 }
 
