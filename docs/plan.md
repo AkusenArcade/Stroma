@@ -1107,6 +1107,13 @@ The candidate killer feature.
 
 - **Multi-selection**: several windows moved together, in place or to another
   room.
+  Progress (2026-12-14): selected by `toggle-selected` (Mod+S) or Mod,
+  Ctrl and a click, `clear-selection` (Mod+Shift+S); a selected window's
+  ring lit at 0.55 of the focus's light. One moved by hand (tiled, in the
+  overview too) brings the tiled others beside it as columns in the order
+  selected, one step to undo; floating ones move by as much as it does;
+  sent to a room, by keys or a drag in the overview, they all go. A window
+  lifted stays selected.
 - **Tissues of windows**: a keybind binds the selected windows into a tissue
   moved and resized as one; binding looks like cells fusing, unbinding like
   mitosis.

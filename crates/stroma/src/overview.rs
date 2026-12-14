@@ -883,6 +883,7 @@ impl App {
             // Lifted: where the placeholder stands, the overview kept.
             Press { window: Some(id), dragged: true, .. } if self.space.lifted() == Some(id) => {
                 self.space.drop_lifted();
+                self.space.gather(id);
                 self.faint = None;
                 self.ring_of(id);
                 self.focus_keyboard();

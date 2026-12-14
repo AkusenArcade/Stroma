@@ -36,6 +36,8 @@ pub(crate) struct Lifted {
     /// Lifted floating (Mod+Shift over the tiles): its room and place
     /// there, where it goes back unless the placeholder stands somewhere.
     floating: Option<(RoomId, Rect)>,
+    /// It was selected: selected again once it lands or goes back.
+    selected: bool,
 }
 
 impl Space {
@@ -50,8 +52,9 @@ impl Space {
         let strip = &mut r.zones[from.zone].strip;
         let width = strip.width_of(w).unwrap_or(self.settings.column);
         strip.replace(w, HOLDER);
+        let selected = self.selection.contains(&w);
         self.selection.retain(|x| *x != w);
-        self.lifted = Some(Lifted { window: w, from, width, held: None, floating: None });
+        self.lifted = Some(Lifted { window: w, from, width, held: None, floating: None, selected });
         true
     }
 
@@ -71,8 +74,9 @@ impl Space {
             r.floating_focus = None;
         }
         let from = Place { room, zone: r.focused_zone, spot: Spot { column: 0, row: 0, alone: true } };
+        let selected = self.selection.contains(&w);
         self.selection.retain(|x| *x != w);
-        self.lifted = Some(Lifted { window: w, from, width: self.settings.column, held: None, floating: Some((room, rect)) });
+        self.lifted = Some(Lifted { window: w, from, width: self.settings.column, held: None, floating: Some((room, rect)), selected });
         true
     }
 
@@ -243,6 +247,9 @@ impl Space {
     pub fn drop_lifted(&mut self) -> Option<Place> {
         let lifted = self.lifted.take()?;
         let w = lifted.window;
+        if lifted.selected {
+            self.selection.push(w);
+        }
         let to = match (self.place(HOLDER), lifted.floating) {
             (Some(place), _) => {
                 let r = self.rooms.get_mut(&place.room).expect("found");
@@ -277,6 +284,9 @@ impl Space {
     /// Put back where it was, as if never lifted.
     pub fn cancel_lifted(&mut self) {
         let Some(lifted) = self.lifted.take() else { return };
+        if lifted.selected {
+            self.selection.push(lifted.window);
+        }
         self.take_holder();
         match lifted.floating {
             Some((room, rect)) => {

@@ -5622,3 +5622,59 @@ fn the_map_zooms_near_and_its_camera_moves_when_asked() {
     s.settle();
     assert!(s.log().contains("overview left"));
 }
+
+// Several windows selected (plan, phase 9).
+
+/// Mod, Ctrl and a click select a window; one of those selected moved by
+/// hand brings the others beside it; sent to another room, they all go.
+#[test]
+fn the_windows_selected_move_together() {
+    const LEFT_BUTTON: u32 = 272;
+    const CTRL: u32 = 29;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    let c = s.window();
+    let column = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.column);
+    let selected = |s: &Stroma| s.windows().into_iter().filter(|w| w.selected).map(|w| w.id).collect::<Vec<_>>();
+    // a by the key, c by Mod, Ctrl and a click.
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(c));
+    s.settle();
+    let pc = s.place(c);
+    s.input(Input::Motion { x: pc[0] + pc[2] / 2.0, y: pc[1] + pc[3] / 2.0 });
+    s.key(SUPER, true);
+    s.key(CTRL, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(CTRL, false);
+    s.key(SUPER, false);
+    s.settle();
+    let mut sel = selected(&s);
+    sel.sort();
+    assert_eq!(sel, vec![a, c], "{}", s.log());
+    // a moved by hand past c: c comes beside it, b left first.
+    s.act(Action::FocusWindow(a));
+    s.settle();
+    let (pa, pc) = (s.place(a), s.place(c));
+    let from = (pa[0] + pa[2] / 2.0, pa[1] + pa[3] / 2.0);
+    let to = (pc[0] + pc[2] * 0.85, pc[1] + pc[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 + (to.1 - from.1) * f64::from(i) / 10.0 });
+    }
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let (ca, cb, cc) = (column(&s, a).unwrap(), column(&s, b).unwrap(), column(&s, c).unwrap());
+    assert_eq!((cb, cc), (1, ca + 1), "b {cb}, a {ca}, c {cc}\n{}", s.log());
+    // Sent to the next room: both go, b stays.
+    s.act(Action::SendToRoom(1));
+    s.settle();
+    let room = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.room);
+    assert_eq!(room(&s, a), room(&s, c));
+    assert_ne!(room(&s, a), room(&s, b));
+}

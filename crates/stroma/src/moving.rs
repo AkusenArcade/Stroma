@@ -155,6 +155,10 @@ impl App {
         self.arrange();
         if let Some(target) = join {
             self.tab_join(m.window, target);
+        } else {
+            // The windows selected with it come beside it.
+            self.space.gather(m.window);
+            self.arrange();
         }
     }
 

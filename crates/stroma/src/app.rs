@@ -143,6 +143,9 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
 
 /// How far a press may stray and still be one, logical units.
 const PRESS: f64 = 6.0;
+/// How far a selected window's ring goes from the plain ring toward the
+/// focused one's light.
+const SELECTED: f32 = 0.55;
 
 pub(crate) struct Key {
     pub(crate) mods: u8,
@@ -719,6 +722,8 @@ impl App {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
+        // Selected (plan, phase 9): lit too, more faintly than the focus.
+        let selected = !lit && self.space.selection().contains(&id);
         let look = self.look;
         let s = &mut self.scene;
         let radius = if full { 0.0 } else { look.radius };
@@ -727,8 +732,16 @@ impl App {
         num(s, f.ring, Prop::Stroke, look.ring_width, None);
         let _ = s.set(f.ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
         let _ = s.set(f.ring, Prop::Present, Value::Bool(!full && look.ring_width > 0.0), None);
-        col(s, f.ring, Prop::RimTop, if lit { look.ring_from } else { look.ring });
-        col(s, f.ring, Prop::RimBottom, if lit { look.ring_to } else { look.ring });
+        let faint = |c: [f32; 4]| std::array::from_fn(|i| look.ring[i] + (c[i] - look.ring[i]) * SELECTED);
+        let (top, bottom) = if lit {
+            (look.ring_from, look.ring_to)
+        } else if selected {
+            (faint(look.ring_from), faint(look.ring_to))
+        } else {
+            (look.ring, look.ring)
+        };
+        col(s, f.ring, Prop::RimTop, top);
+        col(s, f.ring, Prop::RimBottom, bottom);
         self.shade(id);
     }
 
@@ -1762,6 +1775,18 @@ impl App {
         self.server.seat.get_keyboard().is_some_and(|k| k.modifier_state().shift)
     }
 
+    pub(crate) fn ctrl_held(&self) -> bool {
+        self.server.seat.get_keyboard().is_some_and(|k| k.modifier_state().ctrl)
+    }
+
+    /// A window selected, or no longer (plan, phase 9), its ring saying so.
+    pub(crate) fn toggle_selected(&mut self, w: WindowId) {
+        let on = !self.space.selection().contains(&w);
+        self.space.select(w, on);
+        self.ring_of(w);
+        self.backend.redraw();
+    }
+
     /// Where the pointer is on the screen.
     pub fn pointer_position(&self) -> (f64, f64) {
         self.pointer
@@ -1867,7 +1892,7 @@ impl App {
         self.own_question_hover(x, y);
         self.casts_follow_pointer();
         if let Some((id, _)) = self.dragging {
-            self.space.move_floating(id, Point { x: x - from.0, y: y - from.1 });
+            self.space.move_floating_with(id, Point { x: x - from.0, y: y - from.1 });
             // Mod+Shift: over the tiles, to be tiled where it is let go.
             if self.mod_held() && self.shift_held() && self.tile_by_hand(id, x, y) {
                 return;
@@ -2138,6 +2163,17 @@ impl App {
             if !pressed && self.moving.is_some() {
                 self.move_end();
                 self.repoint();
+                return;
+            }
+            // Mod, Ctrl and the left button: the window selected, or no
+            // longer.
+            if pressed
+                && self.mod_held()
+                && self.ctrl_held()
+                && let Some((id, _)) = self.under(x, y)
+            {
+                self.toggle_selected(id);
+                self.suppressed_buttons.insert(button);
                 return;
             }
             if pressed
@@ -2488,11 +2524,16 @@ impl App {
             }
             Action::ToggleSelected => {
                 if let Some(w) = self.space.focused() {
-                    let on = !self.space.selection().contains(&w);
-                    self.space.select(w, on);
+                    self.toggle_selected(w);
                 }
             }
-            Action::ClearSelection => self.space.clear_selection(),
+            Action::ClearSelection => {
+                let was = self.space.selection().to_vec();
+                self.space.clear_selection();
+                for w in was {
+                    self.ring_of(w);
+                }
+            }
             Action::EnterMode(name) => {
                 if self.modes.contains_key(&name) {
                     self.mode = Some(name);

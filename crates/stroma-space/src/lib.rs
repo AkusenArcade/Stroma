@@ -17,6 +17,7 @@ mod log;
 mod pads;
 pub mod reference;
 pub mod scrolling;
+mod selection;
 mod slide;
 mod tabs;
 mod zones;
@@ -1174,7 +1175,10 @@ impl Space {
     /// One window sent to a room, whatever is selected: a window dragged
     /// there in the overview. The focus goes with it.
     pub fn send_window_to(&mut self, w: WindowId, room: RoomId) {
-        self.send_these(vec![w], room);
+        // Selected, the others selected go with it.
+        let mut these = vec![w];
+        these.extend(self.companions(w));
+        self.send_these(these, room);
     }
 
     fn send_these(&mut self, targets: Vec<WindowId>, room: RoomId) {
