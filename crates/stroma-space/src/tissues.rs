@@ -4,7 +4,8 @@
 //! none.
 
 use crate::log::Change;
-use crate::{Layout, Space, WindowId};
+use crate::scrolling::Strip;
+use crate::{Axis, Layout, Rect, Space, WindowId};
 
 impl Space {
     /// The selected tiled windows bound into a tissue, beside the first
@@ -40,6 +41,63 @@ impl Space {
 
     pub fn tissues(&self) -> &[Vec<WindowId>] {
         &self.tissues
+    }
+
+    /// Each run of a tissue's windows side by side in `strip`, each alone
+    /// in its column and not fullscreen, in their columns' order: what a
+    /// tray holds.
+    fn runs_in(&self, strip: &Strip) -> Vec<Vec<WindowId>> {
+        let mut out = Vec::new();
+        for t in &self.tissues {
+            let mut at: Vec<(usize, WindowId)> = t.iter().filter(|w| strip.column_of(**w).len() == 1 && !strip.is_full(**w)).filter_map(|w| Some((strip.find(*w)?.column, *w))).collect();
+            at.sort();
+            let mut run: Vec<WindowId> = Vec::new();
+            let mut last: Option<usize> = None;
+            for (c, w) in at {
+                if last.is_some_and(|l| l + 1 != c) {
+                    if run.len() > 1 {
+                        out.push(std::mem::take(&mut run));
+                    }
+                    run.clear();
+                }
+                run.push(w);
+                last = Some(c);
+            }
+            if run.len() > 1 {
+                out.push(run);
+            }
+        }
+        out
+    }
+
+    /// Every tray: the runs of tissues side by side in each scrolling zone.
+    pub fn tissue_runs(&self) -> Vec<Vec<WindowId>> {
+        self.rooms.values().flat_map(|r| r.zones.iter()).filter(|z| z.layout == Layout::Scrolling).flat_map(|z| self.runs_in(&z.strip)).collect()
+    }
+
+    /// A strip's windows as laid out, those in a tray drawn in from their
+    /// places to make room for it (Akusen 2026-12-14: the tray holds them
+    /// whole, as a Bioma tissue holds its cells): the margin from its edge,
+    /// twice that between them. The tray is where their places were.
+    pub(crate) fn in_tissues(&self, strip: &Strip, axis: Axis, mut placed: Vec<(WindowId, Rect)>) -> Vec<(WindowId, Rect)> {
+        if self.tissues.is_empty() {
+            return placed;
+        }
+        let p = self.settings.tissue_margin;
+        let inner = self.settings.gap / 2.0 - p;
+        for run in self.runs_in(strip) {
+            let last = run.len() - 1;
+            for (i, w) in run.iter().enumerate() {
+                let Some((_, r)) = placed.iter_mut().find(|(x, _)| x == w) else { continue };
+                let lead = if i == 0 { p } else { -inner };
+                let trail = if i == last { p } else { -inner };
+                *r = match axis {
+                    Axis::Horizontal => Rect::new(r.x + lead, r.y + p, r.w - lead - trail, r.h - 2.0 * p),
+                    Axis::Vertical => Rect::new(r.x + p, r.y + lead, r.w - 2.0 * p, r.h - lead - trail),
+                };
+            }
+        }
+        placed
     }
 
     /// `w` out of its tissue, the tissue gone when one is left.
@@ -151,6 +209,31 @@ mod tests {
         let mut v: Vec<(usize, u64)> = (1..=n).map(|w| (s.place(w).unwrap().spot.column, w)).collect();
         v.sort();
         v.into_iter().map(|(_, w)| w).collect()
+    }
+
+    #[test]
+    fn a_tissue_lifted_by_hand_is_carried_whole_and_undone_in_one_step() {
+        let mut s = space(4);
+        s.select(1, true);
+        s.select(3, true);
+        assert!(s.bind());
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+        assert!(s.lift(1));
+        assert_eq!(s.lifted_all(), vec![1, 3]);
+        assert!(s.is_lifted(3) && s.place(3).is_none(), "3 carried, out of the strip");
+        // Held after 4, let go: both there, in their order.
+        let r4 = s.arrange().into_iter().find(|p| p.window == 4).unwrap().rect;
+        s.hold_over(s.room_of(4).unwrap(), crate::Point { x: r4.x + r4.w * 0.9, y: r4.y + r4.h / 2.0 });
+        s.drop_lifted();
+        s.gather(1);
+        assert_eq!(order(&s, 4), vec![2, 4, 1, 3]);
+        assert!(!s.is_lifted(3));
+        s.undo();
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+        // Put back: where it was.
+        assert!(s.lift(3));
+        s.cancel_lifted();
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
     }
 
     #[test]

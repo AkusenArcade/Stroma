@@ -40,22 +40,159 @@ pub(crate) struct Lifted {
     selected: bool,
 }
 
+/// The rest of a tissue lifted with one of its windows (Akusen
+/// 2026-12-14: a tissue moves as one window): out of the strip while it is
+/// carried, the placeholder as wide as all of them, and let go, set down
+/// beside it in their order.
+#[derive(Clone, Debug)]
+pub(crate) struct Block {
+    /// Each of the tissue's windows, the one lifted too, in their columns'
+    /// order: its column's width and where it was.
+    members: Vec<(WindowId, f64, Place)>,
+    /// The column the first of them was in: where they go back.
+    first: usize,
+}
+
 impl Space {
     /// A tiled window lifted to be moved by hand: the placeholder where it
-    /// was. False for a floating window or one already lifted.
+    /// was. False for a floating window or one already lifted. In a
+    /// tissue whose windows stand side by side, each alone in its column,
+    /// the whole tissue is lifted with it.
     pub fn lift(&mut self, w: WindowId) -> bool {
         if self.lifted.is_some() || w == HOLDER {
             return false;
         }
         let Some(from) = self.place(w) else { return false };
+        let block = self.block_of(w, from);
+        // A tissue's move is one step to undo: its room as it was (several
+        // moves walked back one by one would depend on their order).
+        if block.is_some() {
+            self.mark_room(from.room);
+        }
         let Some(r) = self.rooms.get_mut(&from.room) else { return false };
         let strip = &mut r.zones[from.zone].strip;
-        let width = strip.width_of(w).unwrap_or(self.settings.column);
+        let mut width = strip.width_of(w).unwrap_or(self.settings.column);
+        if let Some(b) = &block {
+            for (m, _, _) in &b.members {
+                if *m != w {
+                    strip.take(*m);
+                }
+            }
+            width = b.members.iter().map(|(_, wd, _)| *wd).sum();
+        }
         strip.replace(w, HOLDER);
+        if block.is_some() {
+            strip.set_width(HOLDER, width);
+        }
         let selected = self.selection.contains(&w);
         self.selection.retain(|x| *x != w);
         self.lifted = Some(Lifted { window: w, from, width, held: None, floating: None, selected });
+        self.block = block;
         true
+    }
+
+    /// `w`'s tissue, to be lifted with it: all in its zone of a scrolling
+    /// room, side by side, each alone in its column and not fullscreen.
+    fn block_of(&self, w: WindowId, from: Place) -> Option<Block> {
+        let members = self.tissue_of(w)?;
+        let r = self.rooms.get(&from.room)?;
+        let zone = &r.zones[from.zone];
+        if zone.layout != Layout::Scrolling || self.is_pad(from.room) {
+            return None;
+        }
+        let strip = &zone.strip;
+        let mut at: Vec<(WindowId, f64, Place)> = Vec::new();
+        for m in members {
+            let p = self.place(*m).filter(|p| p.room == from.room && p.zone == from.zone && p.spot.alone && strip.column_of(*m).len() == 1 && !strip.is_full(*m))?;
+            at.push((*m, strip.width_of(*m)?, p));
+        }
+        at.sort_by_key(|(_, _, p)| p.spot.column);
+        let first = at.first()?.2.spot.column;
+        let side_by_side = at.iter().enumerate().all(|(i, (_, _, p))| p.spot.column == first + i);
+        (side_by_side && at.len() > 1).then_some(Block { members: at, first })
+    }
+
+    /// The windows moved by hand: the one lifted first, then those carried
+    /// with it, in their order.
+    pub fn lifted_all(&self) -> Vec<WindowId> {
+        let Some(l) = self.lifted else { return Vec::new() };
+        let mut out = vec![l.window];
+        if let Some(b) = &self.block {
+            out.extend(b.members.iter().map(|(m, _, _)| *m).filter(|m| *m != l.window));
+        }
+        out
+    }
+
+    /// Whether `w` is being moved by hand, lifted or carried.
+    pub fn is_lifted(&self, w: WindowId) -> bool {
+        self.lifted.is_some_and(|l| l.window == w) || self.block.as_ref().is_some_and(|b| b.members.iter().any(|(m, _, _)| *m == w))
+    }
+
+    /// Where each of the windows moved by hand would stand in `holder`,
+    /// the placeholder's rectangle (`axis` its strip's): shared as their
+    /// columns' widths share it.
+    pub fn lifted_in(&self, holder: Rect) -> Vec<(WindowId, Rect)> {
+        let Some(l) = self.lifted else { return Vec::new() };
+        let Some(b) = &self.block else { return vec![(l.window, holder)] };
+        let gap = self.settings.gap;
+        let axis = self.place(HOLDER).and_then(|p| Some(self.rooms.get(&p.room)?.zones.get(p.zone)?.axis)).unwrap_or(Axis::Horizontal);
+        let sum: f64 = b.members.iter().map(|(_, w, _)| *w).sum::<f64>().max(f64::EPSILON);
+        let (mut at, length) = match axis {
+            Axis::Horizontal => (holder.x, holder.w),
+            Axis::Vertical => (holder.y, holder.h),
+        };
+        b.members
+            .iter()
+            .map(|(m, w, _)| {
+                let len = (w / sum) * (length + gap) - gap;
+                let r = match axis {
+                    Axis::Horizontal => Rect::new(at, holder.y, len, holder.h),
+                    Axis::Vertical => Rect::new(holder.x, at, holder.w, len),
+                };
+                at += len + gap;
+                (*m, r)
+            })
+            .collect()
+    }
+
+    /// `w` no longer carried (closed while it was): whether it was.
+    pub(crate) fn uncarry(&mut self, w: WindowId) -> bool {
+        let lifted = self.lifted.map(|l| l.window);
+        let Some(b) = &mut self.block else { return false };
+        if lifted == Some(w) {
+            return false;
+        }
+        let before = b.members.len();
+        b.members.retain(|(m, _, _)| *m != w);
+        before != b.members.len()
+    }
+
+    /// The carried windows set down beside `w`, where it now is, in their
+    /// order, each with its own width (a scratchpad's whole).
+    fn set_down(&mut self, w: WindowId) {
+        let Some(b) = self.block.take() else { return };
+        let Some(place) = self.place(w) else { return };
+        let pad = self.is_pad(place.room);
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        let strip = &mut r.zones[place.zone].strip;
+        let own = |wd: f64| if pad { 1.0 } else { wd };
+        let i = b.members.iter().position(|(m, _, _)| *m == w).unwrap_or(0);
+        if let Some((_, wd, _)) = b.members.get(i) {
+            strip.set_width(w, own(*wd));
+        }
+        // Those before it, each put where it stands, so it goes on; then
+        // those after it, each after the last.
+        for (m, wd, _) in &b.members[..i] {
+            let Some(s) = strip.find(w) else { break };
+            strip.put(*m, Spot { column: s.column, row: 0, alone: true }, own(*wd));
+        }
+        let mut last = w;
+        for (m, wd, _) in &b.members[i + 1..] {
+            let Some(s) = strip.find(last) else { break };
+            strip.put(*m, Spot { column: s.column + 1, row: 0, alone: true }, own(*wd));
+            last = *m;
+        }
+        strip.focus(w);
     }
 
     /// A floating window lifted to be tiled by hand (Mod+Shift while it
@@ -171,6 +308,13 @@ impl Space {
                 None => Beside::Alone,
             }
         };
+        // A tissue carried goes in as columns of their own, never into
+        // another's column.
+        let beside = match beside {
+            Beside::Above(w) if self.block.is_some() => Beside::Before(w),
+            Beside::Below(w) if self.block.is_some() => Beside::After(w),
+            b => b,
+        };
         if lifted.held == Some((room, zone, beside)) {
             return false;
         }
@@ -266,10 +410,18 @@ impl Space {
                 return None;
             }
             (None, None) => {
-                self.put_with(w, lifted.from, lifted.width);
-                lifted.from
+                let back = self.block.as_ref().map_or(lifted.from, |b| Place { spot: Spot { column: b.first, row: 0, alone: true }, ..lifted.from });
+                self.put_with(w, back, lifted.width);
+                back
             }
         };
+        if self.block.is_some() {
+            self.set_down(w);
+            self.focus(w);
+            self.tidy();
+            self.commit_mark();
+            return self.place(w);
+        }
         let to = self.place(w).unwrap_or(to);
         if lifted.floating.is_some() {
             self.log.record(vec![Change::Moved { window: w, from: None, to: Some(to) }]);
@@ -294,7 +446,16 @@ impl Space {
                     r.floating.push((lifted.window, rect));
                 }
             }
-            None => self.put_with(lifted.window, lifted.from, lifted.width),
+            None => match &self.block {
+                // Its tissue where it was, as it was.
+                Some(b) => {
+                    let back = Place { spot: Spot { column: b.first, row: 0, alone: true }, ..lifted.from };
+                    self.put_with(lifted.window, back, lifted.width);
+                    self.set_down(lifted.window);
+                    self.marked = None;
+                }
+                None => self.put_with(lifted.window, lifted.from, lifted.width),
+            },
         }
         self.focus(lifted.window);
         self.tidy();

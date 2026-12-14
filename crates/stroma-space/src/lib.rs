@@ -58,11 +58,15 @@ pub struct Settings {
     pub centre_single: bool,
     /// The layout a new room has, where its monitor says none.
     pub layout: Layout,
+    /// A tissue's tray past its windows, and half the way between them
+    /// (Bioma's tissue padding: its cells are that far from the tissue's
+    /// edge and twice that from each other).
+    pub tissue_margin: f64,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { gap: 12.0, column: 0.5, room_gap: 64.0, centre_single: true, layout: Layout::Scrolling }
+        Settings { gap: 12.0, column: 0.5, room_gap: 64.0, centre_single: true, layout: Layout::Scrolling, tissue_margin: 2.0 }
     }
 }
 
@@ -231,6 +235,8 @@ pub struct Space {
     racked: HashMap<WindowId, WindowId>,
     /// A window being moved by hand (hold.rs).
     lifted: Option<hold::Lifted>,
+    /// The rest of its tissue, carried with it (hold.rs `Block`).
+    block: Option<hold::Block>,
     /// The band over a window its group's tabs take (tabs.rs).
     bands: HashMap<WindowId, f64>,
     /// Dialogs, each with the window it belongs to (dialogs.rs).
@@ -393,7 +399,7 @@ impl Space {
                 };
                 for (zone, area) in room.zones.iter().zip(room.zone_areas(work, gap, m.scale)) {
                     let placed = match zone.layout {
-                        Layout::Scrolling => zone.strip.arrange_single(area, zone.axis, gap, single),
+                        Layout::Scrolling => self.in_tissues(&zone.strip, zone.axis, zone.strip.arrange_single(area, zone.axis, gap, single)),
                         Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
                         Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
                         Layout::Reference => {
@@ -729,6 +735,12 @@ impl Space {
     /// A window gone; the one beside it takes the focus.
     pub fn close(&mut self, w: WindowId) {
         self.dialogs.remove(&w);
+        // Carried with a window moved by hand: it lands nowhere.
+        if self.uncarry(w) {
+            self.selection.retain(|x| *x != w);
+            self.leave_tissue(w);
+            return;
+        }
         if let Some(room) = self.floating_room(w) {
             let r = self.rooms.get_mut(&room).expect("found above");
             r.floating.retain(|(x, _)| *x != w);

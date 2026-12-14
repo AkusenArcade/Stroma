@@ -1,8 +1,12 @@
 //! Tissues of windows drawn (plan, phase 9; the model is stroma-space's
-//! `tissues`): between two windows of a tissue side by side, a bridge of
-//! glass in the gap, under them. Bound, it grows from a point in the
-//! middle of the gap to the whole length the two share, as two cells fuse;
-//! unbound, it pinches back to that point and is gone, as one divides.
+//! `tissues`): the windows of a tissue side by side held in one tray, as a
+//! Bioma tissue holds its cells (Akusen 2026-12-14): its fill, not blurred,
+//! the windows drawn in from their places by the margin (stroma-space's
+//! `in_tissues`), its corners concentric with theirs. Bound, the tray
+//! spreads from the middle of the run out under them, as cells fuse;
+//! unbound, it draws back to that line and is gone, as one divides. It
+//! moves on the windows' own springs, so they go as one window, and moved
+//! by hand it is carried with them (crate::moving).
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -13,121 +17,139 @@ use stroma_space::{Point, Rect, WindowId};
 
 use crate::app::{App, col, lasting, num};
 
-/// How far a selected-looking light the bridge's rim has, toward the
-/// focused window's (as a selected window's ring).
-const LIGHT: f32 = 0.55;
+/// How far the tray's fill goes from the theme's background toward its
+/// primary: Bioma's tissue is its background a step lighter (`--tissue`,
+/// rgba(29, 36, 24) on #12160f).
+const TINT: f32 = 0.07;
+/// The tray's fill opacity: Bioma's `tissue.opacity`.
+const OPACITY: f32 = 0.5;
 
 #[derive(Default)]
 pub(crate) struct Tissues {
-    /// Each bridge, between two windows side by side, and where it was
-    /// last put on the screens: x, y, width, height.
-    bridges: HashMap<(WindowId, WindowId), (NodeId, [f32; 4])>,
-    /// Bridges pinching out, and when they are gone.
+    /// Each tray, by the first window of its run: its node, its windows,
+    /// and where it was last put on the screens (x, y, width, height).
+    trays: HashMap<WindowId, Tray>,
+    /// Trays drawing back, and when they are gone.
     dying: Vec<(NodeId, Instant)>,
 }
 
+struct Tray {
+    node: NodeId,
+    run: Vec<WindowId>,
+    at: [f32; 4],
+}
+
 impl App {
-    /// The bridges' nodes, under the tiles.
-    pub(crate) fn tissue_nodes(&self) -> Vec<NodeId> {
-        self.tissues.bridges.values().map(|(n, _)| *n).chain(self.tissues.dying.iter().map(|(n, _)| *n)).collect()
+    /// The trays drawing back (crate::app's `order` puts them under the
+    /// tiles, and each other tray under its windows).
+    pub(crate) fn tissues_dying_nodes(&self) -> Vec<NodeId> {
+        self.tissues.dying.iter().map(|(n, _)| *n).collect()
     }
 
-    /// The bridges where the tissues' windows now are: new ones fuse, gone
-    /// ones divide.
+    /// The tray holding `w`, and the windows it holds.
+    pub(crate) fn tray_run(&self, w: WindowId) -> Option<(NodeId, &[WindowId])> {
+        self.tissues.trays.values().find(|t| t.run.contains(&w)).map(|t| (t.node, t.run.as_slice()))
+    }
+
+    /// The tray holding `w`.
+    pub(crate) fn tray_of(&self, w: WindowId) -> Option<NodeId> {
+        self.tray_run(w).map(|(n, _)| n)
+    }
+
+    /// Where the tray of `w`'s tissue stands from `w`'s corner, and its
+    /// size, on the plane: `in_tissues` drew the windows in by the margin
+    /// from the tray, so it is theirs grown by as much.
+    pub(crate) fn tray_from(&self, w: WindowId, placed: &[stroma_space::Placed]) -> Option<(f32, f32, f32, f32)> {
+        let (_, run) = self.tray_run(w)?;
+        let rect = |x: WindowId| placed.iter().find(|p| p.window == x).map(|p| p.rect);
+        let own = rect(w)?;
+        let r = tray_rect(run.iter().filter_map(|x| rect(*x)), self.space.settings.tissue_margin)?;
+        Some(((r.x - own.x) as f32, (r.y - own.y) as f32, r.w as f32, r.h as f32))
+    }
+
+    /// A tray carried with the windows moved by hand, put at once.
+    pub(crate) fn place_tray(&mut self, node: NodeId, at: [f32; 4]) {
+        let s = &mut self.scene;
+        num(s, node, Prop::OffsetX, at[0], None);
+        num(s, node, Prop::OffsetY, at[1], None);
+        num(s, node, Prop::Width, at[2], None);
+        num(s, node, Prop::Height, at[3], None);
+        if let Some(t) = self.tissues.trays.values_mut().find(|t| t.node == node) {
+            t.at = at;
+        }
+    }
+
+    /// The trays where the tissues' windows now are: new ones spread,
+    /// gone ones draw back.
     pub(crate) fn place_tissues(&mut self, views: &[(stroma_space::MonitorId, Point, (f32, f32))], timing: Option<Timing>) {
-        if self.space.tissues().is_empty() && self.tissues.bridges.is_empty() {
+        if self.space.tissues().is_empty() && self.tissues.trays.is_empty() {
             return;
         }
         let placed = self.space.arrange();
-        let rect_of = |w: WindowId| placed.iter().find(|p| p.window == w && !p.floating);
-        // Each pair of a tissue's windows in neighbouring columns of a zone.
-        // Each with where it goes and, new, where the two are drawn now.
-        let mut wanted: Vec<((WindowId, WindowId), [f32; 4], Option<[f32; 4]>)> = Vec::new();
-        for t in self.space.tissues() {
-            let mut at: Vec<(stroma_space::Place, WindowId)> = t.iter().filter_map(|w| Some((self.space.place(*w)?, *w))).collect();
-            at.sort_by_key(|(p, _)| (p.room, p.zone, p.spot.column, p.spot.row));
-            for pair in at.windows(2) {
-                let ((pa, a), (pb, b)) = (pair[0], pair[1]);
-                if pa.room != pb.room || pa.zone != pb.zone || pb.spot.column != pa.spot.column + 1 {
-                    continue;
-                }
-                let (Some(ra), Some(rb)) = (rect_of(a), rect_of(b)) else { continue };
-                if self.windows.get(&a).is_some_and(|w| w.fullscreen) || self.windows.get(&b).is_some_and(|w| w.fullscreen) {
-                    continue;
-                }
-                let Some(&(_, view, origin)) = self.space.monitor_of_room(pa.room).and_then(|m| views.iter().find(|v| v.0 == m)) else { continue };
-                if let Some(r) = bridge(ra.rect, rb.rect, f64::from(self.look.radius)) {
-                    // Where the two are drawn now, on their way there.
-                    let now = |w: WindowId| {
-                        let e = self.scene.extent(self.windows.get(&w)?.frame.node)?;
-                        Some(Rect::new(f64::from(e[0]), f64::from(e[1]), f64::from(e[2]), f64::from(e[3])))
-                    };
-                    let from = now(a).zip(now(b)).and_then(|(na, nb)| bridge(na, nb, f64::from(self.look.radius)));
-                    let from = from.map(|f| [f.x as f32, f.y as f32, f.w as f32, f.h as f32]);
-                    wanted.push(((a, b), [origin.0 + (r.x - view.x) as f32, origin.1 + (r.y - view.y) as f32, r.w as f32, r.h as f32], from));
-                }
+        let margin = self.space.settings.tissue_margin;
+        let mut wanted: Vec<(WindowId, Vec<WindowId>, [f32; 4])> = Vec::new();
+        for run in self.space.tissue_runs() {
+            let rects: Vec<&stroma_space::Placed> = run.iter().filter_map(|w| placed.iter().find(|p| p.window == *w && !p.floating)).collect();
+            if rects.len() != run.len() {
+                continue;
             }
+            let Some(&(_, view, origin)) = self.space.monitor_of_room(rects[0].room).and_then(|m| views.iter().find(|v| v.0 == m)) else { continue };
+            let Some(r) = tray_rect(rects.iter().map(|p| p.rect), margin) else { continue };
+            wanted.push((run[0], run, [origin.0 + (r.x - view.x) as f32, origin.1 + (r.y - view.y) as f32, r.w as f32, r.h as f32]));
         }
         let look = self.look;
-        let light = |c: [f32; 4]| std::array::from_fn(|i| look.ring[i] + (c[i] - look.ring[i]) * LIGHT);
+        let mut fill: [f32; 4] = std::array::from_fn(|i| look.ring[i] + (look.tint[i] - look.ring[i]) * TINT);
+        fill[3] = OPACITY;
+        let radius = look.radius + margin as f32;
         let fuse = Some(self.motion.moving);
-        for (key, [x, y, w, h], from) in &wanted {
+        for (key, run, [x, y, w, h]) in &wanted {
             let s = &mut self.scene;
-            let new = !self.tissues.bridges.contains_key(key);
-            let n = match self.tissues.bridges.get_mut(key) {
-                Some((n, at)) => {
-                    num(s, *n, Prop::OffsetY, *y, timing);
-                    num(s, *n, Prop::Height, *h, timing);
-                    *at = [*x, *y, *w, *h];
-                    *n
+            match self.tissues.trays.get_mut(key) {
+                Some(t) => {
+                    num(s, t.node, Prop::OffsetX, *x, timing);
+                    num(s, t.node, Prop::OffsetY, *y, timing);
+                    num(s, t.node, Prop::Width, *w, timing);
+                    num(s, t.node, Prop::Height, *h, timing);
+                    t.at = [*x, *y, *w, *h];
+                    t.run = run.clone();
+                    num(s, t.node, Prop::Radius, radius, None);
+                    col(s, t.node, Prop::Fill, fill);
                 }
                 None => {
-                    // A thread across the gap between the two as they are
-                    // drawn now, at the middle of what they share, that
-                    // shortens and thickens as they come together.
+                    // A line down the middle of the run, spreading out
+                    // under the windows to hold them.
                     let n = s.create(Kind::Capsule, Role::None);
                     let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
                     let _ = s.set(n, Prop::Attach, Value::Text("corner".into()), None);
-                    let [fx, fy, fw, fh] = from.unwrap_or([*x, *y, *w, *h]);
-                    num(s, n, Prop::OffsetX, fx, None);
-                    num(s, n, Prop::Width, fw, None);
-                    num(s, n, Prop::OffsetY, fy + fh / 2.0, None);
-                    num(s, n, Prop::Height, 0.0, None);
-                    num(s, n, Prop::OffsetY, *y, fuse);
-                    num(s, n, Prop::Height, *h, fuse);
+                    num(s, n, Prop::Stroke, 0.0, None);
+                    num(s, n, Prop::Radius, radius, None);
+                    col(s, n, Prop::Fill, fill);
+                    num(s, n, Prop::OffsetX, x + w / 2.0, None);
+                    num(s, n, Prop::Width, 0.0, None);
+                    num(s, n, Prop::OffsetY, *y, None);
+                    num(s, n, Prop::Height, *h, None);
                     num(s, n, Prop::OffsetX, *x, fuse);
                     num(s, n, Prop::Width, *w, fuse);
-                    self.tissues.bridges.insert(*key, (n, [*x, *y, *w, *h]));
-                    n
+                    self.tissues.trays.insert(*key, Tray { node: n, run: run.clone(), at: [*x, *y, *w, *h] });
                 }
-            };
-            if !new {
-                num(s, n, Prop::OffsetX, *x, timing);
-                num(s, n, Prop::Width, *w, timing);
             }
-            num(s, n, Prop::Radius, look.radius, None);
-            num(s, n, Prop::Stroke, look.ring_width.max(1.0), None);
-            let mut fill = look.ring;
-            fill[3] = 0.9;
-            col(s, n, Prop::Fill, fill);
-            col(s, n, Prop::RimTop, light(look.ring_from));
-            col(s, n, Prop::RimBottom, light(look.ring_to));
-            let _ = s.set(n, Prop::Present, Value::Bool(!self.overview.open), None);
         }
-        // Gone: pinched back to the middle of the gap.
-        let gone: Vec<(WindowId, WindowId)> = self.tissues.bridges.keys().copied().filter(|k| !wanted.iter().any(|(w, _, _)| w == k)).collect();
+        // Gone: drawn back to the middle line. Not one carried by hand: it
+        // is out of its strip until it lands.
+        let gone: Vec<WindowId> = self.tissues.trays.iter().filter(|(k, t)| !wanted.iter().any(|(w, _, _)| w == *k) && !t.run.iter().any(|w| self.space.is_lifted(*w))).map(|(k, _)| *k).collect();
         let close = self.motion.close;
         let until = Instant::now() + lasting(&close);
         for key in gone {
-            let (n, [_, top, _, h]) = self.tissues.bridges.remove(&key).expect("listed");
+            let t = self.tissues.trays.remove(&key).expect("listed");
+            let [x, _, w, _] = t.at;
             let s = &mut self.scene;
-            num(s, n, Prop::OffsetY, top + h / 2.0, Some(close));
-            num(s, n, Prop::Height, 0.0, Some(close));
-            self.tissues.dying.push((n, until));
+            num(s, t.node, Prop::OffsetX, x + w / 2.0, Some(close));
+            num(s, t.node, Prop::Width, 0.0, Some(close));
+            self.tissues.dying.push((t.node, until));
         }
     }
 
-    /// Bridges that have pinched out let go: whether any is still pinching.
+    /// Trays that have drawn back let go: whether any is still drawing back.
     pub(crate) fn tissues_dying(&mut self) -> bool {
         let now = Instant::now();
         let (gone, left): (Vec<_>, Vec<_>) = self.tissues.dying.drain(..).partition(|(_, t)| *t <= now);
@@ -156,24 +178,16 @@ impl App {
     }
 }
 
-/// The bridge between two windows side by side, on the plane: the gap
-/// between them and a radius into each (hidden under them, filling their
-/// rounded corners), as long as the two share. None when they share none.
-fn bridge(a: Rect, b: Rect, radius: f64) -> Option<Rect> {
-    let (a, b) = if a.x <= b.x { (a, b) } else { (b, a) };
-    let (top, bottom) = (a.y.max(b.y), (a.y + a.h).min(b.y + b.h));
-    if bottom - top > 1.0 && a.x + a.w <= b.x + 0.5 {
-        let x = a.x + a.w - radius;
-        return Some(Rect::new(x, top, b.x + radius - x, bottom - top));
+/// A tray round its windows' rectangles (drawn in by `margin`): their
+/// bounds grown by it. None for none.
+fn tray_rect(rects: impl Iterator<Item = Rect>, margin: f64) -> Option<Rect> {
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    for r in rects {
+        let b = bounds.get_or_insert((r.x, r.y, r.x + r.w, r.y + r.h));
+        *b = (b.0.min(r.x), b.1.min(r.y), b.2.max(r.x + r.w), b.3.max(r.y + r.h));
     }
-    // Stacked (a room along the other axis).
-    let (a, b) = if a.y <= b.y { (a, b) } else { (b, a) };
-    let (left, right) = (a.x.max(b.x), (a.x + a.w).min(b.x + b.w));
-    if right - left > 1.0 && a.y + a.h <= b.y + 0.5 {
-        let y = a.y + a.h - radius;
-        return Some(Rect::new(left, y, right - left, b.y + radius - y));
-    }
-    None
+    let (x0, y0, x1, y1) = bounds?;
+    Some(Rect::new(x0 - margin, y0 - margin, x1 - x0 + 2.0 * margin, y1 - y0 + 2.0 * margin))
 }
 
 #[cfg(test)]
@@ -181,13 +195,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bridge_spans_the_gap_and_what_the_two_share() {
-        let a = Rect::new(0.0, 10.0, 100.0, 200.0);
-        let b = Rect::new(112.0, 0.0, 100.0, 180.0);
-        assert_eq!(bridge(a, b, 8.0), Some(Rect::new(92.0, 10.0, 28.0, 170.0)));
-        assert_eq!(bridge(b, a, 8.0), Some(Rect::new(92.0, 10.0, 28.0, 170.0)));
-        let c = Rect::new(0.0, 222.0, 100.0, 50.0);
-        assert_eq!(bridge(a, c, 8.0), Some(Rect::new(0.0, 202.0, 100.0, 28.0)));
-        assert_eq!(bridge(a, Rect::new(300.0, 400.0, 10.0, 10.0), 8.0), None);
+    fn a_tray_holds_its_windows_by_the_margin() {
+        let a = Rect::new(2.0, 2.0, 100.0, 200.0);
+        let b = Rect::new(106.0, 2.0, 100.0, 200.0);
+        assert_eq!(tray_rect([a, b].into_iter(), 2.0), Some(Rect::new(0.0, 0.0, 208.0, 204.0)));
+        assert_eq!(tray_rect(std::iter::empty(), 2.0), None);
     }
 }

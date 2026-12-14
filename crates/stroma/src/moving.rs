@@ -51,7 +51,7 @@ impl App {
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);
         let grab = ((lx + view.x - rect.x) as f32, (ly + view.y - rect.y) as f32);
-        if !self.space.lift(id) {
+        if !self.lift(id) {
             return false;
         }
         log::info!("window {id}: moved by hand");
@@ -59,6 +59,55 @@ impl App {
         self.lifted_look(id, true);
         self.arrange();
         true
+    }
+
+    /// `id` lifted out of its strip (stroma-space's `lift`), its tissue
+    /// with it: where each window carried stands from its corner, kept, so
+    /// they go as one window (Akusen 2026-12-14).
+    pub(crate) fn lift(&mut self, id: WindowId) -> bool {
+        let placed = self.space.arrange();
+        let rect = |w: WindowId| placed.iter().find(|p| p.window == w).map(|p| p.rect);
+        let Some(from) = rect(id) else { return false };
+        if !self.space.lift(id) {
+            return false;
+        }
+        self.carried = self.space.lifted_all().into_iter().skip(1).filter_map(|w| rect(w).map(|r| (w, ((r.x - from.x) as f32, (r.y - from.y) as f32)))).collect();
+        self.carried_tray = if self.carried.is_empty() { None } else { self.tray_of(id).zip(self.tray_from(id, &placed)).map(|(n, (x, y, w, h))| (n, [x, y, w, h])) };
+        true
+    }
+
+    /// The window lifted and those carried with it: their frames.
+    pub(crate) fn lifted_nodes(&self, id: WindowId) -> Vec<genoma_scene::NodeId> {
+        std::iter::once(id).chain(self.carried.iter().map(|(w, _)| *w)).filter_map(|w| self.windows.get(&w)).map(|w| w.frame.node).collect()
+    }
+
+    /// The windows carried where the lifted one's frame now stands, at
+    /// once, on `origin`'s head.
+    pub(crate) fn place_carried(&mut self, id: WindowId, origin: (f32, f32)) {
+        let Some(f) = self.windows.get(&id).map(|w| w.frame.node) else { return };
+        let at = |prop| match self.scene.value(f, prop) {
+            Some(Value::Number(n)) => n,
+            _ => 0.0,
+        };
+        let (x, y) = (at(Prop::OffsetX), at(Prop::OffsetY));
+        for (w, (dx, dy)) in self.carried.clone() {
+            let Some(win) = self.windows.get_mut(&w) else { continue };
+            win.origin = Some(origin);
+            let n = win.frame.node;
+            num(&mut self.scene, n, Prop::OffsetX, x + dx, None);
+            num(&mut self.scene, n, Prop::OffsetY, y + dy, None);
+        }
+        if let Some((n, [dx, dy, w, h])) = self.carried_tray {
+            self.place_tray(n, [x + dx, y + dy, w, h]);
+        }
+    }
+
+    /// Nothing carried any more: the windows that were drawn as they are.
+    pub(crate) fn let_carried_go(&mut self) {
+        self.carried_tray = None;
+        for (w, _) in std::mem::take(&mut self.carried) {
+            self.ring_of(w);
+        }
     }
 
     /// A floating window being dragged, Mod+Shift held: lifted as a tiled
@@ -150,6 +199,7 @@ impl App {
         let join = self.tabs.joining.take();
         self.land(m.window, Some(&m));
         self.space.drop_lifted();
+        self.let_carried_go();
         // Floating before it was tiled by hand: the room it floated in is
         // one step to undo.
         self.space.commit_mark();
@@ -171,6 +221,7 @@ impl App {
         self.tabs.joining = None;
         self.land(m.window, Some(&m));
         self.space.cancel_lifted();
+        self.let_carried_go();
         self.space.commit_mark();
         self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
@@ -186,14 +237,22 @@ impl App {
         let head = self.pointer_head();
         let o = self.heads[head].origin;
         let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
-        let Some(rect) = self.lifted_size(id) else { return };
-        let Some(win) = self.windows.get_mut(&id) else { return };
-        win.origin = Some(o);
-        let f = win.frame;
-        let s = &mut self.scene;
-        num(s, f.node, Prop::OffsetX, o.0 + lx as f32 - m.grab.0 * z, None);
-        num(s, f.node, Prop::OffsetY, o.1 + ly as f32 - m.grab.1 * z, None);
-        App::size_frame(s, f, rect.0 * z, rect.1 * z, None);
+        // Each from where it is drawn, the lifted one's grab under the
+        // pointer, those carried where they stand from its corner.
+        let all: Vec<(WindowId, (f32, f32))> = std::iter::once((id, (0.0, 0.0))).chain(self.carried.iter().copied()).collect();
+        for (w, (dx, dy)) in all {
+            let Some(rect) = self.lifted_size(w) else { continue };
+            let Some(win) = self.windows.get_mut(&w) else { continue };
+            win.origin = Some(o);
+            let f = win.frame;
+            let s = &mut self.scene;
+            num(s, f.node, Prop::OffsetX, o.0 + lx as f32 + (dx - m.grab.0) * z, None);
+            num(s, f.node, Prop::OffsetY, o.1 + ly as f32 + (dy - m.grab.1) * z, None);
+            App::size_frame(s, f, rect.0 * z, rect.1 * z, None);
+        }
+        if let Some((n, [dx, dy, w, h])) = self.carried_tray {
+            self.place_tray(n, [o.0 + lx as f32 + (dx - m.grab.0) * z, o.1 + ly as f32 + (dy - m.grab.1) * z, w * z, h * z]);
+        }
     }
 
     /// The size the window had in its strip, as its frame has it now.
@@ -237,6 +296,7 @@ impl App {
         let f = win.frame.node;
         num(&mut self.scene, f, Prop::OffsetX, o.0 + lx as f32 - grab.0, None);
         num(&mut self.scene, f, Prop::OffsetY, o.1 + ly as f32 - grab.1, None);
+        self.place_carried(id, o);
     }
 
     /// The window being moved, drawn smaller around the pointer, over the
@@ -248,10 +308,15 @@ impl App {
         }
         let z = self.lifted_zoom(m);
         let (id, grab) = (m.window, m.grab);
-        let Some(node) = self.windows.get(&id).map(|w| w.frame.node) else { return };
+        let nodes = self.lifted_nodes(id);
+        if nodes.is_empty() {
+            return;
+        }
         let o = self.heads[head].origin;
         let (lx, ly) = self.heads[head].local(self.pointer.0, self.pointer.1);
-        let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != node).collect();
+        // Its tissue's tray with it (crate::tissues).
+        let tray = self.tray_of(id);
+        let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !nodes.contains(n) && Some(*n) != tray).collect();
         // Its frame stands with its grab under the pointer; drawn `z` times
         // as large, that point stays there.
         let at = (o.0 + lx as f32, o.1 + ly as f32);
@@ -312,6 +377,9 @@ impl App {
     fn lifted_look(&mut self, id: WindowId, lifted: bool) {
         self.faint = lifted.then_some(id);
         self.ring_of(id);
+        for (w, _) in self.carried.clone() {
+            self.ring_of(w);
+        }
     }
 
     /// A window asking to be moved, its title bar pressed (xdg_toplevel's

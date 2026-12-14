@@ -1123,7 +1123,8 @@ The candidate killer feature.
   room.
   Progress (2026-12-14): selected by `toggle-selected` (Mod+Shift+S) or Mod,
   Ctrl and a click, `clear-selection` or a press on nothing; a selected window's
-  ring lit at 0.55 of the focus's light. One moved by hand (tiled, in the
+  ring in the theme's primary, plain, 1 unit wider than the others (his
+  choice 2026-12-14: at 0.55 of the focus's light it did not show). One moved by hand (tiled, in the
   overview too) brings the tiled others beside it as columns in the order
   selected, one step to undo; floating ones move by as much as it does;
   sent to a room, by keys or a drag in the overview, they all go. A window
@@ -1136,11 +1137,21 @@ The candidate killer feature.
   selection; `unbind` (or `toggle-tissue` with none selected) unbinds the focused window's tissue.
   Bound, they move as a block (`move-column`, a move by hand brings the
   others beside), go to a room together, and a column resized resizes the
-  others by as much, one step to undo. Between two neighbours a bridge of
-  glass lies in the gap under them: bound, it starts as a thread between
-  where the two are drawn and grows to what they share as they come
-  together (fusing); unbound, it pinches to the middle of the gap and is
-  gone (mitosis). A window closed leaves its tissue; one of one is none.
+  others by as much, one step to undo. His notes of 2026-12-14 redrew it:
+  the windows of a tissue side by side are held in one tray, as a Bioma
+  tissue holds its cells: Bioma's tissue fill (`--tissue`: the background a
+  step toward the primary, at 0.5, not blurred), the windows drawn in from
+  their places by the margin (Bioma's tissue padding, 2) and twice that
+  apart, its corners concentric with theirs (stroma-space `in_tissues`,
+  stroma `tissues`). Bound, the tray spreads from the run's middle line
+  (fusing); unbound, it draws back to it and is gone (mitosis). They go as
+  one window: grouped in the stacking, so a window they pass goes under
+  them and their tray; moved by hand, the whole tissue is lifted with the
+  window taken (the placeholder as wide as all of them, the others and the
+  tray carried at the pointer), set down in its order, one step to undo
+  (the room's snapshot). A window closed leaves its tissue; one of one is
+  none. Not yet: Bioma's own tissue padding and opacity sent to Stroma
+  (today Stroma's defaults are Bioma's).
   Not yet: a tissue resized by hand at its outer edge as one.
 - **Compositor undo**: placement and layout changes walked back step by step.
   Progress (2026-12-14): besides moves and widths, `undo` (Mod+Shift+Z) walks

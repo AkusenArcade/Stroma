@@ -798,7 +798,7 @@ impl App {
             // A tiled window, the scratchpad's too, lifted: a placeholder
             // stands where it would land (crate::moving).
             if let Some(id) = p.window
-                && self.space.lift(id)
+                && self.lift(id)
             {
                 self.faint = Some(id);
                 self.ring_of(id);
@@ -826,6 +826,10 @@ impl App {
                 let n = w.frame.node;
                 let _ = self.scene.set(n, Prop::OffsetX, Value::Number(px + o.0 - grab.0), None);
                 let _ = self.scene.set(n, Prop::OffsetY, Value::Number(py + o.1 - grab.1), None);
+            }
+            // Its tissue with it, as one window.
+            if self.space.lifted() == Some(id) {
+                self.place_carried(id, o);
             }
             // The placeholder where it would land: on the scratchpad's
             // plate, in it; on a room's, there.
@@ -886,6 +890,7 @@ impl App {
                 self.space.drop_lifted();
                 self.space.gather(id);
                 self.faint = None;
+                self.let_carried_go();
                 self.ring_of(id);
                 self.focus_keyboard();
                 self.arrange();
@@ -942,6 +947,7 @@ impl App {
         let Some(id) = self.space.lifted() else { return };
         self.space.cancel_lifted();
         self.faint = None;
+        self.let_carried_go();
         self.ring_of(id);
         self.arrange();
     }
@@ -1070,8 +1076,9 @@ impl App {
         let mut apart = self.all_pad_nodes();
         apart.extend(self.windows.iter().filter(|(id, _)| self.head_of_window(**id) != head).map(|(_, w)| w.frame.node));
         // A window dragged goes over all, the scratchpad too: drawn last.
-        let lifted = self.space.lifted().and_then(|id| self.windows.get(&id)).map(|w| w.frame.node).filter(|_| self.moving.is_none());
-        apart.extend(lifted);
+        // Its tissue's windows and tray with it.
+        let lifted: Vec<genoma_scene::NodeId> = self.space.lifted().filter(|_| self.moving.is_none()).map(|id| self.lifted_nodes(id).into_iter().chain(self.tray_of(id)).collect()).unwrap_or_default();
+        apart.extend(lifted.iter().copied());
         // Those past their zone's edge cut there (crate::zones).
         let cuts = self.zone_cuts(head);
         apart.extend(cuts.all());
@@ -1147,10 +1154,8 @@ impl App {
                 list.append(part);
             }
         }
-        if let Some(node) = lifted
-            && self.pointer_head() == head
-        {
-            let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != node).collect();
+        if !lifted.is_empty() && self.pointer_head() == head {
+            let others: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| !lifted.contains(n)).collect();
             list.split();
             list.append(self.scene.draw_list_without(lens.z, &others).shifted(shift.0, shift.1));
         }

@@ -759,7 +759,7 @@ impl App {
     /// in none).
     pub fn head_of_window(&self, id: stroma_space::WindowId) -> usize {
         // Moved by hand, it is on the head the pointer is on.
-        if self.space.lifted() == Some(id) {
+        if self.space.is_lifted(id) {
             return self.pointer_head();
         }
         self.space.room_of(id).and_then(|r| self.space.monitor_of_room(r)).and_then(|m| self.head_of_monitor(m)).unwrap_or(0)

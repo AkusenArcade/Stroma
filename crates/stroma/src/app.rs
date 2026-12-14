@@ -143,9 +143,9 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
 
 /// How far a press may stray and still be one, logical units.
 const PRESS: f64 = 6.0;
-/// How far a selected window's ring goes from the plain ring toward the
-/// focused one's light.
-const SELECTED: f32 = 0.55;
+/// How much wider than the others a selected window's ring is, logical
+/// units: with the theme's primary, plain, it says selected at a glance.
+const SELECTED_WIDTH: f32 = 1.0;
 
 pub(crate) struct Key {
     pub(crate) mods: u8,
@@ -321,6 +321,11 @@ pub struct App {
     pub(crate) tabs: crate::tabs::Tabs,
     pub(crate) tissues: crate::tissues::Tissues,
     pub(crate) faint: Option<WindowId>,
+    /// The rest of a tissue moved by hand with the window lifted, each
+    /// where it stands from that window's corner (crate::moving).
+    pub(crate) carried: Vec<(WindowId, (f32, f32))>,
+    /// Its tray carried too: from that corner, and its size.
+    pub(crate) carried_tray: Option<(NodeId, [f32; 4])>,
     /// Windows on their way into a hidden scratchpad, drawn whole until
     /// then.
     pub(crate) pad_leaving: HashMap<WindowId, Instant>,
@@ -412,7 +417,7 @@ impl App {
         protocols: crate::protocols::Protocols,
     ) -> App {
         let c = config.config();
-        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column, layout: layout_of(c.layout.mode) });
+        let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column, layout: layout_of(c.layout.mode), ..Default::default() });
         let mut scene = Scene::new(fonts.clone());
         let (pad_plate, pad_lens) = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
@@ -470,6 +475,8 @@ impl App {
             tabs: Default::default(),
             tissues: Default::default(),
             faint: None,
+            carried: Vec::new(),
+            carried_tray: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
             pad_jumps: false,
@@ -733,21 +740,22 @@ impl App {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
-        // Selected (plan, phase 9): lit too, more faintly than the focus.
+        // Selected (plan, phase 9): the theme's primary, plain and a little
+        // wider, not the focus's light (Akusen 2026-12-14: a fainter light
+        // did not show). The focused window selected too keeps the focus's.
         let selected = !lit && self.space.selection().contains(&id);
         let look = self.look;
         let s = &mut self.scene;
         let radius = if full { 0.0 } else { look.radius };
         num(s, f.cut, Prop::Radius, radius, None);
         num(s, f.ring, Prop::Radius, radius, None);
-        num(s, f.ring, Prop::Stroke, look.ring_width, None);
+        num(s, f.ring, Prop::Stroke, if selected { look.ring_width + SELECTED_WIDTH } else { look.ring_width }, None);
         let _ = s.set(f.ring, Prop::RimAngle, Value::Number(look.ring_angle), None);
         let _ = s.set(f.ring, Prop::Present, Value::Bool(!full && look.ring_width > 0.0), None);
-        let faint = |c: [f32; 4]| std::array::from_fn(|i| look.ring[i] + (c[i] - look.ring[i]) * SELECTED);
         let (top, bottom) = if lit {
             (look.ring_from, look.ring_to)
         } else if selected {
-            (faint(look.ring_from), faint(look.ring_to))
+            (look.tint, look.tint)
         } else {
             (look.ring, look.ring)
         };
@@ -775,7 +783,8 @@ impl App {
         } else {
             c.window.opacity_unfocused
         };
-        let faint = if self.faint == Some(id) { crate::moving::FAINT } else { 1.0 };
+        // Moved by hand, its tissue carried with it as faint.
+        let faint = if self.faint == Some(id) || (self.faint.is_some() && self.carried.iter().any(|(w, _)| *w == id)) { crate::moving::FAINT } else { 1.0 };
         let opacity = opacity.clamp(0.0, 1.0) as f32 * faint;
         // Focus moving from one window to another: their opacities change
         // over the moving time, not at once.
@@ -875,6 +884,11 @@ impl App {
         self.look.tint = tint;
         self.place_pad_plate(None);
         self.recolour_dividers();
+        // A selected window's ring is drawn in it.
+        let selected: Vec<WindowId> = self.space.selection().iter().copied().filter(|id| self.windows.contains_key(id)).collect();
+        for id in selected {
+            self.ring_of(id);
+        }
         self.backend.redraw();
     }
 
@@ -1375,7 +1389,14 @@ impl App {
         let root = self.scene.root();
         let floating: Vec<WindowId> = self.space.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect();
         let mut ids: Vec<_> = self.windows.keys().copied().filter(|id| !floating.contains(id)).collect();
-        ids.sort_unstable();
+        // A tissue's windows together, where its newest is, so no other
+        // tile passes between them: they go as one window (Akusen
+        // 2026-12-14).
+        let runs = self.space.tissue_runs();
+        let newest = |id: &WindowId| -> WindowId {
+            runs.iter().find(|r| r.contains(id)).map(|r| r.iter().copied().max().unwrap_or(*id)).or_else(|| self.tray_run(*id).and_then(|(_, r)| r.iter().copied().max())).unwrap_or(*id)
+        };
+        ids.sort_unstable_by_key(|id| (newest(id), *id));
         // The tiles, oldest first, then the floating windows as stacked,
         // then the fullscreen ones, then what is still leaving, over all
         // of them.
@@ -1388,9 +1409,17 @@ impl App {
         let mut all: Vec<NodeId> = self.heads.iter().map(|h| h.camera).collect();
         all.extend(self.divider_nodes());
         all.extend(self.holder.map(|f| f.node));
-        // Tissues' bridges under the tiles they join (crate::tissues).
-        all.extend(self.tissue_nodes());
-        all.extend(ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
+        // Trays drawing back under all the tiles; each other just under
+        // its windows (crate::tissues).
+        all.extend(self.tissues_dying_nodes());
+        for id in ids.iter().filter(|id| !self.space.in_pad(**id)) {
+            if let Some((tray, run)) = self.tray_run(*id)
+                && run.iter().filter(|w| self.windows.contains_key(w)).min_by_key(|w| ids.iter().position(|x| x == *w)) == Some(id)
+            {
+                all.push(tray);
+            }
+            all.push(self.windows[id].frame.node);
+        }
         // Groups' strips of tabs over the tiles (crate::tabs).
         all.extend(self.tab_nodes());
         all.push(self.pad_plate);
@@ -2937,13 +2966,18 @@ impl App {
         self.space
             .arrange()
             .into_iter()
-            .filter_map(|mut p| {
-                // A window moved by hand is where its placeholder is, in
-                // no column.
-                let moving = App::is_holder(p.window);
-                if moving {
-                    p.window = self.space.lifted()?;
+            // A window moved by hand is where its placeholder is, in no
+            // column; its tissue carried with it, each where it would
+            // stand in the placeholder.
+            .flat_map(|p| {
+                if App::is_holder(p.window) {
+                    self.space.lifted_in(p.rect).into_iter().map(|(window, rect)| stroma_space::Placed { window, rect, ..p }).collect()
+                } else {
+                    vec![p]
                 }
+            })
+            .filter_map(|p| {
+                let moving = self.space.is_lifted(p.window);
                 let w = self.windows.get(&p.window)?;
                 let surface = w.toplevel.wl_surface();
                 let (title, app_id) = w.toplevel.title_and_app();
@@ -3132,7 +3166,7 @@ impl App {
             left_out.insert(self.pad_plate);
         }
         // The window moved by hand is drawn apart, smaller, over the rest.
-        let lifted = self.moving.as_ref().and_then(|m| self.windows.get(&m.window)).map(|w| w.frame.node);
+        let lifted: Vec<NodeId> = self.moving.as_ref().map(|m| self.lifted_nodes(m.window).into_iter().chain(self.carried_tray.map(|(n, _)| n)).collect()).unwrap_or_default();
         left_out.extend(lifted);
         // Windows past their zone's edge (crate::zones): those out of it
         // not at all, those across it apart, cut there; what stands over
@@ -3286,9 +3320,9 @@ impl App {
             }
         }
         // Its windows' popups over every window, under the top layers.
-        let moved = self.moving.as_ref().map(|m| m.window);
+        let moved: Vec<WindowId> = self.moving.as_ref().map(|m| std::iter::once(m.window).chain(self.carried.iter().map(|(w, _)| *w)).collect()).unwrap_or_default();
         let thumbs = self.thumb_windows();
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && Some(**id) != moved && !thumbs.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !thumbs.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);

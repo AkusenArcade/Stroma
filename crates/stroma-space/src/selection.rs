@@ -67,9 +67,15 @@ impl Space {
                 r.zones[to.zone].strip.put(w, to.spot, width);
             }
             placed += 1;
-            changes.push(Change::Moved { window: w, from: Some(from), to: self.place(w) });
+            // Beside it already (a tissue carried with it): no step.
+            let now = self.place(w);
+            if now != Some(from) {
+                changes.push(Change::Moved { window: w, from: Some(from), to: now });
+            }
         }
-        self.log.record(changes);
+        if !changes.is_empty() {
+            self.log.record(changes);
+        }
         self.focus(lead);
         self.tidy();
     }

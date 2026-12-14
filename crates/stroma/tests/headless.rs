@@ -5798,11 +5798,12 @@ fn the_windows_selected_move_together() {
     assert_ne!(room(&s, a), room(&s, b));
 }
 
-/// The windows selected bound into a tissue come side by side, a bridge
-/// of glass in the gap between them; they move as one; unbound, the
-/// bridge is gone.
+/// The windows selected bound into a tissue come side by side in one tray,
+/// as a Bioma tissue holds its cells: drawn in from their places by its
+/// margin, twice that between them; they move as one; unbound, the tray
+/// is gone and they are as they were (Akusen 2026-12-14).
 #[test]
-fn a_tissue_binds_its_windows_with_a_bridge() {
+fn a_tissue_holds_its_windows_in_a_tray() {
     let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
     let a = s.coloured("c06040");
     let b = s.coloured("4080c0");
@@ -5820,17 +5821,20 @@ fn a_tissue_binds_its_windows_with_a_bridge() {
     std::thread::sleep(Duration::from_millis(600));
     s.settle();
     let (pa, pc, pb) = (s.place(a), s.place(c), s.place(b));
+    // Twice the margin (2) between them, the margin above and below.
+    assert!((pc[0] - (pa[0] + pa[2]) - 4.0).abs() < 0.5, "{pa:?} {pc:?}");
+    assert!((pa[1] - (pb[1] + 2.0)).abs() < 0.5 && (pa[3] - (pb[3] - 4.0)).abs() < 0.5, "{pa:?} {pb:?}");
     let gap = |l: [f64; 4], r: [f64; 4]| ((l[0] + l[2] + r[0]) / 2.0, l[1] + l[3] / 2.0);
-    let (bridged, open) = (gap(pa, pc), gap(pc, pb));
-    let (on, off) = (s.pixel(bridged.0, bridged.1), s.pixel(open.0, open.1));
-    assert_ne!(on, off, "a bridge in the tissue's gap, none in the other");
+    let (held, open) = (gap(pa, pc), gap(pc, pb));
+    let (on, off) = (s.pixel(held.0, held.1), s.pixel(open.0, open.1));
+    assert_ne!(on, off, "the tray between the tissue's windows, nothing in the other gap");
     // Moved as one: past b.
     s.act(Action::FocusWindow(a));
     s.act(Action::MoveColumn(1));
     s.settle();
     assert_eq!((column(&s, b), column(&s, a), column(&s, c)), (1, 2, 3));
-    // Unbound (none selected: the focused window's tissue): the bridge
-    // pinches out.
+    // Unbound (none selected: the focused window's tissue): the tray
+    // draws back, the windows whole again.
     s.act(Action::ToggleTissue);
     std::thread::sleep(Duration::from_millis(800));
     s.settle();
@@ -5838,7 +5842,74 @@ fn a_tissue_binds_its_windows_with_a_bridge() {
     let g = gap(pa, pc);
     let pb = s.place(b);
     let o = gap(pb, pa);
-    assert_eq!(s.pixel(g.0, g.1), s.pixel(o.0, o.1), "no bridge once unbound");
+    assert_eq!(s.pixel(g.0, g.1), s.pixel(o.0, o.1), "no tray once unbound");
+    assert_eq!((pa[1], pa[3]), (pb[1], pb[3]), "whole again");
+}
+
+/// A tissue's window moved by hand takes the tissue with it: the others
+/// follow the pointer with it, not left in their places, and all land
+/// together, in their order (Akusen 2026-12-14).
+#[test]
+fn a_tissue_moved_by_hand_goes_as_one_window() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let c = s.coloured("40c080");
+    let b = s.coloured("4080c0");
+    let d = s.coloured("c0c040");
+    let column = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.column).unwrap();
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleSelected);
+    s.act(Action::ToggleTissue);
+    s.settle();
+    assert_eq!((column(&s, a), column(&s, c), column(&s, b), column(&s, d)), (1, 2, 3, 4));
+    let (pa, pc, pd) = (s.place(a), s.place(c), s.place(d));
+    let green = [0x40, 0xc0, 0x80];
+    let at_c = (pc[0] + pc[2] / 2.0, pc[1] + pc[3] / 2.0);
+    // a taken, past d.
+    let from = (pa[0] + pa[2] / 2.0, pa[1] + pa[3] / 2.0);
+    let to = (pd[0] + pd[2] * 0.85, pd[1] + pd[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=4 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 });
+    }
+    s.settle();
+    // c went with it: not where it was.
+    assert_ne!(s.pixel(at_c.0, at_c.1), green, "c left in its place\n{}", s.log());
+    for i in 5..=10 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 });
+    }
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let (ca, cc, cb, cd) = (column(&s, a), column(&s, c), column(&s, b), column(&s, d));
+    assert_eq!((cb, cd, ca, cc), (1, 2, 3, 4), "b, d, then the tissue in its order\n{}", s.log());
+    // One step to undo: the tissue back where it was.
+    s.act(Action::Undo);
+    s.settle();
+    assert_eq!((column(&s, a), column(&s, c)), (1, 2), "{}", s.log());
+}
+
+/// A selected window's ring is in the theme's primary, plain, so the
+/// selection is seen (Akusen 2026-12-14: the focus's light, fainter, was
+/// not).
+#[test]
+fn a_selected_window_is_ringed_in_the_primary() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(b));
+    s.settle();
+    let pa = s.place(a);
+    let ring = s.pixel(pa[0] + 1.0, pa[1] + pa[3] / 2.0);
+    let primary = [0xb9, 0xde, 0x6b];
+    assert!(ring.iter().zip(primary).all(|(p, q)| p.abs_diff(q) < 24), "the ring {ring:?}, the primary {primary:?}");
 }
 
 // Undo (plan, phase 9).
