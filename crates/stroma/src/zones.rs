@@ -93,7 +93,6 @@ fn written(p: &Preset) -> stroma_config::Preset {
                     stroma_space::Layout::Scrolling => stroma_config::RoomLayout::Scrolling,
                     stroma_space::Layout::Dwindle => stroma_config::RoomLayout::Dwindle,
                     stroma_space::Layout::Monocle => stroma_config::RoomLayout::Monocle,
-                    stroma_space::Layout::Reference => stroma_config::RoomLayout::Reference,
                 }),
                 axis: z.axis.map(|a| match a {
                     Axis::Horizontal => stroma_config::Axis::Horizontal,
@@ -231,13 +230,6 @@ impl App {
         let o = h.origin;
         let mut by_zone: Vec<(Rect, HashSet<NodeId>)> = Vec::new();
         for p in self.space.arrange() {
-            // A thumbnail is drawn apart, small (crate::reference).
-            if p.thumb.is_some() {
-                if let Some(win) = self.windows.get(&p.window) {
-                    cuts.hidden.insert(win.frame.node);
-                }
-                continue;
-            }
             let Some(area) = p.zone else { continue };
             if self.space.monitor_of_room(p.room) != Some(h.monitor) || self.zones.going.contains_key(&p.window) {
                 continue;

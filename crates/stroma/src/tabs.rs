@@ -233,7 +233,7 @@ impl App {
         let Some(f) = self.space.focused() else { return };
         let Some(room) = self.space.room_of(f) else { return };
         let across = self.space.monitor_of_room(room).and_then(|m| self.space.monitor(m)).is_some_and(|m| m.axis == stroma_space::Axis::Vertical);
-        let placed: Vec<(WindowId, Rect)> = self.space.arrange().into_iter().filter(|p| p.room == room && !p.floating && !p.over).map(|p| (p.window, p.thumb.map_or(p.rect, |t| t.slot))).collect();
+        let placed: Vec<(WindowId, Rect)> = self.space.arrange().into_iter().filter(|p| p.room == room && !p.floating && !p.over).map(|p| (p.window, p.rect)).collect();
         let (dx, dy) = if across { (0, by) } else { (by, 0) };
         if let Some(other) = stroma_space::dwindle::neighbour(&placed, f, dx, dy) {
             self.tab_join(f, other);
@@ -408,7 +408,7 @@ impl App {
     /// is over, which it would join let go now.
     pub(crate) fn join_target(&self, moved: WindowId, p: Point) -> Option<(WindowId, Rect)> {
         let target = self.space.arrange().into_iter().find(|q| {
-            q.window != moved && !App::is_holder(q.window) && !q.floating && !q.over && q.thumb.is_none() && q.rect.contains(p)
+            q.window != moved && !App::is_holder(q.window) && !q.floating && !q.over && q.rect.contains(p)
         })?;
         let r = target.rect;
         let middle = Rect::new(r.x + r.w * MIDDLE, r.y + r.h * MIDDLE, r.w * (1.0 - 2.0 * MIDDLE), r.h * (1.0 - 2.0 * MIDDLE));

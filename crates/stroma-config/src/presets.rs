@@ -125,10 +125,6 @@ pub fn built_in() -> BTreeMap<String, Preset> {
         // One window in the middle, the others in two wings: one of them
         // chosen changes places with it.
         ("center-focus", vec![wing(), ZoneDecl { holds: Some(1), ..one(ZoneSize::Share(0.56)) }, wing()]),
-        // The work, and beside it a strip of live thumbnails to look at
-        // while working: the one under the pointer grows, a press brings it
-        // into the work.
-        ("reference", vec![ZoneDecl { size: ZoneSize::Share(0.82), main: true, ..ZoneDecl::default() }, ZoneDecl { size: ZoneSize::Share(0.18), layout: Some(RoomLayout::Reference), ..ZoneDecl::default() }]),
         // One window 1920 by 1080 pixels, whatever the screen, the others
         // under it and beside it.
         (

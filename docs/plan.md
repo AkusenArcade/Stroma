@@ -1073,6 +1073,11 @@ saved as a preset and applied to a room.
     press let go where it was brings it into the main zone. Not in the
     room-layout cycle: a whole room of thumbnails is no way to work. Not yet
     drawn in the overview (hidden there).
+    **Taken out of main on 2026-12-14** before the first beta, Akusen's
+    word: not yet convinced by its use, the grown picture shakes, and the
+    thumbnails have no frost. It is kept whole on the branch `reference`
+    (commit cdc648e and what came after); to bring it back, revert the
+    commit that took it out and answer those three first.
   - **Tabs and groups** (2026-12-14, crate::tabs, stroma-space's `tabs`):
     a group's shown window stands in its place (`stand_in`), the others kept
     out of the space, so every layout, zone and move takes a group as one

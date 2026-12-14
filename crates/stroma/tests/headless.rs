@@ -5467,49 +5467,6 @@ fn a_dialog_is_racked_beside_its_window() {
     assert!((p[0] + p[2] / 2.0 - 960.0).abs() < 1.0, "in the middle again: {p:?}");
 }
 
-/// A reference zone (Stroma's `reference` preset): a window sent there is
-/// told half the room's width but drawn small in its slot; under the
-/// pointer it grows over the work without taking the focus or the
-/// pointer; pressed, it comes into the main zone.
-#[test]
-fn a_reference_thumbnail_grows_under_the_pointer_and_is_chosen_by_a_press() {
-    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
-    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
-    let mut s = Stroma::start();
-    let a = s.coloured("c06040");
-    let b = s.coloured("4080c0");
-    s.act(Action::RoomPreset("reference".into()));
-    s.settle();
-    s.act(Action::FocusWindow(b));
-    s.act(Action::SendToZone(1));
-    s.act(Action::FocusWindow(a));
-    s.settle();
-    let told = s.place(b);
-    assert!(told[0] > 1400.0 && told[2] > 800.0, "told half the room, its corner in the strip: {told:?}");
-    // Small in its slot; the work beside it is the main zone's.
-    let (sx, sy) = (told[0] + 40.0, told[1] + 40.0);
-    assert_eq!(s.pixel(sx, sy), BLUE, "{}", s.log());
-    assert_eq!(s.pixel(1200.0, sy), ORANGE, "drawn whole it would cover the work");
-    // Under the pointer it grows over the work; the focus stays.
-    s.input(Input::Motion { x: sx, y: sy });
-    std::thread::sleep(Duration::from_millis(600));
-    s.settle();
-    assert_eq!(s.pixel(1200.0, sy), BLUE, "grown");
-    assert_eq!(s.focused(), Some(a));
-    // The pointer gone, it goes back.
-    s.input(Input::Motion { x: 300.0, y: 500.0 });
-    std::thread::sleep(Duration::from_millis(600));
-    s.settle();
-    assert_eq!(s.pixel(1200.0, sy), ORANGE, "back in its slot");
-    // Pressed and let go where it was: in the main zone, with the focus.
-    s.input(Input::Motion { x: sx, y: sy });
-    s.input(Input::Button { button: 272, pressed: true });
-    s.input(Input::Button { button: 272, pressed: false });
-    s.settle();
-    assert_eq!(s.focused(), Some(b));
-    assert!(s.place(b)[0] < 400.0, "in the main zone: {:?}", s.place(b));
-}
-
 // Tabs and groups (crate::tabs).
 
 /// A group by keys: the window joins its neighbour's group and shows in

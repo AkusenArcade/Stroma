@@ -16,7 +16,6 @@ mod geometry;
 mod hold;
 mod log;
 mod pads;
-pub mod reference;
 pub mod scrolling;
 mod selection;
 mod slide;
@@ -207,9 +206,6 @@ pub struct Placed {
     /// The zone it is in, in a divided room: what it shows of itself past
     /// that is not seen.
     pub zone: Option<Rect>,
-    /// In a reference zone, where it is drawn small and grown: `rect` is
-    /// what its client is told, never where it is seen.
-    pub thumb: Option<reference::Thumb>,
 }
 
 #[derive(Debug, Default)]
@@ -402,12 +398,6 @@ impl Space {
                         Layout::Scrolling => self.in_tissues(&zone.strip, zone.axis, zone.strip.arrange_single(area, zone.axis, gap, single)),
                         Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
                         Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
-                        Layout::Reference => {
-                            let windows: Vec<WindowId> = zone.strip.windows().collect();
-                            let thumbs = reference::arrange(&windows, area, work, gap);
-                            out.extend(thumbs.into_iter().map(|t| Placed { window: t.window, rect: t.told, room: *id, floating: false, over: false, zone: None, thumb: Some(t) }));
-                            continue;
-                        }
                     };
                     // A fullscreen window is the whole room, exclusive zones
                     // and all, where its column is along the strip; in
@@ -424,16 +414,16 @@ impl Space {
                             (Layout::Scrolling | Layout::Monocle, Axis::Horizontal) => Rect::new(rect.x + (r.x - area.x), rect.y, rect.w, rect.h),
                             (Layout::Scrolling | Layout::Monocle, Axis::Vertical) => Rect::new(rect.x, rect.y + (r.y - area.y), rect.w, rect.h),
                             (Layout::Dwindle, _) if zone.strip.focused() == Some(window) => rect,
-                            (Layout::Dwindle | Layout::Reference, _) => r,
+                            (Layout::Dwindle, _) => r,
                         }
                     };
                     out.extend(placed.into_iter().map(|(window, r)| {
                         let rect = whole(window, r);
                         let zone = (divided && rect == r).then_some(area);
-                        Placed { window, rect, room: *id, floating: false, over: false, zone, thumb: None }
+                        Placed { window, rect, room: *id, floating: false, over: false, zone }
                     }));
                 }
-                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, zone: None, thumb: None }));
+                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, zone: None }));
             }
         }
         // The scratchpads over the room their monitor shows: the one shown
@@ -454,7 +444,7 @@ impl Space {
                     }
                 }
                 for zone in &room.zones {
-                    out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, if self.settings.centre_single { Single::Centre } else { Single::AsIs }).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None, thumb: None }));
+                    out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, if self.settings.centre_single { Single::Centre } else { Single::AsIs }).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None }));
                 }
             }
         }
@@ -482,7 +472,7 @@ impl Space {
         placed
             .iter()
             .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p) && pad.is_some_and(|a| a.contains(p)))
-            .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.thumb.map_or_else(|| w.rect.contains(p) && w.zone.is_none_or(|z| z.contains(p)), |t| t.slot.contains(p))))
+            .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p) && w.zone.is_none_or(|z| z.contains(p))))
             .map(|w| w.window)
     }
 
@@ -880,7 +870,7 @@ impl Space {
         let zone = &r.zones[place.zone];
         match zone.layout {
             Layout::Scrolling => zone.strip.in_focused_column(w),
-            Layout::Dwindle | Layout::Monocle | Layout::Reference => zone.strip.focused() == Some(w),
+            Layout::Dwindle | Layout::Monocle => zone.strip.focused() == Some(w),
         }
     }
 
@@ -967,10 +957,9 @@ impl Space {
         let w = self.focused?;
         let place = self.place(w)?;
         let (dx, dy) = self.way(place.room, by, across);
-        let placed: Vec<(WindowId, Rect)> = if matches!(self.rooms[&place.room].zones[place.zone].layout, Layout::Dwindle | Layout::Reference) {
+        let placed: Vec<(WindowId, Rect)> = if self.rooms[&place.room].zones[place.zone].layout == Layout::Dwindle {
             let strip = &self.rooms[&place.room].zones[place.zone].strip;
-            // A thumbnail is where it is seen, not where its client is told.
-            self.arrange().into_iter().filter(|p| p.room == place.room && strip.contains(p.window)).map(|p| (p.window, p.thumb.map_or(p.rect, |t| t.slot))).collect()
+            self.arrange().into_iter().filter(|p| p.room == place.room && strip.contains(p.window)).map(|p| (p.window, p.rect)).collect()
         } else {
             Vec::new()
         };
@@ -978,7 +967,7 @@ impl Space {
         // Along the zone's own axis: its columns, or its windows in turn.
         let along = (zone.axis == Axis::Horizontal) == (dx != 0);
         let found = match zone.layout {
-            Layout::Dwindle | Layout::Reference => dwindle::neighbour(&placed, w, dx, dy),
+            Layout::Dwindle => dwindle::neighbour(&placed, w, dx, dy),
             Layout::Scrolling if along => zone.strip.focus_column(by),
             Layout::Scrolling => zone.strip.focus_row(by),
             Layout::Monocle if along => zone.strip.in_turn(w, by),
@@ -1016,7 +1005,7 @@ impl Space {
                 self.reshape(|strip, _| strip.move_column(by * steps).is_some());
             }
             Layout::Scrolling => self.reshape(|strip, _| strip.move_row(by)),
-            Layout::Dwindle | Layout::Monocle | Layout::Reference => {
+            Layout::Dwindle | Layout::Monocle => {
                 if let Some(other) = self.beside(by, across) {
                     self.reshape(|strip, _| strip.swap(other));
                 }

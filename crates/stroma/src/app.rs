@@ -321,9 +321,6 @@ pub struct App {
     pub(crate) dividers: Vec<((stroma_space::MonitorId, usize), [NodeId; 2])>,
     /// Rooms' zones (crate::zones).
     pub(crate) zones: crate::zones::Zones,
-    /// Reference zones' thumbnails growing under the pointer
-    /// (crate::reference).
-    pub(crate) references: crate::reference::References,
     /// Groups of windows shown as tabs (crate::tabs).
     pub(crate) tabs: crate::tabs::Tabs,
     pub(crate) tissues: crate::tissues::Tissues,
@@ -479,7 +476,6 @@ impl App {
             holder: None,
             dividers: Vec::new(),
             zones: Default::default(),
-            references: Default::default(),
             tabs: Default::default(),
             tissues: Default::default(),
             faint: None,
@@ -2114,7 +2110,6 @@ impl App {
         if from != (x, y) {
             self.edge_hover(x, y);
         }
-        self.reference_hover(x, y);
         let (target, window) = self.pointer_target(x, y);
         // Only a pointer that moved takes the focus along: one told again
         // where it is (a surface changed under it, the overview left by a
@@ -2368,7 +2363,6 @@ impl App {
                     self.focus_keyboard();
                 }
                 Some(_) => {}
-                None if button == BTN_LEFT && self.thumb_pressed(x, y) => {}
                 None if button == BTN_LEFT && self.tab_pressed(x, y) => {}
                 None => {
                     if let Some((id, _)) = self.under(x, y) {
@@ -2395,7 +2389,6 @@ impl App {
             p.frame(self);
         }
         if !pressed && button == BTN_LEFT {
-            self.thumb_released(x, y);
             self.tab_released(x, y);
         }
         // A window pressed and let go where it was is chosen.
@@ -2540,10 +2533,6 @@ impl App {
             let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
             return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));
-        }
-        // A thumbnail, and what its grown picture covers, reach no client.
-        if self.thumb_at(x, y).is_some() {
-            return None;
         }
         let p = Point { x: lx + view.x, y: ly + view.y };
         let id = self.space.window_at(p)?;
@@ -3380,8 +3369,7 @@ impl App {
         }
         // Its windows' popups over every window, under the top layers.
         let moved: Vec<WindowId> = self.moving.as_ref().map(|m| std::iter::once(m.window).chain(self.carried.iter().map(|(w, _)| *w)).collect()).unwrap_or_default();
-        let thumbs = self.thumb_windows();
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !thumbs.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
@@ -3389,7 +3377,6 @@ impl App {
         }
         // X11's menus and tooltips, where X11 puts them, over the windows.
         self.draw_x11_overlays(list, head);
-        self.draw_references(list, head);
         self.draw_lifted(list, head);
     }
 
@@ -3642,7 +3629,7 @@ impl App {
         }
         self.scene.end_parts();
         self.watch_grounds();
-        if self.lifted_shrinking() | self.references_moving() | self.tissues_dying() {
+        if self.lifted_shrinking() | self.tissues_dying() {
             self.backend.redraw();
         }
         // Stroma's own motion asked for this frame at the last: it is late
@@ -3893,7 +3880,6 @@ pub(crate) fn layout_of(l: stroma_config::RoomLayout) -> stroma_space::Layout {
         stroma_config::RoomLayout::Scrolling => stroma_space::Layout::Scrolling,
         stroma_config::RoomLayout::Dwindle => stroma_space::Layout::Dwindle,
         stroma_config::RoomLayout::Monocle => stroma_space::Layout::Monocle,
-        stroma_config::RoomLayout::Reference => stroma_space::Layout::Reference,
     }
 }
 
