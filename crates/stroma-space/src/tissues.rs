@@ -11,7 +11,7 @@ impl Space {
     /// selected: whether one was made. Windows already in a tissue leave
     /// it for this one. The selection is spent.
     pub fn bind(&mut self) -> bool {
-        let chosen: Vec<WindowId> = self.selection.iter().copied().filter(|w| self.place(*w).is_some()).collect();
+        let chosen: Vec<WindowId> = self.chosen().into_iter().filter(|w| self.place(*w).is_some()).collect();
         if chosen.len() < 2 {
             return false;
         }

@@ -487,8 +487,31 @@ impl Space {
     }
 
     /// What an action applies to: the selection, or else the focused window.
+    /// What a command acts on: the windows selected that are in sight, or
+    /// else the focused one. A selection out of sight (in the hidden
+    /// scratchpad, in a room no monitor shows) is kept for when it is seen
+    /// again, but steers nothing meanwhile: its faint rings cannot say it
+    /// is there (Akusen, 2026-12-14: a window selected and sent into the
+    /// hidden scratchpad came out, and was closed, at keys meant for the
+    /// window lit).
     pub fn targets(&self) -> Vec<WindowId> {
-        if self.selection.is_empty() { self.focused.into_iter().collect() } else { self.selection.clone() }
+        let chosen = self.chosen();
+        if chosen.is_empty() { self.focused.into_iter().collect() } else { chosen }
+    }
+
+    /// The windows selected that are in sight, in the order selected.
+    pub fn chosen(&self) -> Vec<WindowId> {
+        self.selection.iter().copied().filter(|w| self.in_sight(*w)).collect()
+    }
+
+    /// Whether a window is in a room a monitor shows, or in the scratchpad
+    /// shown.
+    pub fn in_sight(&self, w: WindowId) -> bool {
+        let Some(room) = self.room_of(w) else { return false };
+        if self.is_pad(room) {
+            return self.pads.on.is_some() && self.pad() == Some(room);
+        }
+        self.monitors.iter().any(|m| m.shown() == Some(room))
     }
 
     pub fn select(&mut self, w: WindowId, on: bool) {

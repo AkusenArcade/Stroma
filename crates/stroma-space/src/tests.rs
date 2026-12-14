@@ -846,3 +846,32 @@ fn a_dialog_stays_over_the_window_it_belongs_to() {
     assert_eq!(floats(&s), vec![3, 1]);
     assert_eq!(s.parent_of(2), None);
 }
+
+/// Akusen, 2026-12-14: a window selected, then sent into the hidden
+/// scratchpad, kept taking the keys meant for the focused one (sent out
+/// again instead of Element going in, closed instead of it), out of sight.
+#[test]
+fn a_selection_out_of_sight_steers_nothing() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.focus(1);
+    s.select(1, true);
+    s.send_to_pad();
+    assert!(s.in_pad(1));
+    assert_eq!(s.pad_shown(), None);
+    s.focus(2);
+    assert_eq!(s.targets(), [2]);
+    s.send_to_pad();
+    assert!(s.in_pad(2));
+    // Shown again, the selection is there to act on.
+    s.toggle_pad(m);
+    assert_eq!(s.targets(), [1]);
+    // In a room the monitor no longer shows, neither.
+    let (mut s, m) = space();
+    s.open(3);
+    s.select(3, true);
+    s.switch_room(m, 1);
+    s.open(4);
+    assert_eq!(s.targets(), [4]);
+}
