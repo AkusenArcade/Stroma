@@ -464,7 +464,18 @@ impl Space {
     /// The window at a point of the plane: a floating one over the tiles,
     /// the topmost first.
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
-        let placed = self.arrange();
+        self.window_at_on(p, None)
+    }
+
+    /// The window at a point of what one monitor shows (`window_at` for
+    /// its rooms alone). On the map's plane a room runs on past its
+    /// monitor's edge, so another monitor's camera can stand over its
+    /// columns out of sight: those are not under that monitor's pointer.
+    pub fn window_at_on(&self, p: Point, monitor: Option<MonitorId>) -> Option<WindowId> {
+        let mut placed = self.arrange();
+        if let Some(m) = monitor {
+            placed.retain(|w| self.monitor_of_room(w.room) == Some(m));
+        }
         let shown = self.pads.on.is_some().then(|| self.pad()).flatten();
         // A scratchpad's window only on its plate: scrolled past it, it is
         // cut there.

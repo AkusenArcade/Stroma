@@ -292,7 +292,7 @@ impl App {
             (off.abs() <= NEAR && along >= from && along <= from + len).then_some((b, off))
         })?;
         // Under a floating window, or a bar, it is theirs.
-        let over = self.space.window_at(p).is_some_and(|w| self.space.is_floating(w));
+        let over = self.space.window_at_on(p, Some(self.heads[head].monitor)).is_some_and(|w| self.space.is_floating(w));
         if over || crate::layers::under(&self.heads[head].output, lx, ly, &[Layer::Overlay, Layer::Top]).is_some() || self.popup_under(x, y).is_some() {
             return None;
         }

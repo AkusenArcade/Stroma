@@ -2528,14 +2528,14 @@ impl App {
         let (lx, ly) = self.heads[head].local(x, y);
         // A fullscreen window takes the whole screen, but for the
         // scratchpad over it.
-        let pad = self.space.pad_shown() == Some(self.heads[head].monitor) && self.space.window_at(Point { x: lx + view.x, y: ly + view.y }).is_some_and(|w| self.space.in_pad(w));
+        let pad = self.space.pad_shown() == Some(self.heads[head].monitor) && self.space.window_at_on(Point { x: lx + view.x, y: ly + view.y }, Some(self.heads[head].monitor)).is_some_and(|w| self.space.in_pad(w));
         if !pad && let Some(id) = self.fullscreen_window(head) {
             let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
             return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));
         }
         let p = Point { x: lx + view.x, y: ly + view.y };
-        let id = self.space.window_at(p)?;
+        let id = self.space.window_at_on(p, Some(self.heads[head].monitor))?;
         // Only one its head shows.
         if self.head_of_window(id) != head {
             return None;

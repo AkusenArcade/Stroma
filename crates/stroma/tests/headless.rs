@@ -6049,3 +6049,61 @@ fn a_see_through_window_stays_frosted_as_the_overview_leaves() {
     assert!(s.frames() > n + 20, "the overview left over {} frames", s.frames() - n);
     assert!(seen.iter().all(|v| *v < 60), "the stripes sharp behind the window as the overview left: {seen:?}");
 }
+
+/// The pointer on one screen reaches only that screen's windows. On the
+/// map's plane the first screen's room runs on past its edge, under the
+/// second screen's camera: its columns out of sight there took the point,
+/// and the window shown under the pointer was not found (Akusen,
+/// 2026-12-14: on his second monitor, in dwindle, focus followed the mouse
+/// only now and then; a press on a window let the selection go).
+#[test]
+fn the_pointer_reaches_its_own_screens_windows_over_another_rooms_columns() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-2\"\nposition = [320, 1080]\n\n[layout.monitors]\nSTROMA-2 = \"dwindle\"\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1920x1080");
+    // The first screen's room runs on past its edge.
+    s.input(Input::Motion { x: 900.0, y: 500.0 });
+    let first: Vec<u64> = ["c06040", "c06040", "c06040", "c06040"].iter().map(|c| s.coloured(c)).collect();
+    assert!(first.iter().all(|&w| s.monitor_of(w) == "STROMA-1"));
+    s.input(Input::Motion { x: 1200.0, y: 1600.0 });
+    let ids: Vec<u64> = ["4080c0", "40c060", "c0c040"].iter().map(|c| s.coloured(c)).collect();
+    // Its first column in sight, the others run on under the second screen.
+    s.act(Action::FocusWindow(first[0]));
+    s.settle();
+    assert!(s.place(first[3])[0] > 1984.0, "{:?}", s.place(first[3]));
+    let mut misses = Vec::new();
+    for round in 0..4 {
+        for &id in ids.iter().rev().chain(ids.iter()) {
+            assert_eq!(s.monitor_of(id), "STROMA-2");
+            let p = s.place(id);
+            let (x, y) = (320.0 + p[0] + p[2] / 2.0 + f64::from(round) * 7.0, 1080.0 + p[1] + p[3] / 2.0);
+            s.input(Input::Motion { x, y });
+            s.settle();
+            if s.focused() != Some(id) {
+                misses.push((round, id, (x, y), s.focused()));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "focus missed {misses:?}");
+    // A press on a window keeps the selection.
+    s.act(Action::FocusWindow(ids[0]));
+    s.act(Action::ToggleSelected);
+    let p = s.place(ids[1]);
+    s.input(Input::Motion { x: 320.0 + p[0] + p[2] / 2.0, y: 1080.0 + p[1] + p[3] / 2.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert!(s.windows().iter().any(|w| w.id == ids[0] && w.selected), "the selection let go by a press on a window");
+    // Mod, Shift and a click add to it.
+    let p = s.place(ids[2]);
+    s.input(Input::Motion { x: 320.0 + p[0] + p[2] / 2.0, y: 1080.0 + p[1] + p[3] / 2.0 });
+    s.key(125, true);
+    s.key(42, true);
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.key(42, false);
+    s.key(125, false);
+    s.settle();
+    let selected: Vec<u64> = s.windows().iter().filter(|w| w.selected).map(|w| w.id).collect();
+    assert_eq!(selected.len(), 2, "{selected:?}");
+    assert!(selected.contains(&ids[2]), "{selected:?}");
+}
