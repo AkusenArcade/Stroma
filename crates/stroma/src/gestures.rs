@@ -379,7 +379,10 @@ impl App {
                 let z = f64::from(crate::overview::ZOOM);
                 let nearer = self.overview.open && from <= 1.0 && scale > 1.0;
                 self.overview.held = nearer.then(|| ((1.0 - z * scale) / (1.0 - z)).max(0.0));
-                self.overview_far(from / scale);
+                // That nearness is the overview's amount, not its distance.
+                // Spread from further back, the fingers stop at its own distance,
+                // as they did; nearer is the wheel's (the map).
+                self.overview_far(if nearer { from } else { (from / scale).max(from.min(1.0)) });
             }
             _ => {}
         }

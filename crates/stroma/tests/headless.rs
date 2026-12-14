@@ -5570,3 +5570,55 @@ fn a_rule_groups_a_programs_windows() {
     s.settle();
     assert_eq!(s.windows().len(), 1, "{}", s.log());
 }
+
+// The map (crate::overview, plan phase 8).
+
+/// The overview zooms on, nearer than niri's to a room the whole screen;
+/// its camera moves only when asked: by the arrows, or a drag on nothing.
+#[test]
+fn the_map_zooms_near_and_its_camera_moves_when_asked() {
+    let mut s = Stroma::start();
+    let (_, b, _) = three_in_two_rooms(&mut s);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (_, _, overview) = colour_at(&s, RED).expect("the first window, drawn back");
+    // Nearer: the window larger, the map still open.
+    s.act(Action::ZoomOverview(-1));
+    s.settle();
+    let (x0, _, nearer) = colour_at(&s, RED).expect("nearer");
+    assert!(nearer > overview * 3 / 2, "{nearer} of {overview}");
+    // The arrows: the plane moves the other way, as a camera does.
+    s.key(LEFT, true);
+    s.key(LEFT, false);
+    s.settle();
+    let (x1, y1, _) = colour_at(&s, RED).expect("still seen");
+    assert!(x1 > x0 + 50.0, "moved right on the screen: {x0} → {x1}");
+    // A drag on nothing: the plane under the pointer stays under it.
+    let (px, py) = (960.0, 1070.0);
+    s.input(Input::Motion { x: px, y: py });
+    s.input(Input::Button { button: 272, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: px, y: py - 10.0 * f64::from(i) });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let (_, y2, _) = colour_at(&s, RED).expect("still seen");
+    assert!((y2 - (y1 - 100.0)).abs() < 3.0, "dragged up by 100: {y1} → {y2}\n{}", s.log());
+    assert!(s.log().matches("overview left").count() == 0, "the map stays");
+    // The camera far from the windows; the focus going to one brings it in.
+    for _ in 0..8 {
+        s.key(LEFT, true);
+        s.key(LEFT, false);
+    }
+    s.settle();
+    assert!(colour_at(&s, GREEN).is_none(), "out of view");
+    s.act(Action::FocusWindow(b));
+    s.settle();
+    assert!(colour_at(&s, GREEN).is_some_and(|g| g.2 > 1000), "brought in");
+    // Further notches nearer leave it once a room is the screen.
+    for _ in 0..4 {
+        s.act(Action::ZoomOverview(-1));
+    }
+    s.settle();
+    assert!(s.log().contains("overview left"));
+}

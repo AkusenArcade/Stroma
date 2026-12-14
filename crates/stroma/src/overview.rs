@@ -21,6 +21,11 @@
 //! the pointer and brings the pointer onto it where it was, so a file
 //! dragged in from a window lands where it is let go — released over a
 //! window in the overview, it is dropped there.
+//!
+//! Zoomed on it is the map (plan, phase 8): from a room the whole screen to
+//! every room, its camera moved only when asked (a drag on nothing, the
+//! arrows, a window dragged to the edge, the focus out of view), the rooms'
+//! borders lit by a window dragged as it nears them.
 
 use std::time::Instant;
 
@@ -41,6 +46,18 @@ pub(crate) const ZOOM: f32 = 0.5;
 const FIT: f32 = 0.9;
 /// How much further back a notch of the wheel draws the overview.
 const NOTCH: f64 = 1.3;
+/// The map (plan, phase 8): the nearest it is drawn, a room the whole
+/// screen, as `far` (niri's distance is 1).
+const NEAREST: f64 = ZOOM as f64;
+/// A window dragged this near a screen's edge, logical units, moves the
+/// camera that way, this fast at the edge (units of the screen a second).
+const EDGE: f64 = 56.0;
+const EDGE_SPEED: f64 = 1400.0;
+/// A room's border lights as a dragged window comes within this of it,
+/// screen units: the nearer, the brighter.
+const REACH: f32 = 320.0;
+/// The arrows move the map's camera by this much of the screen.
+const ARROW: f64 = 0.25;
 /// How steeply the organisms come back as the overview leaves: they are
 /// `1 - amount^RETURN` there.
 const RETURN: i32 = 3;
@@ -95,6 +112,20 @@ pub struct Overview {
     /// grow into their place, rooms that go shrink out of theirs, and the
     /// others slide where the line puts them, as the windows do.
     plates: std::collections::HashMap<RoomId, Plate>,
+    /// The map's camera moved by hand, each monitor's: how far, on the
+    /// plane, from where the overview would look. Only when asked: a drag
+    /// on nothing, the arrows, a window dragged to the screen's edge.
+    pan: std::collections::HashMap<stroma_space::MonitorId, (f64, f64)>,
+    /// Where the camera is drawn, on the moving spring toward `pan`: x, y
+    /// and their velocities. A drag and a window at the edge move both.
+    pan_drawn: std::collections::HashMap<stroma_space::MonitorId, [f64; 4]>,
+    /// A drag on nothing moving the camera: where the pointer was.
+    panning: Option<(f64, f64)>,
+    /// When a window held at a screen's edge last moved the camera.
+    edge_last: Option<Instant>,
+    /// The window in focus the camera last saw: when the focus goes to
+    /// another out of view, the camera brings it in.
+    seen_focus: Option<WindowId>,
 }
 
 impl Overview {
@@ -191,7 +222,8 @@ impl App {
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let (x0, y0, x1, y1) = line_of(&rooms);
         let fit = fit_zoom(w, h, (x0, y0, x1, y1));
-        let z = (ZOOM / self.overview.far_now.max(1.0) as f32).max(fit);
+        // Nearer than niri's, as far as a room the whole screen (the map).
+        let z = (ZOOM / self.overview.far_now.max(NEAREST) as f32).max(fit).min(1.0);
         // The room shown is at the head's own corner, its whole screen: in
         // the middle at niri's distance, as niri has it (the wheel brings
         // each room there). Drawn further back, the line comes to the
@@ -204,6 +236,8 @@ impl App {
             length / 2.0 + (line - length / 2.0) * back
         };
         let (cx, cy) = (along(w, x0, x1), along(h, y0, y1));
+        let pan = self.overview.pan_drawn.get(&self.heads[head].monitor).copied().unwrap_or_default();
+        let (cx, cy) = (cx + pan[0] as f32, cy + pan[1] as f32);
         Some(Lens { z, t: (w / 2.0 - cx * z, h / 2.0 - cy * z) })
     }
 
@@ -271,7 +305,7 @@ impl App {
             return;
         }
         let ov = &self.overview;
-        if by < 0 && ov.far <= 1.0 {
+        if by < 0 && ov.far <= NEAREST + 1e-3 {
             let hovered = ov.hovered;
             self.leave_overview(hovered, true);
             return;
@@ -282,7 +316,7 @@ impl App {
     /// The overview drawn so many times further back than niri's, as far
     /// as it goes.
     pub(crate) fn overview_far(&mut self, far: f64) {
-        let far = far.clamp(1.0, self.farthest());
+        let far = far.clamp(NEAREST, self.farthest());
         self.overview.far = if (far - 1.0).abs() < 1e-3 { 1.0 } else { far };
         self.backend.redraw();
     }
@@ -498,6 +532,9 @@ impl App {
         self.overview.far_velocity = 0.0;
         self.overview.query.clear();
         self.overview.press = None;
+        self.overview.pan.clear();
+        self.overview.pan_drawn.clear();
+        self.overview.panning = None;
         log::info!("overview");
         // The pointer leaves the window it was over: the overview is not
         // the windows'.
@@ -530,6 +567,7 @@ impl App {
         });
         self.overview.open = false;
         self.overview.press = None;
+        self.overview.panning = None;
         self.overview.hovered = None;
         self.overview.query.clear();
         self.dim_unfound();
@@ -564,6 +602,91 @@ impl App {
     /// The overview's springs a step on, its own and its field's:
     /// whether they still move.
     pub(crate) fn step_overview(&mut self, now: Instant) -> bool {
+        let edge = self.edge_pan(now);
+        let focus = self.focus_pan();
+        self.step_overview_springs(now) | edge | focus
+    }
+
+    /// The focus gone to a window the map does not show whole: the camera
+    /// moves, as little as brings it in (all of it, if it fits).
+    fn focus_pan(&mut self) -> bool {
+        let focused = self.space.focused();
+        if !self.overview.open || self.overview.amount < 1.0 || focused == self.overview.seen_focus {
+            if !self.overview.open {
+                self.overview.seen_focus = None;
+            }
+            return false;
+        }
+        let first = self.overview.seen_focus.is_none();
+        self.overview.seen_focus = focused;
+        let Some(id) = focused.filter(|_| !first) else { return false };
+        let head = self.head_of_window(id);
+        let lens = self.lens(head);
+        let o = self.heads[head].origin;
+        let Some(e) = self.windows.get(&id).and_then(|w| self.scene.extent(w.frame.node)) else { return false };
+        let r = lens.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
+        let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
+        let margin = EDGE as f32;
+        let shift = |lo: f32, length: f32, screen: f32| {
+            if length + 2.0 * margin > screen {
+                lo + length / 2.0 - screen / 2.0
+            } else if lo < margin {
+                lo - margin
+            } else if lo + length > screen - margin {
+                lo + length - (screen - margin)
+            } else {
+                0.0
+            }
+        };
+        let (dx, dy) = (shift(r[0], r[2], w), shift(r[1], r[3], h));
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        let z = f64::from(lens.z).max(1e-3);
+        let pan = self.overview.pan.entry(self.heads[head].monitor).or_default();
+        pan.0 += f64::from(dx) / z;
+        pan.1 += f64::from(dy) / z;
+        true
+    }
+
+    /// A window dragged in the map held near a screen's edge: the camera
+    /// goes that way, faster the nearer the edge, the window and its
+    /// placeholder with the pointer. Whether it moves.
+    fn edge_pan(&mut self, now: Instant) -> bool {
+        let dragging = self.overview.open && matches!(self.overview.press, Some(Press { window: Some(_), dragged: true, .. }));
+        if !dragging {
+            self.overview.edge_last = None;
+            return false;
+        }
+        let (x, y) = self.pointer;
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let (w, h) = (f64::from(self.heads[head].size.0), f64::from(self.heads[head].size.1));
+        let push = |at: f64, length: f64| if at < EDGE { -(1.0 - at / EDGE) } else if at > length - EDGE { 1.0 - (length - at) / EDGE } else { 0.0 };
+        let (dx, dy) = (push(lx, w), push(ly, h));
+        if dx == 0.0 && dy == 0.0 {
+            self.overview.edge_last = None;
+            return false;
+        }
+        let dt = self.overview.edge_last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f64()).min(1.0 / 30.0);
+        self.overview.edge_last = Some(now);
+        let z = f64::from(self.lens(head).z).max(1e-3);
+        let pan = self.overview.pan.entry(self.heads[head].monitor).or_default();
+        pan.0 += dx * EDGE_SPEED * dt / z;
+        pan.1 += dy * EDGE_SPEED * dt / z;
+        self.snap_pan(head);
+        self.overview_moved(x, y);
+        true
+    }
+
+    /// The camera drawn where it is asked to be at once: moved by hand.
+    fn snap_pan(&mut self, head: usize) {
+        let m = self.heads[head].monitor;
+        let pan = self.overview.pan.get(&m).copied().unwrap_or_default();
+        self.overview.pan_drawn.insert(m, [pan.0, pan.1, 0.0, 0.0]);
+    }
+
+    fn step_overview_springs(&mut self, now: Instant) -> bool {
         let held = self.overview.held;
         let target = held.unwrap_or(if self.overview.open { 1.0 } else { 0.0 });
         let field = if self.overview.open && !self.overview.query.is_empty() { 1.0 } else { 0.0 };
@@ -588,7 +711,8 @@ impl App {
         let ov = &mut self.overview;
         let seen = ov.open || ov.amount > 0.0;
         let plates_moving = Self::aim_plates(&mut ov.plates, &wanted, seen);
-        if !plates_moving && ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 && ov.far_now == far && ov.far_velocity == 0.0 {
+        let pan_moving = ov.pan.iter().any(|(m, p)| ov.pan_drawn.get(m).is_none_or(|d| d[0] != p.0 || d[1] != p.1 || d[2] != 0.0 || d[3] != 0.0));
+        if !plates_moving && !pan_moving && ov.amount == target && ov.velocity == 0.0 && ov.field == field && ov.field_velocity == 0.0 && ov.bare == bare && ov.bare_velocity == 0.0 && ov.far_now == far && ov.far_velocity == 0.0 {
             ov.last = None;
             return false;
         }
@@ -598,6 +722,13 @@ impl App {
         spring(&drawn, dt, &mut ov.amount, &mut ov.velocity, target);
         spring(&timing, dt, &mut ov.field, &mut ov.field_velocity, field);
         spring(if pinched { &crate::gestures::FOLLOW } else { &timing }, dt, &mut ov.far_now, &mut ov.far_velocity, far);
+        for (m, p) in &ov.pan {
+            let d = ov.pan_drawn.entry(*m).or_default();
+            let [mut x, mut y, mut vx, mut vy] = *d;
+            spring(&timing, dt, &mut x, &mut vx, p.0);
+            spring(&timing, dt, &mut y, &mut vy, p.1);
+            *d = [x, y, vx, vy];
+        }
         for p in ov.plates.values_mut() {
             let present = if p.gone { 0.0 } else { 1.0 };
             spring(&timing, dt, &mut p.present, &mut p.present_velocity, present);
@@ -671,6 +802,18 @@ impl App {
                 self.faint = Some(id);
                 self.ring_of(id);
             }
+        }
+        // A drag on nothing moves the map's camera, the plane under the
+        // pointer staying under it.
+        if let Some(Press { window: None, dragged: true, at, .. }) = self.overview.press {
+            let last = self.overview.panning.replace((x, y)).unwrap_or(at);
+            let z = f64::from(self.lens(head).z).max(1e-3);
+            let pan = self.overview.pan.entry(self.heads[head].monitor).or_default();
+            pan.0 -= (x - last.0) / z;
+            pan.1 -= (y - last.1) / z;
+            self.snap_pan(head);
+            self.backend.redraw();
+            return;
         }
         if let Some(Press { window: Some(id), grab, dragged: true, .. }) = self.overview.press {
             // It follows the pointer, on the head the pointer is on.
@@ -757,6 +900,8 @@ impl App {
                 self.relight();
             }
             Press { window: Some(id), .. } => self.leave_overview(Some(id), true),
+            // The camera moved by hand: the map stays.
+            Press { window: None, dragged: true, .. } => self.overview.panning = None,
             Press { window: None, .. } => {
                 if let Some(room) = self.room_at(head, lx, ly) {
                     self.space.show_room(room);
@@ -829,6 +974,22 @@ impl App {
                 self.overview.query.pop();
                 self.dim_unfound();
             }
+            // The arrows move the map's camera, a quarter of the screen.
+            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down => {
+                let head = self.pointer_head();
+                let (w, h) = (f64::from(self.heads[head].size.0), f64::from(self.heads[head].size.1));
+                let z = f64::from(self.lens(head).z).max(1e-3);
+                let (dx, dy) = match sym {
+                    Keysym::Left => (-w * ARROW, 0.0),
+                    Keysym::Right => (w * ARROW, 0.0),
+                    Keysym::Up => (0.0, -h * ARROW),
+                    _ => (0.0, h * ARROW),
+                };
+                let pan = self.overview.pan.entry(self.heads[head].monitor).or_default();
+                pan.0 += dx / z;
+                pan.1 += dy / z;
+                self.backend.redraw();
+            }
             _ => {
                 let Some(c) = sym.key_char() else { return };
                 if let Some(n) = c.to_digit(10).filter(|n| *n > 0) {
@@ -860,6 +1021,14 @@ impl App {
         // the focused window is: the window under the pointer (lit
         // already), else the room whose plate it is on, else its screen.
         let picked = self.picked_here(head);
+        // Where a window dragged is, on this head's screen.
+        let dragged_at = matches!(self.overview.press, Some(Press { window: Some(_), dragged: true, .. }))
+            .then_some(self.pointer)
+            .filter(|(x, y)| self.head_at(*x, *y) == head)
+            .map(|(x, y)| {
+                let (lx, ly) = self.heads[head].local(x, y);
+                (lx as f32, ly as f32)
+            });
         // The plates, under the windows.
         let mut under = Scene::new(self.fonts.clone());
         let root = under.root();
@@ -876,6 +1045,17 @@ impl App {
             nodes.push(n);
             if picked == Some(Picked::Room(*room)) {
                 nodes.push(lit_ring(&mut under, *r, look.radius, look));
+            } else if let Some((px, py)) = dragged_at {
+                // Lit by the window dragged as it nears: the light says
+                // how close.
+                let dx = (r[0] - px).max(px - (r[0] + r[2])).max(0.0);
+                let dy = (r[1] - py).max(py - (r[1] + r[3])).max(0.0);
+                let near = 1.0 - dx.hypot(dy) / REACH;
+                if near > 0.0 {
+                    let ring = lit_ring(&mut under, *r, look.radius * present, look);
+                    let _ = under.set(ring, Prop::Opacity, Value::Number(near * s * present), None);
+                    nodes.push(ring);
+                }
             }
         }
         under.set_children(root, &nodes);

@@ -1090,6 +1090,18 @@ The candidate killer feature.
 - **Borders lit by the dragged window** as it nears them: the light says how
   close.
 - The overview of the other compositors is simply the far end of the zoom.
+- Progress (2026-12-14): the map is the overview zoomed on (crate::overview).
+  `zoom-overview` (Mod and the wheel) draws it from where a room is the
+  whole screen out to where every room fits, stopping anywhere; a notch
+  nearer than that leaves. Pinch keeps its own floor at niri's distance, a
+  pinch apart from there still leaves. The camera moves only when asked: a
+  drag on nothing (the plane stays under the pointer), the arrows (a
+  quarter of the screen, on the moving spring), a window dragged within 56
+  units of a screen's edge (faster the nearer), the focus going to a
+  window the map does not show whole (as little as brings it in). The
+  rooms' borders light as a window dragged comes within 320 units, the
+  nearer the brighter. Numbers, typing to find, the scratchpad and drags
+  between rooms are the overview's own.
 
 ### 9. Tissues, undo, capture of a room — 3 weeks
 
