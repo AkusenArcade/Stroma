@@ -5,6 +5,13 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.2 — 2026-12-14
+
+- `own-keys = false` in the configuration: the files' binds alone, none of
+  Stroma's own (no terminal on Mod+T, no quit). `stroma config binds`
+  lists them so. A login screen's compositor says it: Bioma's greeter now
+  runs on Stroma too, where niri, Hyprland and Umbriel are not installed.
+
 ## 0.1.0-beta.1 — 2026-12-14
 
 The first public release: Stroma as a daily desktop.
