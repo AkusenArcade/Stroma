@@ -5888,3 +5888,43 @@ fn undo_walks_back_layout_floating_and_moves_by_hand() {
     s.settle();
     assert_eq!((s.place(a), s.place(b)), tiled);
 }
+
+/// A see-through window frosts what is behind it in the overview too, so
+/// that as the overview leaves (its frost on the wallpaper fading) the
+/// wallpaper behind it never shows sharp, to be frosted at once when it
+/// has gone (Akusen, 2026-12-14).
+#[test]
+fn a_see_through_window_stays_frosted_as_the_overview_leaves() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n".into()));
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("6"))]);
+    let _wall = s.client(&["--wallpaper", "--stripes", "96"]);
+    s.settle();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "c06040"]);
+    std::thread::sleep(Duration::from_secs(4));
+    let place = s.windows().into_iter().find(|w| !before.contains(&w.id)).unwrap().place;
+    // The largest step between two pixels along the window's middle row,
+    // away from its edges: the stripes behind it, sharp or frosted.
+    let step = |s: &Stroma| -> u32 {
+        let shot = s.dir.join("leaving.png");
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let p = image::open(&shot).unwrap().to_rgb8();
+        let y = (place[1] + place[3] / 2.0) as u32;
+        let (from, to) = ((place[0] + place[2] * 0.3) as u32, (place[0] + place[2] * 0.7) as u32);
+        let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+        (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap()
+    };
+    let rest = step(&s);
+    assert!(rest < 60, "frosted at rest: a step of {rest}");
+    s.act(Action::ToggleOverview);
+    std::thread::sleep(Duration::from_secs(5));
+    let n = s.frames();
+    s.act(Action::ToggleOverview);
+    let until = Instant::now() + Duration::from_secs(4);
+    let mut seen = Vec::new();
+    while Instant::now() < until {
+        seen.push(step(&s));
+    }
+    assert!(s.frames() > n + 20, "the overview left over {} frames", s.frames() - n);
+    assert!(seen.iter().all(|v| *v < 60), "the stripes sharp behind the window as the overview left: {seen:?}");
+}

@@ -1076,6 +1076,44 @@ impl App {
         let cuts = self.zone_cuts(head);
         apart.extend(cuts.all());
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
+        // What is behind a see-through window frosted here too, through the
+        // lens, as at rest (App::draw_windows): without it, as the
+        // overview left and its frost on the wallpaper faded, the windows
+        // showed the wallpaper sharp, then were frosted at once when it
+        // had gone (Akusen, 2026-12-14).
+        if std::env::var_os("STROMA_NO_GLASS").is_none() {
+            let (sigma, filter) = self.shell_glass();
+            let mut any = false;
+            for id in &self.see_through {
+                // Those drawn with the scene here, a window cut at its
+                // zone's edge too; not the scratchpad's nor one lifted.
+                let cut = |n: &genoma_scene::NodeId| cuts.parts.iter().find(|(_, nodes)| nodes.contains(n)).map(|(c, _)| *c);
+                let Some(win) = self.windows.get(id).filter(|w| w.mapped && (!apart.contains(&w.frame.node) || cut(&w.frame.node).is_some())) else { continue };
+                let Some(e) = self.scene.extent(win.frame.node) else { continue };
+                let at = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
+                let r = lens.screen(at);
+                if r[0] >= w || r[1] >= h || r[0] + r[2] <= 0.0 || r[1] + r[3] <= 0.0 {
+                    continue;
+                }
+                let before = list.images.len();
+                crate::feed::backdrop(list, [w, h], r, look.radius * lens.z, sigma, filter, 0x0f40_0000_0000 | id);
+                if list.images.len() > before
+                    && let Some(frost) = list.images.last_mut()
+                {
+                    // Where its picture is, as at rest: the lens moves and
+                    // scales the frost and the picture alike.
+                    frost.mask = self.frost_mask(*id, at, o);
+                    if let Some(c) = cut(&win.frame.node) {
+                        let [x, y, cw, ch] = lens.screen([c[0], c[1], c[2] - c[0], c[3] - c[1]]);
+                        frost.clip = [x, y, x + cw, y + ch];
+                    }
+                    any = true;
+                }
+            }
+            if any {
+                list.split();
+            }
+        }
         list.split();
         list.append(self.scene.draw_list_without(lens.z, &apart).shifted(shift.0, shift.1));
         for ([x0, y0, x1, y1], nodes) in &cuts.parts {

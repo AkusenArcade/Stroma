@@ -801,7 +801,7 @@ impl App {
     /// where the frame was measured. A window of one surface only: of
     /// several, the others may paint where the first is clear (a video in
     /// a subsurface), and its frost stays whole.
-    fn frost_mask(&self, id: WindowId, rect: [f32; 4], o: (f32, f32)) -> Option<genoma_render::Mask> {
+    pub(crate) fn frost_mask(&self, id: WindowId, rect: [f32; 4], o: (f32, f32)) -> Option<genoma_render::Mask> {
         if self.reshaping.contains_key(&id) {
             return None;
         }
