@@ -34,6 +34,7 @@ mod heads;
 mod layers;
 mod lock;
 mod moving;
+mod notice;
 mod output_management;
 mod overview;
 mod permissions;

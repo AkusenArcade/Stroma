@@ -6107,3 +6107,23 @@ fn the_pointer_reaches_its_own_screens_windows_over_another_rooms_columns() {
     assert_eq!(selected.len(), 2, "{selected:?}");
     assert!(selected.contains(&ids[2]), "{selected:?}");
 }
+
+/// In a dwindle room there is no strip to lay a tissue in: the key leaves
+/// the windows as they are and the selection kept, and says why (a desktop
+/// notification; Akusen, 2026-12-14).
+#[test]
+fn a_tissue_is_not_bound_in_dwindle_and_the_key_says_so() {
+    let mut s = Stroma::start_config("[layout]\nmode = \"dwindle\"\n");
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    let before = (s.place(a), s.place(b));
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(b));
+    s.act(Action::ToggleSelected);
+    s.act(Action::ToggleTissue);
+    s.settle();
+    assert_eq!((s.place(a), s.place(b)), before);
+    assert_eq!(s.windows().iter().filter(|w| w.selected).count(), 2, "the selection kept");
+    assert!(s.log().contains("notice: Tissues work in scrolling only"), "{}", s.log());
+}

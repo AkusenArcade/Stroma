@@ -162,6 +162,17 @@ impl App {
 
     /// The selection bound into a tissue (`bind`).
     pub(crate) fn bind(&mut self) {
+        // A tissue is windows side by side in a strip: in a dwindle or
+        // monocle zone there is no strip to lay them in (Akusen,
+        // 2026-12-14: the key there says so, it does not just do nothing).
+        let chosen = self.space.chosen();
+        if let Some(layout) = chosen.iter().filter_map(|w| self.space.zone_of(*w)).map(|(_, _, l)| l).find(|l| *l != stroma_space::Layout::Scrolling) {
+            crate::notice::tell(
+                "Tissues work in scrolling only",
+                &format!("These windows are laid out as {}: switch the room to scrolling to bind them into a tissue.", layout.name()),
+            );
+            return;
+        }
         let was = self.space.selection().to_vec();
         if self.space.bind() {
             for w in was {
