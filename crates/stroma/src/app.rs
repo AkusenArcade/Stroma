@@ -260,6 +260,11 @@ pub struct App {
     /// When the last frame started, and whether Stroma's own motion asked
     /// for the next.
     last_frame: Option<(Instant, bool)>,
+    /// When the last frame was drawn, for the renderer's waiting textures
+    /// to go once none has been for a while (`TRIM_AFTER`); and whether a
+    /// timer watches for that.
+    drawn_at: Instant,
+    trim_watch: bool,
     /// Where the headless backend hears that a frame is drawn.
     pub rendered_tx: Option<smithay::reexports::calloop::channel::Sender<Instant>>,
     /// The connections reading the event stream.
@@ -362,6 +367,8 @@ type PointerTarget = (WlSurface, (f64, f64));
 /// as its parent before it is placed without one (App::hold_for_parent):
 /// GTK's portal names it a moment after its first commit.
 const PARENT_WAIT: Duration = Duration::from_millis(60);
+/// How long at rest before the renderer lets its waiting textures go.
+const TRIM_AFTER: Duration = Duration::from_secs(1);
 
 pub(crate) fn lasting(t: &Timing) -> Duration {
     let lasts = t.spring.map_or(t.duration, |sp| 9.2 / (sp.stiffness / sp.mass.max(1e-3)).sqrt());
@@ -488,6 +495,8 @@ impl App {
             wakeups: 0,
             asked: false,
             last_frame: None,
+            drawn_at: Instant::now(),
+            trim_watch: false,
             rendered_tx: None,
             subscribers: Default::default(),
             permissions: Default::default(),
@@ -3402,6 +3411,28 @@ impl App {
         }
     }
 
+    /// A frame drawn: once none has been for `TRIM_AFTER`, the textures the
+    /// renderer keeps for the next frames go. A window's opening leaves a
+    /// sheet for each size it was drawn at, and with no frame after it to
+    /// free them they stayed (260 MB after vkcube, phase 10).
+    fn watch_rest(&mut self, now: Instant) {
+        self.drawn_at = now;
+        if self.trim_watch {
+            return;
+        }
+        self.trim_watch = true;
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(TRIM_AFTER);
+        let _ = self.server.events.insert_source(timer, |_, _, app: &mut App| {
+            let still = app.drawn_at.elapsed();
+            if still < TRIM_AFTER {
+                return smithay::reexports::calloop::timer::TimeoutAction::ToDuration(TRIM_AFTER - still);
+            }
+            app.trim_watch = false;
+            app.renderer.trim();
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+    }
+
     /// A frame, if anything changed: transitions stepped, the one scene
     /// drawn, the clients told they may draw again. Nothing changed is no
     /// frame, and the loop goes back to sleep.
@@ -3480,6 +3511,7 @@ impl App {
             log::debug!("late: {:.1} ms after the last frame", now.duration_since(prev).as_secs_f64() * 1e3);
         }
         self.last_frame = Some((now, motion.moving));
+        self.watch_rest(now);
         let names: Vec<String> = drawn.iter().map(|&i| self.heads[i].name.clone()).collect();
         self.backend.presented(now, &names);
         // Arriving (crate::arrival): the next frame wanted, after the one

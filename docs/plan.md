@@ -1175,6 +1175,22 @@ noise; PSS 195–200 MB against 172–180; VRAM about 0.4 GB against 1.75–2.1
 (Umbriel counts Bioma's imported buffers twice, but Bioma alone holds
 193 MB on Stroma and about 950 MB on Umbriel).
 
+Measured again, headless, 2026-12-14 (after phases 7 to 9; rest / cells /
+vkcube, two runs each, interleaved): CPU 4.2 / 7.5 / 5.7 % against
+Umbriel's 4.7 / 7.3 / 5.4; GPU time level; PSS up on both compositors
+alike (the machine's, not Stroma's: Bioma on Umbriel 90 -> 131 MB, on
+Stroma 129 -> 140 MB, the 35 MB gap gone).
+Optimised (2026-12-14), VRAM: Genoma's renderer opened wgpu with its
+default memory hint, Performance, which keeps large blocks for reuse;
+MemoryUsage (Genoma 996d125) brings Stroma's VRAM at rest 414 -> 233 MB,
+with Bioma's cells 424 -> 243, with vkcube 965 -> 400, CPU and GPU time
+within the noise. Alone (no Bioma) Stroma went 205 -> 73 MB at rest and
+500 -> 240 with vkcube. Stroma also lets the renderer's waiting sheets go
+after a second without a frame (`Renderer::trim`): they waited 120 frames
+that never came at rest. Left: about 135 MB still held after a client
+that animated has gone (allocator blocks; vkcube's opening draws a sheet
+for each size it grows through).
+
 Leads already known:
 - Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
   it draws less there.
