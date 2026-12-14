@@ -821,3 +821,28 @@ fn a_lone_window_further_up_still_goes_to_the_empty_room() {
     s.drop_lifted();
     assert_eq!(s.room_of(1), Some(empty));
 }
+
+#[test]
+fn a_dialog_stays_over_the_window_it_belongs_to() {
+    let (mut s, _) = space();
+    let floats = |s: &Space| -> Vec<WindowId> { s.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect() };
+    // A chooser, its "replace?" over it (smaller, in the middle of both).
+    s.open_floating(1, Size { w: 1200.0, h: 900.0 });
+    s.open_floating(2, Size { w: 400.0, h: 200.0 });
+    s.set_parent(2, Some(1));
+    s.open_floating(3, Size { w: 600.0, h: 600.0 });
+    assert_eq!(floats(&s), vec![1, 2, 3]);
+    // The chooser focused (the pointer over it): its dialog comes up with it.
+    s.focus(1);
+    assert_eq!(floats(&s), vec![3, 1, 2]);
+    let middle = Point { x: WIDE.w / 2.0, y: WIDE.h / 2.0 };
+    assert_eq!(s.window_at(middle), Some(2), "the dialog is what a press reaches");
+    // The other window raised goes over both, the pair kept together.
+    s.focus(3);
+    assert_eq!(floats(&s), vec![1, 2, 3]);
+    // Gone, the dialog no longer holds anything over.
+    s.close(2);
+    s.focus(1);
+    assert_eq!(floats(&s), vec![3, 1]);
+    assert_eq!(s.parent_of(2), None);
+}

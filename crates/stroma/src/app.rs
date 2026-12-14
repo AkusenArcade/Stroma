@@ -1005,8 +1005,17 @@ impl App {
         if let Some(b) = &back {
             self.rooms_in_order(&b.monitor);
         }
+        self.note_parent(id);
         self.order();
         self.arrange();
+    }
+
+    /// The space told which window `id` is a dialog of, so it stays over
+    /// that one (a file chooser's "replace?" under the chooser it asks
+    /// for, Akusen 2026-12-14).
+    fn note_parent(&mut self, id: WindowId) {
+        let parent = self.windows.get(&id).and_then(|w| w.toplevel.parent()).and_then(|p| self.parent_window(p));
+        self.space.set_parent(id, parent);
     }
 
     /// A portal's dialog with no parent at its first commit: placed when
@@ -1052,6 +1061,11 @@ impl App {
     pub fn dialog_named(&mut self, t: &smithay::wayland::shell::xdg::ToplevelSurface) {
         let root = t.wl_surface();
         let Some(id) = self.window_of(root) else { return };
+        // Over the window it belongs to now, wherever it is.
+        if self.space.room_of(id).is_some() {
+            self.note_parent(id);
+            self.order();
+        }
         let Some(win) = self.windows.get(&id) else { return };
         if win.held {
             self.place_held(t);

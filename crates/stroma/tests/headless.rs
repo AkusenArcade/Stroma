@@ -5405,6 +5405,35 @@ fn a_dialog_floats_however_it_says_so() {
     }
 }
 
+/// A dialog of a floating window stays over it when that window takes the
+/// focus: a file chooser's "replace?" was left under the chooser, out of
+/// reach (Akusen 2026-12-14).
+#[test]
+fn a_dialog_stays_over_its_floating_window() {
+    // The focus where the keys put it: the pointer brought to the chooser's
+    // middle would otherwise hand it back to the dialog there.
+    let mut s = Stroma::start_config("[input]\nfocus-follows-mouse = false\n");
+    let c = s.client(&["--dialog", "--child", "--colour", "c06040"]);
+    c.wait_for("child", Duration::from_secs(5));
+    s.settle();
+    let all = s.windows();
+    assert_eq!(all.len(), 2);
+    let child = all.iter().find(|w| w.title.as_deref() == Some("Stroma test child")).expect("the dialog").id;
+    let main = all.iter().find(|w| w.id != child).unwrap().id;
+    assert!(all.iter().all(|w| w.floating), "{all:?}");
+    let here = |s: &Stroma| match s.ask(Request::Under(Some([960.0, 540.0]))) {
+        Reply::Under(l) => l.into_iter().find(|l| l.starts_with("window here")).unwrap_or_default(),
+        r => panic!("{r:?}"),
+    };
+    assert!(here(&s).starts_with(&format!("window here (`under`): {child} ")), "{}", here(&s));
+    // The chooser focused (a press on it, the pointer over it): its dialog
+    // still over it, what a press in the middle reaches.
+    s.act(Action::FocusWindow(main));
+    s.settle();
+    assert!(s.windows().iter().any(|w| w.id == main && w.focused), "{:#?}", s.windows());
+    assert!(here(&s).starts_with(&format!("window here (`under`): {child} ")), "{}", here(&s));
+}
+
 /// A dialog a rule racks is tiled beside its program's window, which makes
 /// room for it and has it back when it closes.
 #[test]

@@ -10,6 +10,7 @@
 //! The map, undo and tissues are all shown later; the
 //! model has them from the start so that showing them changes nothing here.
 
+mod dialogs;
 pub mod dwindle;
 mod geometry;
 mod hold;
@@ -232,6 +233,8 @@ pub struct Space {
     lifted: Option<hold::Lifted>,
     /// The band over a window its group's tabs take (tabs.rs).
     bands: HashMap<WindowId, f64>,
+    /// Dialogs, each with the window it belongs to (dialogs.rs).
+    dialogs: HashMap<WindowId, WindowId>,
 }
 
 impl Space {
@@ -702,6 +705,7 @@ impl Space {
 
     /// A window gone; the one beside it takes the focus.
     pub fn close(&mut self, w: WindowId) {
+        self.dialogs.remove(&w);
         if let Some(room) = self.floating_room(w) {
             let r = self.rooms.get_mut(&room).expect("found above");
             r.floating.retain(|(x, _)| *x != w);
@@ -840,6 +844,8 @@ impl Space {
             if let Some((m, i)) = self.room_home(room) {
                 self.monitors[m].active = i;
             }
+            // Its dialogs raised with it, over it.
+            self.dialogs_over();
             return;
         }
         let Some(place) = self.place(w) else { return };
@@ -1392,6 +1398,7 @@ impl Space {
             mon.active = active.and_then(|a| mon.rooms.iter().position(|r| *r == a)).unwrap_or(0);
         }
         self.tidy_pads();
+        self.dialogs_over();
         let mut used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
         used.extend(self.pads.rooms.iter().copied());
         self.rooms.retain(|id, _| used.contains(id));
