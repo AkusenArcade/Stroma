@@ -1009,6 +1009,17 @@ saved as a preset and applied to a room.
   it shrinks to a strip or turns transparent so the window can land anywhere
   below; a game's pointer grab taken away while it is open and given back.
 - Tabs and window groups, managed by Stroma so every shell has them.
+  Decided 2026-12-14 (Akusen): a group holds one place of a zone, one of
+  its windows shown at a time. Over it a **strip of capsules** (icon and
+  title), in the style of Bioma's tab component (the chosen one a
+  secondary pill on an outline-less track, moving as a drop would), drawn
+  by Stroma so it is there under any shell, in the colours the shell
+  gives it. Formed and dissolved three ways: a window **dragged onto the
+  middle** of another joins its group (the landing lit), dragged out by
+  its capsule leaves it; **keys** join the focused window to the group
+  beside it in a direction, take it out, and step to the next or previous
+  tab; a **rule** (`group = true` on an app-id) puts a program's new
+  windows in its open group.
 - Progress (2026-12-11): **zones and presets** (stroma-space's `zones`,
   crate::zones, stroma-config's `presets`). A room is whole or divided by a
   preset, a tree of splits (`columns`, `rows`) whose leaves are its zones:
@@ -1069,6 +1080,9 @@ The candidate killer feature.
 - **A room as a capture source**: Stroma renders a chosen room offscreen at
   its own resolution and offers it as a PipeWire stream, shown or not; with
   Stage and OBS Touch Control.
+  Decided 2026-12-14 (Akusen): offered through Stroma's own ScreenCast
+  portal, each room one more monitor in its chooser, so OBS takes it as it
+  takes any screen, with no plugin.
 
 ### 10. Measured against Umbriel, then optimised
 
@@ -1125,5 +1139,4 @@ pointer highlight, keys shown).
 
 - What Genoma's cut looks like (phase 0 decides it).
 - Changing the render GPU at runtime: cost to measure (phase 4).
-- How tabs are drawn when Bioma is absent (phase 7).
 - The repository's publication date and the AUR package (from phase 3).
