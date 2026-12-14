@@ -935,6 +935,55 @@ fn grim_captures_the_screen_and_a_region() {
     assert_eq!(part.get_pixel(20, 15).0, [0xc0, 0x60, 0x40]);
 }
 
+/// wl-screenrec through Stroma: it takes only a dmabuf (wlr-screencopy
+/// version 3), which the screen is drawn into on the GPU. A frame of the
+/// recording shows the window. Skipped without wl-screenrec or ffmpeg.
+#[test]
+fn wl_screenrec_records_the_screen_through_a_dmabuf() {
+    let has = |c: &str| Command::new(c).arg("-h").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
+    if !has("wl-screenrec") || !has("ffmpeg") {
+        eprintln!("no wl-screenrec or ffmpeg: skipped");
+        return;
+    }
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].place;
+    let video = s.dir.join("recording.mp4");
+    let rec = Command::new("wl-screenrec")
+        .arg("--no-cursor")
+        .arg("--filename")
+        .arg(&video)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("WAYLAND_DISPLAY", &s.display)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    // SIGINT is how a recording ends, its file finished.
+    Command::new("kill").args(["-INT", &rec.id().to_string()]).status().unwrap();
+    let out = rec.wait_with_output().unwrap();
+    assert!(out.status.success(), "wl-screenrec ({:?}): {}", out.status, String::from_utf8_lossy(&out.stderr));
+    let frame = s.dir.join("frame.png");
+    let o = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-sseof", "-0.5", "-i"])
+        .arg(&video)
+        .args(["-frames:v", "1"])
+        .arg(&frame)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&o.stderr));
+    let picture = image::open(&frame).unwrap().to_rgb8();
+    assert_eq!(picture.dimensions(), (1920, 1080));
+    // H.264 is lossy: the window's colour, near enough.
+    let p = picture.get_pixel((w[0] + 50.0) as u32, (w[1] + 50.0) as u32).0;
+    let near = |a: u8, e: u8| (i16::from(a) - i16::from(e)).abs() <= 10;
+    assert!(near(p[0], 0xc0) && near(p[1], 0x60) && near(p[2], 0x40), "the window in the recording: {p:?}");
+}
+
 #[test]
 fn gamma_ramps_tint_the_screen_while_their_client_lives() {
     let mut s = Stroma::start();

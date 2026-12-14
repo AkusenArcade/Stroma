@@ -4,6 +4,11 @@
 //! frame, so nothing of the session leaves through a capture. A program
 //! asks first (crate::permissions, `capture`): its frame is offered a
 //! buffer once it is allowed, and fails when it is not.
+//!
+//! A whole screen is offered a dmabuf too (version 3): a recorder
+//! (wl-screenrec) takes only that, and the frame is drawn straight into it
+//! on the GPU, nothing read back. A part of the screen stays in shared
+//! memory.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,7 +20,8 @@ use smithay::{
         },
         wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, protocol::wl_buffer::WlBuffer, protocol::wl_shm},
     },
-    wayland::shm::with_buffer_contents_mut,
+    backend::allocator::{Buffer, Fourcc},
+    wayland::{dmabuf::get_dmabuf, shm::with_buffer_contents_mut},
 };
 
 use crate::App;
@@ -27,6 +33,8 @@ pub struct FrameData {
     cursor: bool,
     /// The head captured, by its index when asked.
     head: usize,
+    /// All of the screen: a dmabuf is offered too.
+    whole: bool,
     copied: AtomicBool,
 }
 
@@ -42,13 +50,13 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for App {
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
     fn request(app: &mut App, client: &Client, _: &ZwlrScreencopyManagerV1, request: zwlr_screencopy_manager_v1::Request, _: &(), _: &DisplayHandle, data: &mut DataInit<'_, App>) {
-        let (frame, rect, cursor, output) = match request {
+        let (frame, rect, cursor, output, whole) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
                 // The panel's buffer, as it stands: a client turns it by
                 // the output's transform (grim does).
                 let (w, h) = app.heads[head].mode;
-                (frame, [0, 0, w, h], overlay_cursor != 0, head)
+                (frame, [0, 0, w, h], overlay_cursor != 0, head, true)
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
@@ -66,11 +74,11 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 // Inside the screen, whatever was asked.
                 let (x0, y0) = (x.clamp(0, w as i32) as u32, y.clamp(0, h as i32) as u32);
                 let (x1, y1) = ((x + width).clamp(0, w as i32) as u32, (y + height).clamp(0, h as i32) as u32);
-                (frame, [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)], overlay_cursor != 0, head)
+                (frame, [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)], overlay_cursor != 0, head, false)
             }
             _ => return,
         };
-        let frame = data.init(frame, FrameData { rect, cursor, head: output, copied: AtomicBool::new(false) });
+        let frame = data.init(frame, FrameData { rect, cursor, head: output, whole, copied: AtomicBool::new(false) });
         if rect[2] == 0 || rect[3] == 0 {
             frame.failed();
             return;
@@ -92,6 +100,9 @@ pub fn offer(frame: &ZwlrScreencopyFrameV1) {
     let rect = data.rect;
     frame.buffer(wl_shm::Format::Xrgb8888, rect[2], rect[3], rect[2] * 4);
     if frame.version() >= 3 {
+        if data.whole {
+            frame.linux_dmabuf(Fourcc::Xrgb8888 as u32, rect[2], rect[3]);
+        }
         frame.buffer_done();
     }
 }
@@ -107,7 +118,12 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
             frame.post_error(zwlr_screencopy_frame_v1::Error::AlreadyUsed, "this frame was copied already");
             return;
         }
-        match app.copy_screen(&buffer, data.head, data.rect, data.cursor) {
+        let copied = if get_dmabuf(&buffer).is_ok() {
+            app.draw_screen_into(&buffer, data.head, data.rect, data.whole, data.cursor)
+        } else {
+            app.copy_screen(&buffer, data.head, data.rect, data.cursor)
+        };
+        match copied {
             Ok(()) => {
                 frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                 if damage {
@@ -125,17 +141,43 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
 }
 
 impl App {
-    /// The screen drawn now, its `rect` written into a client's buffer as
-    /// XRGB (BGRX bytes).
-    fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
-        let head = head.min(self.heads.len() - 1);
-        let (w, h) = self.heads[head].mode;
+    /// The screen as it stands now, to be drawn at the panel's size.
+    fn screen_now(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         self.lay_out_windows();
         self.scene.begin_parts();
         let mut list = self.composed(head, cursor);
         list.turn = self.heads[head].turn();
         self.scene.end_parts();
-        let _ = h;
+        list
+    }
+
+    /// The whole screen drawn now straight into a client's dmabuf, and
+    /// waited for: the client reads it once told the frame is ready.
+    fn draw_screen_into(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], whole: bool, cursor: bool) -> Result<(), String> {
+        let head = head.min(self.heads.len() - 1);
+        let (w, h) = self.heads[head].mode;
+        let d = get_dmabuf(buffer).map_err(|_| "not a dmabuf")?;
+        if !whole {
+            return Err("a dmabuf for a part of the screen, offered shared memory only".into());
+        }
+        if d.width() != w || d.height() != h || rect != [0, 0, w, h] {
+            return Err(format!("a {}×{} dmabuf for a {w}×{h} screen", d.width(), d.height()));
+        }
+        let code = d.format().code;
+        if code != Fourcc::Xrgb8888 && code != Fourcc::Argb8888 {
+            return Err(format!("a {code:?} dmabuf, not XRGB"));
+        }
+        let target = crate::backend::tty::external(d)?;
+        let list = self.screen_now(head, cursor);
+        self.renderer.draw_into(target, list).map(|_| ())
+    }
+
+    /// The screen drawn now, its `rect` written into a client's buffer as
+    /// XRGB (BGRX bytes).
+    fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
+        let head = head.min(self.heads.len() - 1);
+        let (w, h) = self.heads[head].mode;
+        let list = self.screen_now(head, cursor);
         let rgba = self.renderer.snapshot(w, h, list)?;
         with_buffer_contents_mut(buffer, |ptr, len, b| {
             let [rx, ry, rw, rh] = rect;
