@@ -18,6 +18,7 @@ mod pads;
 pub mod reference;
 pub mod scrolling;
 mod slide;
+mod tabs;
 mod zones;
 
 use std::collections::HashMap;
@@ -222,6 +223,8 @@ pub struct Space {
     racked: HashMap<WindowId, WindowId>,
     /// A window being moved by hand (hold.rs).
     lifted: Option<hold::Lifted>,
+    /// The band over a window its group's tabs take (tabs.rs).
+    bands: HashMap<WindowId, f64>,
 }
 
 impl Space {
@@ -436,6 +439,16 @@ impl Space {
                 }
                 for zone in &room.zones {
                     out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, if self.settings.centre_single { Single::Centre } else { Single::AsIs }).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None, thumb: None }));
+                }
+            }
+        }
+        // A group's window under its tabs' band, unless fullscreen.
+        if !self.bands.is_empty() {
+            for p in &mut out {
+                if let Some(b) = self.bands.get(&p.window).filter(|_| !self.fullscreen.contains(&p.window)) {
+                    let b = b.min(p.rect.h - 1.0).max(0.0);
+                    p.rect.y += b;
+                    p.rect.h -= b;
                 }
             }
         }

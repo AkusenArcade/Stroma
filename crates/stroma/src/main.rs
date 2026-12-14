@@ -57,6 +57,7 @@ mod soften;
 mod surfaces;
 mod touch;
 mod sync;
+mod tabs;
 mod watch;
 mod window;
 mod workspaces;

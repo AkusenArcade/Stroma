@@ -5474,3 +5474,99 @@ fn a_reference_thumbnail_grows_under_the_pointer_and_is_chosen_by_a_press() {
     assert_eq!(s.focused(), Some(b));
     assert!(s.place(b)[0] < 400.0, "in the main zone: {:?}", s.place(b));
 }
+
+// Tabs and groups (crate::tabs).
+
+/// A group by keys: the window joins its neighbour's group and shows in
+/// its place under a strip of tabs; the keys and a press on a tab change
+/// the one shown; ungrouped, it is a window of its own again.
+#[test]
+fn a_group_of_tabs_shows_one_window_under_its_strip() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start();
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    let alone = s.place(a);
+    s.act(Action::FocusWindow(b));
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    // One place, b in it, under the band its tabs take.
+    let ids: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    assert_eq!(ids, vec![b], "{}", s.log());
+    let p = s.place(b);
+    // One column left, centred; its window under the band.
+    assert!((p[1] - alone[1] - 34.0).abs() < 1.0 && (p[3] - (alone[3] - 34.0)).abs() < 1.0, "{alone:?} {p:?}");
+    let middle = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    assert_eq!(s.pixel(middle.0, middle.1), BLUE);
+    // The next tab: a, in the same place, with the focus.
+    s.act(Action::Tab(1));
+    s.settle();
+    assert_eq!(s.focused(), Some(a));
+    assert_eq!(s.place(a), p);
+    assert_eq!(s.pixel(middle.0, middle.1), ORANGE);
+    // A press on b's tab (the second half of the strip) shows it again.
+    let tab = (p[0] + p[2] * 0.75, p[1] - 34.0 + 14.0);
+    s.input(Input::Motion { x: tab.0, y: tab.1 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(b), "{}", s.log());
+    assert_eq!(s.pixel(middle.0, middle.1), BLUE);
+    // Out of the group: two windows, no band.
+    s.act(Action::Ungroup);
+    s.settle();
+    assert_eq!(s.windows().len(), 2);
+    assert!((s.place(a)[1] - alone[1]).abs() < 1.0, "the band went with the group");
+    assert_ne!(s.place(a)[0], s.place(b)[0]);
+}
+
+/// A window moved by hand onto another's middle joins its group; the one
+/// shown closing gives its place to the next tab, and a group of one is
+/// none.
+#[test]
+fn a_window_dragged_onto_another_joins_its_group() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start();
+    let a = s.window();
+    let b = s.window();
+    let (pa, pb) = (s.place(a), s.place(b));
+    let from = (pb[0] + pb[2] / 2.0, pb[1] + pb[3] / 2.0);
+    let to = (pa[0] + pa[2] / 2.0, pa[1] + pa[3] / 2.0);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 + (to.1 - from.1) * f64::from(i) / 10.0 });
+    }
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let ids: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    assert_eq!(ids, vec![b], "joined:\n{}", s.log());
+    let shown = s.place(b);
+    // b closes: a takes its place, the band gone with the group.
+    s.act(Action::CloseWindow(Some(b)));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.windows().iter().all(|w| w.id != a) {
+        assert!(Instant::now() < until, "{}", s.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.settle();
+    assert_eq!(s.windows().len(), 1);
+    assert!((s.place(a)[1] - (shown[1] - 34.0)).abs() < 1.0, "{:?} {:?}", s.place(a), shown);
+}
+
+/// A rule's `group = true`: the program's second window opens as a tab of
+/// its first.
+#[test]
+fn a_rule_groups_a_programs_windows() {
+    let mut s = Stroma::start_config("[[rule]]\napp-id = \"^grouped$\"\ngroup = true\n");
+    s.client(&["--app-id", "grouped"]);
+    s.settle();
+    s.client(&["--app-id", "grouped"]);
+    s.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    assert_eq!(s.windows().len(), 1, "{}", s.log());
+}

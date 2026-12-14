@@ -53,6 +53,11 @@ pub const PICKABLE: &[&str] = &[
     "join-column 1",
     "leave-column -1",
     "leave-column 1",
+    "group-with -1",
+    "group-with 1",
+    "ungroup",
+    "tab -1",
+    "tab 1",
     "switch-room -1",
     "switch-room 1",
     "send-to-room -1",
@@ -141,6 +146,13 @@ pub enum Action {
     JoinColumn(i32),
     /// The focused window out of its column, into one of its own beside it.
     LeaveColumn(i32),
+    /// The focused window into the group of tabs of the window beside it
+    /// (-1 before, 1 after, along the room), made a group if it was none.
+    GroupWith(i32),
+    /// The focused window out of its group, a window of its own beside it.
+    Ungroup,
+    /// The tab so many places along in the focused window's group.
+    Tab(i32),
     /// The focused column as wide as the screen, or back to its width.
     ToggleMaximized,
     /// The focused column to the next width: 1/4, 1/3, 1/2, 2/3 of the
@@ -215,6 +227,9 @@ impl Action {
             Action::MoveRow(_) => "move-row",
             Action::JoinColumn(_) => "join-column",
             Action::LeaveColumn(_) => "leave-column",
+            Action::GroupWith(_) => "group-with",
+            Action::Ungroup => "ungroup",
+            Action::Tab(_) => "tab",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
             Action::ZoomOverview(_) => "zoom-overview",
@@ -249,6 +264,8 @@ impl fmt::Display for Action {
             | Action::MoveRow(n)
             | Action::JoinColumn(n)
             | Action::LeaveColumn(n)
+            | Action::GroupWith(n)
+            | Action::Tab(n)
             | Action::ResizeColumn(n)
             | Action::FocusMonitor(n)
             | Action::SendToMonitor(n)
@@ -324,6 +341,9 @@ impl FromStr for Action {
             "move-row" => Ok(Action::MoveRow(by()?)),
             "join-column" => Ok(Action::JoinColumn(side()?)),
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
+            "group-with" => Ok(Action::GroupWith(side()?)),
+            "ungroup" => none(Action::Ungroup),
+            "tab" => Ok(Action::Tab(by()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
             "zoom-overview" => Ok(Action::ZoomOverview(by()?)),
@@ -761,6 +781,9 @@ mod tests {
             Action::MoveRow(1),
             Action::JoinColumn(-1),
             Action::LeaveColumn(1),
+            Action::GroupWith(-1),
+            Action::Ungroup,
+            Action::Tab(2),
             Action::ToggleMaximized,
             Action::CycleWidth,
             Action::ResizeColumn(-10),

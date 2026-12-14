@@ -49,6 +49,16 @@ impl Log {
         self.recorded
     }
 
+    /// What was said of `old` said of `new`: a tab took its place.
+    pub(crate) fn rename(&mut self, old: crate::WindowId, new: crate::WindowId) {
+        for change in self.done.iter_mut().flatten() {
+            match change {
+                Change::Moved { window, .. } | Change::Resized { window, .. } if *window == old => *window = new,
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Vec<Change>> {
         self.recorded += 1;
         self.done.pop()

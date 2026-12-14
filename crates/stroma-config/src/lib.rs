@@ -140,6 +140,10 @@ pub struct Rule {
     /// a rack beside its program's windows instead of floating.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rack: Option<bool>,
+    /// A new window of the program goes into the group of tabs of one of
+    /// its windows already open in the room, as a tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<bool>,
     /// Opened fullscreen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fullscreen: Option<bool>,
@@ -1130,6 +1134,10 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+Down" = "move-row 1"
 "Mod+BracketLeft" = "join-column -1"
 "Mod+BracketRight" = "leave-column 1"
+"Mod+G" = "group-with 1"
+"Mod+Shift+G" = "ungroup"
+"Mod+Comma" = "tab -1"
+"Mod+Period" = "tab 1"
 "Mod+C" = "center-column"
 
 "Mod+F" = "toggle-maximized"

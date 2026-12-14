@@ -124,6 +124,18 @@ impl App {
             }
         }
         let over_pad = over_pad && !self.space.pad_peeking();
+        // Over another window's middle: let go, it joins that window's
+        // group of tabs (crate::tabs); the placeholder lights that window.
+        let moved = self.moving.as_ref().map(|m| m.window);
+        if !over_pad && let Some((target, r)) = moved.and_then(|id| self.join_target(id, p)) {
+            self.tabs.joining = Some(target);
+            self.arrange();
+            let o = self.heads[head].origin;
+            let at = (o.0 + (r.x - view.x) as f32, o.1 + (r.y - view.y) as f32, r.w as f32, r.h as f32);
+            self.place_holder(Some(at), Some(self.motion.moving));
+            return;
+        }
+        self.tabs.joining = None;
         let room = if over_pad { self.space.pad() } else { self.space.active_room(monitor) };
         if let Some(room) = room {
             self.space.hold_over(room, p);
@@ -135,16 +147,21 @@ impl App {
     /// its size from where it was drawn.
     pub(crate) fn move_end(&mut self) {
         let Some(m) = self.moving.take() else { return };
+        let join = self.tabs.joining.take();
         self.land(m.window, Some(&m));
         self.space.drop_lifted();
         self.space.set_pad_peek(false);
         self.lifted_look(m.window, false);
         self.arrange();
+        if let Some(target) = join {
+            self.tab_join(m.window, target);
+        }
     }
 
     /// Escape: put back where it was.
     pub(crate) fn move_cancel(&mut self) {
         let Some(m) = self.moving.take() else { return };
+        self.tabs.joining = None;
         self.land(m.window, Some(&m));
         self.space.cancel_lifted();
         self.space.set_pad_peek(false);

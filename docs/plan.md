@@ -1061,7 +1061,19 @@ saved as a preset and applied to a room.
     press let go where it was brings it into the main zone. Not in the
     room-layout cycle: a whole room of thumbnails is no way to work. Not yet
     drawn in the overview (hidden there).
-  - Left: tabs and groups.
+  - **Tabs and groups** (2026-12-14, crate::tabs, stroma-space's `tabs`):
+    a group's shown window stands in its place (`stand_in`), the others kept
+    out of the space, so every layout, zone and move takes a group as one
+    window; over it a band of 34 units holds the strip (a track of 28,
+    outline-less, in the shell's background; the chosen tab a pill of the
+    primary on the windows' spring; titles in the expressive face). Formed
+    by `group-with -1|1` (Mod+G), a window moved by hand let go over
+    another's middle (that window lit by the placeholder), or a rule's
+    `group = true`; `tab -1|1` (Mod+Comma, Mod+Period) and a press on a tab
+    change the one shown; `ungroup` (Mod+Shift+G) or a tab dragged away
+    from the strip takes a window out. The shown one closing gives its place
+    to the next; a group of one is none. Hidden tabs are not in `windows`.
+    Not yet: the strip in the overview, icons in the tabs.
 
 ### 8. The map — 4 weeks
 

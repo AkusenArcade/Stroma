@@ -309,6 +309,8 @@ pub struct App {
     /// Reference zones' thumbnails growing under the pointer
     /// (crate::reference).
     pub(crate) references: crate::reference::References,
+    /// Groups of windows shown as tabs (crate::tabs).
+    pub(crate) tabs: crate::tabs::Tabs,
     pub(crate) faint: Option<WindowId>,
     /// Windows on their way into a hidden scratchpad, drawn whole until
     /// then.
@@ -454,6 +456,7 @@ impl App {
             dividers: Vec::new(),
             zones: Default::default(),
             references: Default::default(),
+            tabs: Default::default(),
             faint: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
@@ -871,6 +874,9 @@ impl App {
             width = width.or(r.width);
             rack = rack.or(r.rack);
             fullscreen = fullscreen.or(r.fullscreen);
+            if r.group == Some(true) {
+                self.tabs.wanting.insert(id);
+            }
         }
         // A window of a program started again with the session: where its
         // window was, over what the rules say.
@@ -1245,6 +1251,7 @@ impl App {
         self.window_cast_gone(id);
         self.unlist_window(surface);
         self.opening.remove(&id);
+        self.tab_gone(id);
         self.space.close(id);
         if !w.mapped {
             // Already left, at its unmapping, or never shown.
@@ -1279,6 +1286,7 @@ impl App {
         w.fullscreen = false;
         self.unlist_window(root);
         self.opening.remove(&id);
+        self.tab_gone(id);
         self.space.close(id);
         self.leave(old, &parts, &images, &pictures);
         self.order();
@@ -1343,6 +1351,8 @@ impl App {
         all.extend(self.divider_nodes());
         all.extend(self.holder.map(|f| f.node));
         all.extend(ids.iter().filter(|id| !self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
+        // Groups' strips of tabs over the tiles (crate::tabs).
+        all.extend(self.tab_nodes());
         all.push(self.pad_plate);
         all.extend(ids.iter().filter(|id| self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
@@ -1457,6 +1467,8 @@ impl App {
             // A window that opens is where the keys go.
             self.layer_keys = None;
             self.focus_keyboard();
+            // A rule's group takes it now it shows (crate::tabs).
+            self.tab_wanted(id);
         }
         self.backend.redraw();
     }
@@ -1601,6 +1613,7 @@ impl App {
         }
         let lines: Vec<_> = views.iter().map(|&(m, view, origin, _)| (m, view, origin)).collect();
         self.place_dividers(&lines, timing);
+        self.place_tabs(&lines, timing);
         let jumps = std::mem::take(&mut self.pad_jumps);
         self.place_pad_plate(if jumps { None } else { timing });
         self.order();
@@ -2183,6 +2196,7 @@ impl App {
                 }
                 Some(_) => {}
                 None if button == BTN_LEFT && self.thumb_pressed(x, y) => {}
+                None if button == BTN_LEFT && self.tab_pressed(x, y) => {}
                 None => {
                     if let Some((id, _)) = self.under(x, y) {
                         self.space.focus(id);
@@ -2206,6 +2220,7 @@ impl App {
         }
         if !pressed && button == BTN_LEFT {
             self.thumb_released(x, y);
+            self.tab_released(x, y);
         }
         // A window pressed and let go where it was is chosen.
         if !pressed
@@ -2380,6 +2395,9 @@ impl App {
                 | Action::MoveRow(_)
                 | Action::JoinColumn(_)
                 | Action::LeaveColumn(_)
+                | Action::GroupWith(_)
+                | Action::Ungroup
+                | Action::Tab(_)
                 | Action::GoToRoom(_)
                 | Action::TakeToRoom(_)
                 | Action::FocusMonitor(_)
@@ -2489,6 +2507,13 @@ impl App {
             Action::MoveRow(by) => self.space.move_row(by as isize),
             Action::JoinColumn(side) => self.space.join_column(side as isize),
             Action::LeaveColumn(side) => self.space.leave_column(side as isize),
+            Action::GroupWith(side) => self.group_with(side),
+            Action::Ungroup => {
+                if let Some(f) = self.space.focused() {
+                    self.tab_leave(f);
+                }
+            }
+            Action::Tab(by) => self.tab_step(by),
             Action::ToggleMaximized => self.space.toggle_maximized(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::ZoomOverview(by) => self.zoom_overview(by),
@@ -3136,7 +3161,7 @@ impl App {
         // Its windows' popups over every window, under the top layers.
         let moved = self.moving.as_ref().map(|m| m.window);
         let thumbs = self.thumb_windows();
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && Some(**id) != moved && !thumbs.contains(id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && Some(**id) != moved && !thumbs.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);
