@@ -1233,6 +1233,9 @@ pub fn default_path() -> PathBuf {
 pub struct Loaded {
     pub config: Config,
     pub files: Vec<PathBuf>,
+    /// Stroma's own keys under the files' binds: false when a file says
+    /// `own-keys = false`.
+    pub own_keys: bool,
 }
 
 /// How a file's text is had: from the disk, or (to check a change before it
@@ -1254,17 +1257,26 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     let mut files = Vec::new();
     let mut table = read(path, 0, &mut files, reader)?;
     same_monitors_joined(&mut table);
+    // `own-keys = false`: the files' binds alone, none of Stroma's own. A
+    // login screen's compositor, where no key may start a program or
+    // leave, says it (Bioma's greeter).
+    let own_keys = match table.remove("own-keys") {
+        None => true,
+        Some(Value::Boolean(b)) => b,
+        Some(_) => return Err("`own-keys` is true or false".into()),
+    };
+    let keys = |theirs: Table| if own_keys { with_own_keys(theirs) } else { theirs.into_iter().filter(|(_, v)| v.as_str() != Some(UNBOUND)).collect() };
     // Stroma's own keys under what the files bind (one that is not a
     // table is left for the reading to refuse).
     match table.remove("keybinds") {
         Some(Value::Table(theirs)) => {
-            table.insert("keybinds".into(), Value::Table(with_own_keys(theirs)));
+            table.insert("keybinds".into(), Value::Table(keys(theirs)));
         }
         Some(v) => {
             table.insert("keybinds".into(), v);
         }
         None => {
-            table.insert("keybinds".into(), Value::Table(with_own_keys(Table::new())));
+            table.insert("keybinds".into(), Value::Table(keys(Table::new())));
         }
     }
     let mut config = Config::deserialize(table).map_err(|e| e.to_string().trim().to_owned())?;
@@ -1306,7 +1318,7 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
             return Err(format!("rule {}: no room `{}` is declared", n + 1, r.room.as_deref().unwrap_or_default()));
         }
     }
-    Ok(Loaded { config, files })
+    Ok(Loaded { config, files, own_keys })
 }
 
 /// The `[[monitor]]` entries of one name made one, key by key, the later

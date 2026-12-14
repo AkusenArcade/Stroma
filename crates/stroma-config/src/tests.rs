@@ -258,6 +258,24 @@ fn stromas_own_keys_lie_under_a_files() {
 }
 
 #[test]
+fn own_keys_false_leaves_the_files_binds_alone() {
+    let d = Dir::new("own-keys");
+    let p = d.write("config.toml", "own-keys = false\n\n[keybinds]\n\"Mod+L\" = \"quit\"\n\"Mod+T\" = \"none\"\n");
+    let loaded = load(&p).unwrap();
+    assert!(!loaded.own_keys);
+    let actions: Vec<_> = loaded.config.keybinds.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(actions, vec![Action::Quit]);
+    let list = edit::binds(&p).unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    // No keys at all: a login screen's.
+    let p = d.write("config.toml", "own-keys = false\n");
+    assert!(load(&p).unwrap().config.keybinds.is_empty());
+    assert!(edit::binds(&p).unwrap().is_empty());
+    let p = d.write("config.toml", "own-keys = \"no\"\n");
+    assert!(load(&p).is_err());
+}
+
+#[test]
 fn a_bind_may_run_while_locked() {
     let d = Dir::new("locked");
     let p = d.write("config.toml", "[keybinds]\n\"XF86AudioMute\" = { action = \"spawn mute\", when-locked = true } # Mute\n\"Mod+T\" = \"spawn t\"\n");

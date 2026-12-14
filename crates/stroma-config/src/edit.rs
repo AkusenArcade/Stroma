@@ -294,7 +294,9 @@ pub fn binds(main: &Path) -> Result<Vec<BindLine>, String> {
             });
         }
     }
-    let own = own_keys().into_iter().filter(|(c, _)| !theirs.iter().any(|t| same_chord(c, t)));
+    // None of Stroma's own where a file says `own-keys = false`.
+    let wanted = crate::load(main).map_or(true, |l| l.own_keys);
+    let own = own_keys().into_iter().filter(|(c, _)| wanted && !theirs.iter().any(|t| same_chord(c, t)));
     let own: Vec<BindLine> = own.map(|(chord, action)| BindLine { file: String::new(), chord, action, title: None }).collect();
     Ok(own.into_iter().chain(out).collect())
 }

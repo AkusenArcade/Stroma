@@ -100,6 +100,10 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+Escape | free the pointer from a game |
 | Mod+Shift+E | quit |
 
+`own-keys = false` at the top of the configuration leaves the files' binds
+alone, none of Stroma's own: what a login screen's compositor needs, where
+no key may start a program (Bioma's greeter runs Stroma so).
+
 ## Documents
 
 - `CHANGELOG.md`: what each release changed.
