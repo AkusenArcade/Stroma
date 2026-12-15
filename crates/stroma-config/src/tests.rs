@@ -440,3 +440,13 @@ fn a_wrong_file_gives_the_defaults_and_why() {
     assert_eq!(keeper.config().layout.column, Config::default().layout.column);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_monitors_icc_profile_is_a_file_in_the_home_folder() {
+    let d = Dir::new("icc");
+    let p = d.write("config.toml", "[[monitor]]\nname = \"DP-1\"\nicc = \"~/.local/share/icc/desk.icc\"\n[[monitor]]\nname = \"DP-2\"\nicc = \"\"\n");
+    let c = load(&p).unwrap().config;
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    assert_eq!(c.monitors[0].icc_path().unwrap(), home.join(".local/share/icc/desk.icc"));
+    assert_eq!(c.monitors[1].icc_path(), None);
+}

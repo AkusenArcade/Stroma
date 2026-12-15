@@ -7,6 +7,16 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **ICC profiles.** `icc = "~/.local/share/icc/desk.icc"` in a
+  `[[monitor]]`: everything shown on that monitor goes through its profile,
+  with the calibration a probe left in it, so colours are the same on two
+  different monitors and as a program meant them. It is followed as the
+  configuration is saved, and `stroma msg monitors` says the profile's name,
+  or why the file is none. It is for SDR: while the monitor is in HDR it is
+  not applied. With a profile a fullscreen game is drawn through it, not
+  shown straight (direct scanout).
+- A picture in Display P3, or another SDR space wider than sRGB, keeps its
+  white: it came out dimmer.
 - An X11 program's window no longer stays unseen, its place held and empty
   (Spotify): it did when its first picture reached Stroma before X11 had
   said whose it was.

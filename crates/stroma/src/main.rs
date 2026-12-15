@@ -31,6 +31,7 @@ mod gamma;
 mod gestures;
 mod glass;
 mod heads;
+mod icc;
 mod layers;
 mod lock;
 mod moving;

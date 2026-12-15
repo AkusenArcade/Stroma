@@ -4449,6 +4449,70 @@ fn direct_scanout_is_chosen_from_the_frame() {
     }
 }
 
+/// A monitor's ICC profile is read when the configuration is: its name is
+/// told, a file that is no profile is said, and none named is none.
+#[test]
+fn a_monitors_icc_profile_is_read_and_said() {
+    // sRGB's primaries, gamma 2.2: the least a profile holds.
+    let profile = |name: &str| {
+        let mut tags: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+        let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+        for (tag, xyz) in [(b"rXYZ", [0.4361, 0.2225, 0.0139]), (b"gXYZ", [0.3851, 0.7169, 0.0971]), (b"bXYZ", [0.1431, 0.0606, 0.7139]), (b"wtpt", [0.9642, 1.0, 0.8249])] {
+            let mut t = b"XYZ \0\0\0\0".to_vec();
+            xyz.iter().for_each(|v| t.extend(fixed(*v)));
+            tags.push((*tag, t));
+        }
+        for tag in [b"rTRC", b"gTRC", b"bTRC"] {
+            tags.push((*tag, b"curv\0\0\0\0\0\0\0\x01\x02\x33\0\0".to_vec()));
+        }
+        let mut desc = b"desc\0\0\0\0".to_vec();
+        desc.extend((name.len() as u32 + 1).to_be_bytes());
+        desc.extend(name.as_bytes());
+        desc.resize(desc.len() + 1 + 4 + 4 + 2 + 1 + 67, 0);
+        desc.resize(desc.len().next_multiple_of(4), 0);
+        tags.push((*b"desc", desc));
+        let mut out = vec![0u8; 128];
+        out[8..10].copy_from_slice(&[2, 0x40]);
+        out[12..24].copy_from_slice(b"mntrRGB XYZ ");
+        out[36..40].copy_from_slice(b"acsp");
+        out[68..80].copy_from_slice(&[fixed(0.9642), fixed(1.0), fixed(0.8249)].concat());
+        out.extend((tags.len() as u32).to_be_bytes());
+        let mut at = 132 + tags.len() * 12;
+        for (tag, t) in &tags {
+            out.extend(tag);
+            out.extend((at as u32).to_be_bytes());
+            out.extend((t.len() as u32).to_be_bytes());
+            at += t.len();
+        }
+        tags.iter().for_each(|(_, t)| out.extend(t));
+        let len = out.len() as u32;
+        out[..4].copy_from_slice(&len.to_be_bytes());
+        out
+    };
+    let s = Stroma::start();
+    let file = s.dir.join("desk.icc");
+    let said = |s: &Stroma| s.monitors()[0].clone();
+    let config = |s: &Stroma, icc: &str| std::fs::write(s.dir.join("config.toml"), format!("[[monitor]]\nname = \"STROMA-1\"\n{icc}")).unwrap();
+    let until = |s: &Stroma, what: &str, held: &dyn Fn(&stroma_ipc::Monitor) -> bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !held(&said(s)) {
+            assert!(Instant::now() < end, "{what}: {:?}\n{}", said(s), s.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!((said(&s).icc, said(&s).icc_error), (None, None));
+    std::fs::write(&file, profile("Desk, D65")).unwrap();
+    config(&s, &format!("icc = {file:?}\n"));
+    until(&s, "the profile read", &|m| m.icc.as_deref() == Some("Desk, D65") && m.icc_error.is_none());
+    std::fs::write(&file, "not one at all").unwrap();
+    config(&s, &format!("icc = {file:?}\n\n"));
+    until(&s, "the file said to be none", &|m| m.icc.is_none() && m.icc_error.as_deref() == Some("not an ICC profile"));
+    config(&s, "icc = \"/nowhere/desk.icc\"\n");
+    until(&s, "the file missing", &|m| m.icc_error.as_deref().is_some_and(|e| e.contains("No such file")));
+    config(&s, "");
+    until(&s, "none again", &|m| m.icc.is_none() && m.icc_error.is_none());
+}
+
 /// A client asking what its screen is (color-management-v1's
 /// `get_information`, which a terminal does as it opens) is told, and
 /// Stroma lives on: `done` sent inside that request panicked

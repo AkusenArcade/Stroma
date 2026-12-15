@@ -871,7 +871,19 @@ screen does without a tone-mapping pass of their own.
   monitors` says "direct" or why not while a window is fullscreen.
   Headless tests the choice (`direct_scanout_is_chosen_from_the_frame`);
   the KMS flip only on his machine.
-  Not yet: ICC, GPUs; tearing (Smithay 0.7 has no `tearing-control`).
+  Not yet: GPUs; tearing (Smithay 0.7 has no `tearing-control`).
+- 2026-12-15: **ICC profiles per monitor** (crate::icc; genoma-render's
+  icc.rs): `[[monitor]] icc`. The frame is drawn in half floats as for HDR,
+  and a last pass takes it to the panel's colours: a matrix and a curve a
+  channel, or BT.2020 through a 65-node cube for a table profile, then the
+  `vcgt` calibration; relative colorimetric, black point compensated;
+  content decoded with `sdr-transfer` (gamma 2.2 unless set); dithered,
+  the buffers staying 8-bit. The cursor plane's pixels go through it too.
+  Captures are drawn without it, so a screenshot is sRGB. Checked against
+  Little CMS: curves within 0.1 of a step of 255, tables within 3. Not in
+  HDR, and no direct scanout with one. Bioma's MONITORS page imports the
+  file. Not yet: a client's own ICC descriptions (`color-management-v1`'s
+  ICC creator is refused); the panel's primaries told to programs.
 
 ### 5. Bioma's look on windows — 3 weeks
 

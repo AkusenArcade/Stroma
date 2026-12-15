@@ -108,6 +108,8 @@ pub struct Head {
     /// `HDR_OFF_AFTER`), with a timer set to look again.
     hdr_since: Option<std::time::Instant>,
     hdr_waking: bool,
+    /// Its ICC profile, as its config names it (crate::icc).
+    pub icc: crate::icc::Asked,
     /// Its last frame shown straight from a client's buffer ("direct"), or
     /// why not (crate::scanout): told by `stroma msg monitors`.
     pub scanout: Option<String>,
@@ -398,6 +400,7 @@ impl App {
             hdr_asked: None,
             hdr_since: None,
             hdr_waking: false,
+            icc: Default::default(),
             scanout: None,
             zoom: crate::zoom::Zoom::default(),
             drift: 0.0,
@@ -584,6 +587,7 @@ impl App {
             }
         }
         self.apply_hdr();
+        self.apply_icc();
     }
 
     /// Each head's HDR as its monitor's config says: off, on, or on while

@@ -72,6 +72,16 @@ impl Backend {
         }
     }
 
+    /// A monitor's ICC profile (None: none), and whether what is drawn is
+    /// decoded with the piecewise sRGB curve: applied to its frames while
+    /// it is in SDR. A headless or nested screen is nobody's monitor: its
+    /// frames are drawn as they are.
+    pub fn want_profile(&mut self, name: &str, asked: Option<(std::sync::Arc<genoma_render::Profile>, bool)>) {
+        if let Backend::Tty(t) = self {
+            t.want_profile(name, asked);
+        }
+    }
+
     /// A frame is wanted: drawn when the backend can take it.
     pub fn redraw(&mut self) {
         match self {

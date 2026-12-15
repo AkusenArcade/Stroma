@@ -136,6 +136,9 @@ impl App {
         let described = self.colour.current.get(&surface);
         match self.backend.hdr_of(&name) {
             None => {
+                if matches!(self.heads[head].icc.read, Some(Ok(_))) {
+                    return Err("the screen has an ICC profile".into());
+                }
                 if described.is_some_and(|d| !matches!(d.tf, Tf::Srgb | Tf::Gamma22) || d.primaries != SRGB) {
                     return Err("its colour is not the screen's (SDR)".into());
                 }

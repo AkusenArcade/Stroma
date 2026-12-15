@@ -3035,6 +3035,8 @@ impl App {
                         active_room: self.space.active_room(m.id).map_or(0, |r| r.0),
                         frames: self.heads.iter().find(|h| h.monitor == m.id).map_or(0, |h| h.frames),
                         hdr: self.backend.hdr_of(&m.name).map(|(white, _)| white),
+                        icc: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| Some(h.icc.read.as_ref()?.as_ref().ok()?.name.clone())),
+                        icc_error: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| h.icc.read.as_ref()?.as_ref().err().cloned()),
                         scanout: self.heads.iter().position(|h| h.monitor == m.id).filter(|i| self.fullscreen_on(*i)).and_then(|i| self.heads[i].scanout.clone()),
                     })
                     .collect(),

@@ -509,13 +509,19 @@ impl Fit {
 impl Background {
     /// The picture's path, `~` and `$HOME` read as the home folder.
     pub fn image_path(&self) -> Option<PathBuf> {
-        let i = self.image.as_deref()?.trim();
-        if i.is_empty() {
-            return None;
-        }
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        Some(if let Some(rest) = i.strip_prefix("~/").or_else(|| i.strip_prefix("$HOME/")) { home.join(rest) } else { PathBuf::from(i) })
+        at_home(self.image.as_deref()?)
     }
+}
+
+/// A file as the config names it, `~` and `$HOME` read as the home folder;
+/// None for an empty name.
+fn at_home(text: &str) -> Option<PathBuf> {
+    let i = text.trim();
+    if i.is_empty() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    Some(if let Some(rest) = i.strip_prefix("~/").or_else(|| i.strip_prefix("$HOME/")) { home.join(rest) } else { PathBuf::from(i) })
 }
 
 /// `#rrggbb` (or `#rrggbbaa`) as four values from 0 to 1, sRGB as written.
@@ -854,11 +860,18 @@ pub struct MonitorConfig {
     /// 203 (ITU-R BT.2408) when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdr_white: Option<f64>,
-    /// In HDR, the curve SDR content is decoded with: `"gamma22"` (its
+    /// In HDR, or through an ICC profile, the curve SDR content is decoded with: `"gamma22"` (its
     /// look on an SDR monitor; the default) or `"srgb"` (the piecewise
     /// curve, lighter shadows), as Umbriel's `sdr_transfer`.
     #[serde(default, skip_serializing_if = "SdrTransfer::is_gamma22")]
     pub sdr_transfer: SdrTransfer,
+    /// Its ICC profile (`.icc`, `.icm`), as made with a probe or given by
+    /// its maker: in SDR everything is shown in the monitor's own colours
+    /// through it, with the calibration it carries. `~` is the home folder.
+    /// Content is decoded as `sdr_transfer` says. While the monitor is in
+    /// HDR it is not applied; with one, no window is shown straight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icc: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -940,6 +953,11 @@ impl MonitorConfig {
     /// one that is not).
     pub fn mode_asked(&self) -> Option<ModeAsked> {
         self.mode.as_deref().and_then(ModeAsked::parse)
+    }
+
+    /// Its ICC profile's file.
+    pub fn icc_path(&self) -> Option<PathBuf> {
+        at_home(self.icc.as_deref()?)
     }
 
     /// HDR as its config asks it from the start: None for SDR, and for

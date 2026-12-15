@@ -49,7 +49,7 @@ use smithay::{
 };
 use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::reexports::drm::control::Mode;
-use genoma_render::Encoding;
+use genoma_render::{Encoding, Profile};
 use stroma_config::{HdrAsked, ModeAsked};
 use stroma_ipc::Input;
 
@@ -217,6 +217,9 @@ pub struct Tty {
     asked: HashMap<String, ModeAsked>,
     /// The monitors asked to run in HDR, and how.
     hdr_asked: HashMap<String, HdrAsked>,
+    /// The monitors' ICC profiles, by name, and whether SDR is decoded
+    /// with the piecewise sRGB curve: their encoding while in SDR.
+    profiles: HashMap<String, (Arc<Profile>, bool)>,
     /// Clients' buffers shown straight (direct scanout) that no monitor
     /// shows any more, by their import: for Stroma to give back
     /// (`take_off_screen`).
@@ -497,6 +500,7 @@ impl Tty {
             powered: true,
             asked,
             hdr_asked,
+            profiles: HashMap::new(),
         };
         if std::env::var_os("STROMA_SOFTWARE_CURSOR").is_none() {
             use smithay::reexports::drm::{Device as _, DriverCapability};
@@ -593,7 +597,7 @@ impl Tty {
                 let allocator = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
                 let surface = GbmBufferedSurface::new(drm_surface, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.formats.iter().copied())
                     .map_err(|e| format!("buffers: {e}"))?;
-                (surface, Encoding::Sdr, None)
+                (surface, self.sdr_encoding(&name), None)
             }
         };
         let (w, h) = mode.size();
@@ -661,8 +665,8 @@ impl Tty {
     /// A monitor driven in HDR: its SDR white and its EDID's HDR.
     pub fn hdr_of(&self, name: &str) -> Option<(f32, edid::Hdr)> {
         let o = self.outs.iter().find(|o| o.screen.name == name)?;
-        match (o.encoding, o.caps) {
-            (Encoding::Pq { sdr_white, .. }, Some(caps)) => Some((sdr_white, caps)),
+        match (&o.encoding, o.caps) {
+            (Encoding::Pq { sdr_white, .. }, Some(caps)) => Some((*sdr_white, caps)),
             _ => None,
         }
     }
@@ -686,14 +690,40 @@ impl Tty {
             None => self.hdr_asked.remove(name),
         };
         let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return };
-        match (o.encoding, asked) {
-            (Encoding::Sdr, None) => {}
+        match (&o.encoding, asked) {
+            (Encoding::Sdr | Encoding::Profile { .. }, None) => {}
             (Encoding::Pq { .. }, Some(a)) => {
                 o.encoding = Encoding::Pq { sdr_white: a.sdr_white, srgb: a.srgb };
                 o.cursor_shape = None;
             }
             _ => o.redrive = true,
         }
+        self.wanted = true;
+    }
+
+    /// How a monitor's frames are encoded in SDR: through its ICC profile
+    /// where it has one.
+    fn sdr_encoding(&self, name: &str) -> Encoding {
+        match self.profiles.get(name) {
+            Some((p, srgb)) => Encoding::Profile { profile: p.clone(), srgb: *srgb },
+            None => Encoding::Sdr,
+        }
+    }
+
+    /// A monitor's ICC profile (None: none): its frames' from the next
+    /// one, or from when it is in SDR again.
+    pub fn want_profile(&mut self, name: &str, asked: Option<(Arc<Profile>, bool)>) {
+        match asked {
+            Some(a) => self.profiles.insert(name.to_owned(), a),
+            None => self.profiles.remove(name),
+        };
+        let encoding = self.sdr_encoding(name);
+        let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return };
+        if matches!(o.encoding, Encoding::Pq { .. }) || o.encoding == encoding {
+            return;
+        }
+        o.encoding = encoding;
+        o.cursor_shape = None;
         self.wanted = true;
     }
 
@@ -834,8 +864,11 @@ impl Tty {
             }
             // In HDR the display blends the plane in PQ: its pixels
             // encoded as the frames are.
-            if let Encoding::Pq { sdr_white, srgb } = o.encoding {
-                pq_pixels(&mut pixels, sdr_white, srgb);
+            // With a profile too: the plane goes straight to the monitor.
+            match &o.encoding {
+                Encoding::Sdr => {}
+                Encoding::Pq { sdr_white, srgb } => pq_pixels(&mut pixels, *sdr_white, *srgb),
+                Encoding::Profile { profile, srgb } => profile_pixels(&mut pixels, profile, *srgb),
             }
             let set = bo.write(&pixels).map_err(|e| e.to_string()).and_then(|()| self.drm.set_cursor2(o.crtc, Some(&*bo), plane.hot).map_err(|e| e.to_string()));
             if let Err(e) = set {
@@ -959,9 +992,9 @@ impl Tty {
             set_vrr(o);
         }
         let owner = 0x01_0000 | (u32::from(o.crtc) & 0xffff);
-        if o.told != Some(o.encoding) {
-            renderer.encode(owner, o.encoding);
-            o.told = Some(o.encoding);
+        if o.told.as_ref() != Some(&o.encoding) {
+            renderer.encode(owner, o.encoding.clone());
+            o.told = Some(o.encoding.clone());
         }
         let (buffer, _age) = o.surface.next_buffer().map_err(|e| e.to_string())?;
         let id = {
@@ -997,9 +1030,8 @@ impl Tty {
 
     /// A monitor that can take a frame of a client's buffer shown straight
     /// (direct scanout): driven as it is asked (no mode, HDR switch or mode
-    /// set waiting), its last frame on screen. Its encoding, for the
-    /// buffer's colour to match.
-    pub fn may_scan_out(&self, name: &str) -> Result<Encoding, &'static str> {
+    /// set waiting), its last frame on screen.
+    pub fn may_scan_out(&self, name: &str) -> Result<(), &'static str> {
         let o = self.outs.iter().find(|o| o.screen.name == name).ok_or("no such monitor")?;
         if !self.active || !self.powered || o.dark {
             return Err("not shown");
@@ -1007,7 +1039,7 @@ impl Tty {
         if o.mode_wanted.is_some() || o.redrive || o.surface.surface().commit_pending() {
             return Err("a mode set waits");
         }
-        Ok(o.encoding)
+        Ok(())
     }
 
     /// A client's buffer shown straight on a monitor (direct scanout), at
@@ -1234,6 +1266,25 @@ fn pq_pixels(bgra: &mut [u8], sdr_white: f32, srgb: bool) {
         let rgb = [straight(px[2]), straight(px[1]), straight(px[0])];
         let out: Vec<u8> =
             M.iter().map(|row| (genoma_render::pq((row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]) * white) * f64::from(a)).round() as u8).collect();
+        (px[2], px[1], px[0]) = (out[0], out[1], out[2]);
+    }
+}
+
+/// Premultiplied BGRA, SDR, as a monitor with an ICC profile is sent it. For
+/// a cursor plane.
+fn profile_pixels(bgra: &mut [u8], profile: &Profile, srgb: bool) {
+    // A pointer is a few colours: each worked out once.
+    let mut known: HashMap<[u8; 4], [u8; 3]> = HashMap::new();
+    for px in bgra.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            continue;
+        }
+        let out = *known.entry([px[0], px[1], px[2], a]).or_insert_with(|| {
+            let a = f32::from(a);
+            let sent = profile.apply([px[2], px[1], px[0]].map(|c| (f32::from(c) / a).min(1.0)), srgb);
+            sent.map(|v| (v * a).round() as u8)
+        });
         (px[2], px[1], px[0]) = (out[0], out[1], out[2]);
     }
 }

@@ -747,6 +747,13 @@ pub struct Monitor {
     /// Driven in HDR (PQ over BT.2020): its SDR white, cd/m². None: SDR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<f32>,
+    /// The name of the ICC profile its config gives it (not applied while
+    /// it is in HDR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icc: Option<String>,
+    /// Why the file its config names is no profile of a monitor's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icc_error: Option<String>,
     /// While a window is fullscreen on it: "direct" when its buffer is
     /// shown straight (direct scanout), else why not, as its last frame
     /// found.
