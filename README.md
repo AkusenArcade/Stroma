@@ -1,4 +1,6 @@
-# Stroma
+<h1 align="center">
+  <img src="docs/media/logo.png" width="240" alt="Stroma — A Living Compositor">
+</h1>
 
 A Wayland compositor for gaming, streaming and content creation, and the
 compositor of the Bioma suite. [Smithay](https://github.com/Smithay/smithay)
