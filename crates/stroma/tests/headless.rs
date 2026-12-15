@@ -1758,6 +1758,28 @@ fn an_x11_window_is_laid_out_drawn_and_closed() {
     x.wait_for("closed", Duration::from_secs(5));
 }
 
+/// Every X11 window is seen, also one whose only picture came before X11
+/// said whose surface it was: the two come by two sockets, in either order,
+/// so many are opened. One left unseen was never told to draw, and stayed
+/// so (Spotify, 2026-12-15).
+#[test]
+fn an_x11_window_drawn_before_it_is_known_is_seen() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    for n in 0..16 {
+        let x = s.client_x11(&display, &["--colour", "c06040"]);
+        x.wait_for("x11 mapped", Duration::from_secs(10));
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let Reply::Under(lines) = s.ask(Request::Under(Some([500.0, 500.0]))) else { panic!("not what is under a point") };
+            if lines.iter().filter(|l| l.contains("stroma-x11") && l.contains(": mapped true")).count() == n + 1 {
+                break;
+            }
+            assert!(Instant::now() < until, "X11 window {} never seen:\n{}", n + 1, lines.join("\n"));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// On a head at scale 2, X11 works in its pixels: a window is told twice
 /// its size in the layout and drawn 1:1, a menu X11 puts at (700, 400)
 /// is at that pixel, and programs are told 192 dpi.

@@ -210,6 +210,11 @@ impl App {
             log::info!("X11 window {:?} ({}) fullscreen from the start", window.window_id(), window.class());
             self.set_fullscreen(&surface, true);
         }
+        // Its picture, if it came before its surface was known as its, as
+        // for the menus above. A window with none is not mapped, so never
+        // told to draw, and Xwayland waits for that to send the next: it
+        // held its place and was never seen (Spotify, 2026-12-15).
+        self.committed(&surface);
     }
 
     /// Whether an X11 window set itself fullscreen before it was mapped

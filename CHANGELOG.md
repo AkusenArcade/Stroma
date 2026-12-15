@@ -5,6 +5,12 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- An X11 program's window no longer stays unseen, its place held and empty
+  (Spotify): it did when its first picture reached Stroma before X11 had
+  said whose it was.
+
 ## 0.1.0-beta.6 — 2026-12-15
 
 - Electron and Chromium windows are no longer squeezed to one side, black
