@@ -60,11 +60,14 @@ casts, and Xwayland for X11 programs.
 
 ## With Bioma
 
-Install `bioma-shell`, start a Stroma session, run `bioma-shell start` once
-from a terminal, then `bioma-install --compositor stroma --autostart` (or,
-from Bioma's own checkout, `scripts/install --compositor stroma --autostart`):
-Bioma's keys and autostart go into Stroma's
-configuration as files of their own, and Bioma's Settings get a STROMA page.
+Install `bioma-shell`, start a Stroma session and run `bioma-shell start`
+once from a terminal (Mod+T). On a first install that opens Bioma's setup,
+whose STROMA step puts Bioma's keys and autostart into Stroma's configuration
+as files of their own. Bioma already set up on another compositor? Run
+`bioma-install --compositor stroma --autostart` instead (from Bioma's own
+checkout, `scripts/install --compositor stroma --autostart`). Bioma's
+Settings then have a STROMA page. Step by step, in
+[Bioma's README](https://github.com/AkusenArcade/Bioma#with-stroma).
 
 ## Configuration
 
