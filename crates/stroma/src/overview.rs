@@ -597,6 +597,10 @@ impl App {
             self.space.focus(id);
             self.layer_keys = None;
             self.focus_keyboard();
+        } else {
+            // The pointer may have left it in a room not shown.
+            self.space.focus_seen(self.heads[self.pointer_head()].monitor);
+            self.focus_keyboard();
         }
         self.arrange();
         if let (Some(id), Some((sx, sy))) = (to, share)
@@ -908,6 +912,45 @@ impl App {
         }
     }
 
+    /// Whether the focus follows the pointer in the overview now.
+    pub(crate) fn overview_focuses(&self) -> bool {
+        self.overview.open && self.config.config().input.focus_follows_mouse && self.picking().is_none()
+    }
+
+    /// The pointer moved by hand in the overview: the window under it has
+    /// the focus, whatever room it is in. The rooms shown and the map stay
+    /// as they are (Akusen 2026-12-16: Mod+Q closed a window of the room
+    /// shown, not the one lit). Not a pointer Stroma brought somewhere,
+    /// nor a finger, nor with a button held.
+    pub(crate) fn overview_focus(&mut self) {
+        if !self.overview_focuses() || self.lock.is_locked() || self.overview.press.is_some() {
+            return;
+        }
+        let focused = self.space.focused();
+        if focused.is_some() && self.overview.hovered == focused {
+            return;
+        }
+        let (x, y) = self.pointer;
+        if self.layer_over(x, y).is_some() {
+            return;
+        }
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let Some(id) = self.window_at(head, lx, ly) else { return };
+        // Nor from its own dialog, as out of the overview.
+        if focused.is_some_and(|f| self.space.is_dialog_of(f, id)) {
+            return;
+        }
+        self.overview.hovered = Some(id);
+        // In sight, being under the pointer: the camera has nothing to do.
+        self.overview.seen_focus = Some(id);
+        if focused != Some(id) {
+            self.space.focus_in_place(id);
+            self.focus_keyboard();
+            self.arrange();
+        }
+    }
+
     /// A press or a release in the overview, not on a bar: whether it was
     /// the overview's.
     pub(crate) fn overview_button(&mut self, x: f64, y: f64, pressed: bool) -> bool {
@@ -1019,8 +1062,12 @@ impl App {
     /// A data drag let go in the overview: the overview leaves onto the
     /// window under the pointer, so the drop lands there.
     pub(crate) fn overview_drop(&mut self) {
-        let hovered = self.overview.hovered;
-        self.leave_overview(hovered, true);
+        let (x, y) = self.pointer;
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let under = self.window_at(head, lx, ly);
+        self.overview.hovered = under;
+        self.leave_overview(under, true);
     }
 
     /// A key in the overview, when no bind took it: Escape and Return

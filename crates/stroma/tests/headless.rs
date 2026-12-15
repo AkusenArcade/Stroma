@@ -2276,6 +2276,63 @@ fn the_overview_shows_every_room_and_a_click_chooses() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "back at rest: {r:?}");
 }
 
+/// In the overview the window under the pointer has the focus, whatever
+/// room is shown, which stays (Akusen 2026-12-16: Mod+Q closed one of the
+/// room shown, not the one lit). Closed, its room's next has the focus;
+/// left with the pointer on nothing, the room shown has it back.
+#[test]
+fn in_the_overview_the_focus_follows_the_pointer_into_any_room() {
+    let mut s = Stroma::start();
+    let (a, b, c) = three_in_two_rooms(&mut s);
+    let shown = active_room(&s);
+    let ids = |s: &Stroma| {
+        let mut v: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        v.sort();
+        v
+    };
+    s.act(Action::ToggleOverview);
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "opening it moves no focus");
+    let (rx, ry, _) = colour_at(&s, RED).unwrap();
+    let (bx, by, _) = colour_at(&s, BLUE).expect("the second room's window");
+    s.input(Input::Motion { x: bx, y: by });
+    s.settle();
+    assert_eq!(s.focused(), Some(c), "the one under the pointer");
+    assert_eq!(active_room(&s), shown, "the room shown stays");
+    let (x, y, _) = colour_at(&s, RED).unwrap();
+    assert!((x - rx).abs() < 1.0 && (y - ry).abs() < 1.0, "the map holds still");
+    // Off it, on nothing: it keeps the focus until the overview is left.
+    s.input(Input::Motion { x: 4.0, y: 540.0 });
+    assert_eq!(s.focused(), Some(c));
+    s.act(Action::ToggleOverview);
+    s.settle();
+    assert_eq!((s.focused(), active_room(&s)), (Some(a), shown), "left on nothing: the room shown");
+    // Again, and the one lit closed; what is in the room shown is not.
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (bx, by, _) = colour_at(&s, BLUE).unwrap();
+    s.input(Input::Motion { x: bx, y: by });
+    s.act(Action::CloseWindow(None));
+    s.settle();
+    assert_eq!(ids(&s), vec![a, b], "{}", s.log());
+    assert_eq!(active_room(&s), shown);
+    // Its room is empty: the same keys again close nothing elsewhere.
+    s.act(Action::CloseWindow(None));
+    s.settle();
+    assert_eq!(ids(&s), vec![a, b], "nothing else closed");
+    let (gx, gy, _) = colour_at(&s, GREEN).unwrap();
+    s.input(Input::Motion { x: gx, y: gy });
+    assert_eq!(s.focused(), Some(b));
+    // A key moves the focus on, the pointer still: the overview left by
+    // a key goes where the key put it.
+    s.act(Action::FocusColumn(-1));
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "the key's");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "not the one the pointer had been on");
+}
+
 /// A room with one column shows it in the middle of the screen, unless
 /// the config says otherwise; two columns start at the left as before.
 #[test]
@@ -6466,7 +6523,8 @@ fn a_focused_window_selected_shows_both_rings() {
 fn in_the_overview_mod_shift_and_a_click_select() {
     const SHIFT: u32 = 42;
     let mut s = Stroma::start();
-    let (a, b, c) = three_in_two_rooms(&mut s);
+    let (_, b, c) = three_in_two_rooms(&mut s);
+    let shown = active_room(&s);
     s.act(Action::ToggleOverview);
     s.settle();
     let click = |s: &mut Stroma, colour: [u8; 3]| {
@@ -6490,7 +6548,8 @@ fn in_the_overview_mod_shift_and_a_click_select() {
     let mut both = vec![b, c];
     both.sort();
     assert_eq!(selected(&s), both, "{}", s.log());
-    assert_eq!(s.focused(), Some(a), "the focus where it was");
+    assert_eq!(s.focused(), Some(b), "the focus with the pointer");
+    assert_eq!(active_room(&s), shown, "the room shown stays");
     assert!(colour_at(&s, BLUE).is_some() && colour_at(&s, RED).is_some(), "still the overview, both rooms seen");
     click(&mut s, BLUE);
     assert_eq!(selected(&s), vec![b]);

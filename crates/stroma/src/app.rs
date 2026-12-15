@@ -885,7 +885,14 @@ impl App {
     /// when the focus moved, so a frame at rest stays at rest.
     pub(crate) fn relight(&mut self) {
         self.reactivate();
-        // In the overview, the window under the pointer is the one lit.
+        // In the overview the window under the pointer is the one lit: it
+        // has the focus too (`overview_focus`), until a key or the wheel
+        // takes it elsewhere; then the pointer is on none until it moves.
+        // Where the focus does not follow the pointer, or a window to share
+        // is being chosen, it is lit and no more.
+        if self.overview_focuses() && self.overview.hovered != self.space.focused() {
+            self.overview.hovered = None;
+        }
         let focused = if self.overview.open { self.overview.hovered.or(self.space.focused()) } else { self.space.focused() };
         let now = focused.filter(|id| self.windows.get(id).is_some_and(|w| w.mapped));
         if now == self.lit {
@@ -1858,11 +1865,15 @@ impl App {
         }
         let time = self.start.elapsed().as_millis() as u32;
         match input {
-            Input::Motion { x, y } => self.pointer_moved(x, y, time),
+            Input::Motion { x, y } => {
+                self.pointer_moved(x, y, time);
+                self.overview_focus();
+            }
             Input::Relative { dx, dy, ux, uy } => {
                 let utime = self.start.elapsed().as_micros() as u64;
                 if let Some((x, y)) = self.pointer_relative((dx, dy), (ux, uy), utime) {
                     self.pointer_moved(x, y, time);
+                    self.overview_focus();
                 }
             }
             Input::Button { button, pressed } => {

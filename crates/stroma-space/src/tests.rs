@@ -931,3 +931,38 @@ fn a_selection_out_of_sight_steers_nothing() {
     s.open(4);
     assert_eq!(s.targets(), [4]);
 }
+
+/// Focused in place (the overview, the pointer over it): no room shown
+/// changes and nothing scrolls, a fullscreen window's room neither; what a
+/// key does next is done to it; given back, the room shown has the focus.
+#[test]
+fn a_window_focused_in_place_moves_nothing() {
+    let (mut s, m) = space();
+    for w in 1..=6 {
+        s.open(w);
+    }
+    let far = s.room_of(1).unwrap();
+    s.switch_room(m, 1);
+    s.open(7);
+    let shown = s.active_room(m).unwrap();
+    let before = s.arrange();
+    s.focus_in_place(1);
+    assert_eq!((s.focused(), s.targets()), (Some(1), vec![1]));
+    assert_eq!(s.active_room(m), Some(shown));
+    assert_eq!(s.arrange(), before, "nothing scrolls");
+    // Its screen changed, or another closed: still not shown.
+    s.set_monitor_usable(m, Rect::new(0.0, 40.0, WIDE.w, WIDE.h - 40.0));
+    s.set_fullscreen(1, true);
+    s.focus_in_place(1);
+    s.close(5);
+    assert_eq!((s.focused(), s.active_room(m)), (Some(1), Some(shown)));
+    s.set_fullscreen(1, false);
+    s.focus_in_place(1);
+    s.focus_seen(m);
+    assert_eq!((s.focused(), s.active_room(m)), (Some(7), Some(shown)));
+    // Gone to, its room shows whole the window it remembers.
+    s.switch_room(m, -1);
+    assert_eq!((s.focused(), s.active_room(m)), (Some(1), Some(far)));
+    let r = s.arrange().into_iter().find(|p| p.window == 1).unwrap().rect;
+    assert!(r.x >= 0.0 && r.x + r.w <= WIDE.w, "in view: {r:?}");
+}

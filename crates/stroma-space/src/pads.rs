@@ -237,6 +237,8 @@ impl Space {
     /// of the scratchpad shown over it has it, which keeps it. Hidden
     /// later, the scratchpad gives it to the room shown then.
     pub(crate) fn focus_shown(&mut self, monitor: MonitorId, room: RoomId) {
+        // The window it remembers may have been focused in place, unseen.
+        self.keep_in_view(room);
         if self.pads.on == Some(monitor) && self.focused.is_some_and(|w| self.in_pad(w)) {
             self.pads.back = None;
             return;

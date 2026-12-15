@@ -286,9 +286,7 @@ impl Space {
             m.size = size;
             m.usable = Rect::new(0.0, 0.0, size.w, size.h);
         }
-        if let Some(w) = self.focused {
-            self.focus(w);
-        }
+        self.focus_again();
     }
 
     /// What windows may use of a monitor's rooms (layer-shell's exclusive
@@ -297,9 +295,7 @@ impl Space {
         if let Some(m) = self.monitor_mut(id) {
             m.usable = usable;
         }
-        if let Some(w) = self.focused {
-            self.focus(w);
-        }
+        self.focus_again();
     }
 
     pub fn monitors(&self) -> &[Monitor] {
@@ -870,7 +866,7 @@ impl Space {
             r.zones[place.zone].strip.set_full(w, on);
         }
         if self.focused == Some(w) {
-            self.focus(w);
+            self.focus_again();
         }
     }
 
@@ -925,6 +921,44 @@ impl Space {
         }
     }
 
+    /// `w` focused where it stands, for a map of every room (the
+    /// overview): no monitor shows another room, nothing scrolls, the
+    /// scratchpad does not come. Its room remembers it as its last.
+    pub fn focus_in_place(&mut self, w: WindowId) {
+        if let Some(room) = self.floating_room(w) {
+            self.rooms.get_mut(&room).expect("found above").floating_focus = Some(w);
+            self.focused = Some(w);
+            return;
+        }
+        let Some(place) = self.place(w) else { return };
+        let Some(r) = self.rooms.get_mut(&place.room) else { return };
+        r.floating_focus = None;
+        r.focused_zone = place.zone;
+        r.zones[place.zone].strip.focus(w);
+        self.focused = Some(w);
+    }
+
+    /// The focus where a monitor shows it, after `focus_in_place`: seen
+    /// whole in its room, or, in a room not shown, given to `monitor`'s.
+    pub fn focus_seen(&mut self, monitor: MonitorId) {
+        match self.focused.filter(|w| self.in_sight(*w)) {
+            Some(w) => self.focus(w),
+            None => {
+                if let Some(room) = self.active_room(monitor) {
+                    self.show_room(room);
+                }
+            }
+        }
+    }
+
+    /// The focused window scrolled into view again, its place or its
+    /// screen changed: not one in a room no monitor shows, which stays so.
+    fn focus_again(&mut self) {
+        if let Some(w) = self.focused.filter(|w| self.in_sight(*w)) {
+            self.focus(w);
+        }
+    }
+
     /// A zone that lost a column scrolled back as far as its end allows,
     /// then so its focused column is seen whole.
     pub(crate) fn pull_back_zone(&mut self, room: RoomId, zone: usize) {
@@ -937,7 +971,7 @@ impl Space {
     }
 
     /// A room's focused zone scrolled so its focused column is seen whole.
-    fn keep_in_view(&mut self, room: RoomId) {
+    pub(crate) fn keep_in_view(&mut self, room: RoomId) {
         if let Some(zone) = self.rooms.get(&room).map(|r| r.focused_zone) {
             self.keep_zone_in_view(room, zone);
         }
@@ -1183,7 +1217,7 @@ impl Space {
             r.zones[place.zone].strip.set_width(w, width);
         }
         if self.focused == Some(w) {
-            self.focus(w);
+            self.focus_again();
         }
     }
 
@@ -1318,6 +1352,7 @@ impl Space {
         self.monitors[m].active = i;
         self.active = Some(self.monitors[m].id);
         self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+        self.keep_in_view(room);
         self.tidy();
     }
 
@@ -1433,8 +1468,8 @@ impl Space {
         }
         self.tidy_racks();
         // Focused before its new strip knew: scrolled onto it again.
-        if let Some(f) = self.focused.filter(|f| self.fullscreen.contains(f)) {
-            self.focus(f);
+        if self.focused.is_some_and(|f| self.fullscreen.contains(&f)) {
+            self.focus_again();
         }
         // A window lifted holds the lines still: the placeholder filling the
         // empty room at the end, or leaving one, would add and take rooms
