@@ -33,4 +33,4 @@ jobs:
           sudo -u builder makepkg --printsrcinfo | diff -u .SRCINFO -
           sudo -u builder makepkg -si --noconfirm
       - name: It runs
-        run: stroma msg --help
+        run: stroma config check
