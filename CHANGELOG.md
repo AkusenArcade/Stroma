@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.5 — 2026-12-15
 
 - A bind on a key that is not a letter answers by the key's place as well
   as by its symbol, as Bioma's Keybinds page records keys: Mod+` (the
