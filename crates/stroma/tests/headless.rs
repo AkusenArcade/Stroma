@@ -2291,6 +2291,30 @@ fn the_scratchpad_answers_the_keyboard_alone() {
     assert!(colour_at(&s, BLUE).is_none(), "hidden again");
 }
 
+/// A bind names its key by place, as Bioma's Keybinds page records it:
+/// Mod+Grave is the key under Escape whatever the layout gives there,
+/// `backslash` in Italian, `dead_grave` in US international (Akusen's
+/// laptop and desktop, 2026-12-15). A letter stays the letter.
+#[test]
+fn a_bind_by_place_answers_any_layout() {
+    const KEY_LEFTMETA: u32 = 125;
+    const KEY_GRAVE: u32 = 41;
+    for (layout, variant) in [("it", ""), ("us", "intl")] {
+        let mut s = Stroma::start_config(&format!("[input.keyboard]\nlayout = \"{layout}\"\nvariant = \"{variant}\"\n"));
+        s.client(&["--colour", "4060c0"]);
+        s.settle();
+        s.act(Action::SendToScratchpad);
+        s.settle();
+        assert!(colour_at(&s, BLUE).is_none(), "{layout} {variant}: sent into the scratchpad");
+        s.input(Input::Key { code: KEY_LEFTMETA, pressed: true });
+        s.input(Input::Key { code: KEY_GRAVE, pressed: true });
+        s.input(Input::Key { code: KEY_GRAVE, pressed: false });
+        s.input(Input::Key { code: KEY_LEFTMETA, pressed: false });
+        s.settle();
+        assert!(colour_at(&s, BLUE).is_some(), "{layout} {variant}: Mod and the key under Escape show the scratchpad");
+    }
+}
+
 /// The scratchpad's lens bends the wallpaper under it, not only the
 /// windows: over vertical stripes, near its right edge the stripes are
 /// moved, where the frost-less glass would let them through straight

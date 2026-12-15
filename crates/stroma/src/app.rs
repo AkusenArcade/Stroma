@@ -144,6 +144,24 @@ fn pointer_trigger(name: &str) -> Option<Trigger> {
     })
 }
 
+/// What the key at this place gives on a US keyboard, unshifted: a bind
+/// names its key as Bioma's Keybinds page records it, by place (the key
+/// under Escape is `Grave`), where the layout in use may give another
+/// symbol there (`backslash` in Italian, `dead_grave` in US international).
+/// None for a letter pressed: a letter is the letter written on the key,
+/// so Mod+Q stays Q on an AZERTY keyboard and fires from no other key.
+fn us_sym_at(code: xkb::Keycode, pressed: Keysym) -> Option<Keysym> {
+    thread_local! {
+        static US: Option<xkb::Keymap> = xkb::Keymap::new_from_names(&xkb::Context::new(xkb::CONTEXT_NO_FLAGS), "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS);
+    }
+    let letter = |k: Keysym| matches!(char::from_u32(k.raw()), Some(c) if k.raw() < 0x80 && c.is_ascii_alphabetic());
+    if letter(pressed) {
+        return None;
+    }
+    let sym = US.with(|us| us.as_ref().and_then(|m| m.key_get_syms_by_level(code, 0, 0).first().copied()))?;
+    (sym != pressed && !letter(sym)).then_some(sym)
+}
+
 /// How far a press may stray and still be one, logical units.
 const PRESS: f64 = 6.0;
 /// How much wider than the others a selected window's ring is, logical
@@ -1934,7 +1952,9 @@ impl App {
             if app.permissions.own.is_some() && !app.lock.is_locked() && matches!(sym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape) {
                 return FilterResult::Intercept(Took::Question(sym != Keysym::Escape));
             }
-            match app.bound(m, Trigger::Key(sym)) {
+            // By the symbol the layout gives, else by the key's place.
+            let bound = app.bound(m, Trigger::Key(sym)).or_else(|| us_sym_at(h.raw_code(), sym).and_then(|us| app.bound(m, Trigger::Key(us))));
+            match bound {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 // A program's shortcut (the GlobalShortcuts portal).
                 None if !app.lock.is_locked() && !app.shortcuts_inhibited() && let Some((session, id)) = app.shortcut_for(m, sym) => FilterResult::Intercept(Took::Shortcut(session, id)),
