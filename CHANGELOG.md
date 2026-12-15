@@ -10,6 +10,9 @@ marked **Breaking** with what to change.
 - An X11 program's window no longer stays unseen, its place held and empty
   (Spotify): it did when its first picture reached Stroma before X11 had
   said whose it was.
+- A dialog keeps the focus while the pointer moves over the window it
+  belongs to; a press there still takes it. DaVinci Resolve's dialogs, which
+  close when they lose the focus, were gone as soon as the mouse moved.
 
 ## 0.1.0-beta.6 — 2026-12-15
 

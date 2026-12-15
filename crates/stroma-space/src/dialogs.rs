@@ -27,6 +27,20 @@ impl Space {
         self.dialogs.get(&w).copied()
     }
 
+    /// Whether `w` is a dialog of `of`, or of a dialog of it, both in one
+    /// room.
+    pub fn is_dialog_of(&self, w: WindowId, of: WindowId) -> bool {
+        let mut seen = HashSet::from([w]);
+        let mut up = self.parent_of(w);
+        while let Some(p) = up.filter(|p| seen.insert(*p)) {
+            if p == of {
+                return self.room_of(w).is_some() && self.room_of(w) == self.room_of(of);
+            }
+            up = self.parent_of(p);
+        }
+        false
+    }
+
     /// Every room's floating stack with each dialog over the window it
     /// belongs to.
     pub(crate) fn dialogs_over(&mut self) {
