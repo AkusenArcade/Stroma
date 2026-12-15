@@ -1,0 +1,52 @@
+# The tests that need no graphics card, on a clean Arch at every push,
+# against Genoma's main as a checkout beside it has it. The headless ones,
+# which draw and time frames, are run by hand where there is a card; here
+# they are only built.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "graphify-out/**", "packaging/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Stroma
+    steps:
+      - name: Dependencies
+        working-directory: /
+        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon libinput libdrm mesa seatd systemd-libs libpipewire lua vulkan-icd-loader vulkan-swrast
+      - uses: actions/checkout@v7
+        with:
+          path: Stroma
+      - uses: actions/checkout@v7
+        with:
+          repository: AkusenArcade/Genoma
+          path: Genoma
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Stroma
+      # Not --locked: Genoma's main may be a version past the one the lock
+      # names. The package's own check holds the two together.
+      - name: Everything builds
+        run: cargo test --workspace --no-run
+      - name: Tests
+        run: cargo test --workspace --lib --bins
