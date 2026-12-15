@@ -1,6 +1,7 @@
 //! The fingers' gestures, a touchpad's and a touch screen's alike (plan,
 //! phase 6): three along the rooms' axis scroll the columns, across it the
-//! rooms; four up draw the overview back, down leave it; pinched, three
+//! rooms, as two scrolling do in the overview; four up draw the overview
+//! back, down leave it; pinched, three
 //! (or two with Mod, on a touchpad) zoom the screen, and any in the
 //! overview draw it nearer or further. What moves follows the fingers, and
 //! a flick completes it.
@@ -26,7 +27,7 @@ use smithay::{
 use stroma_ipc::Action;
 use stroma_space::{Axis, MonitorId, Slide, WindowId, give};
 
-use crate::App;
+use crate::{App, app::Trigger};
 
 /// The travel of a step: a touchpad's, in libinput's units (about 2.5 cm
 /// of fingers; niri's between workspaces), and a touch screen's, logical
@@ -50,6 +51,8 @@ pub(crate) const FOLLOW: Timing = Timing { duration: 0.0, curve: Curve { x1: 0.0
 pub struct Gesture {
     monitor: MonitorId,
     pub(crate) touch: bool,
+    /// Two fingers scrolling: told as a scroll, not as a swipe.
+    scroll: bool,
     pub(crate) fingers: u32,
     /// How far the fingers have moved since the start.
     sum: (f64, f64),
@@ -133,7 +136,7 @@ impl App {
     /// Fingers come together for a gesture, on a head.
     pub(crate) fn gesture_begin(&mut self, head: usize, fingers: u32, touch: bool) {
         self.gesture_end(true);
-        self.gesture = Some(Gesture { monitor: self.heads[head].monitor, touch, fingers, sum: (0.0, 0.0), doing: Doing::Waiting, trail: Trail::default() });
+        self.gesture = Some(Gesture { monitor: self.heads[head].monitor, touch, scroll: false, fingers, sum: (0.0, 0.0), doing: Doing::Waiting, trail: Trail::default() });
     }
 
     /// The scratchpad's, coming in under a finger from its edge.
@@ -168,7 +171,7 @@ impl App {
         let sure = if g.touch { SURE_TOUCH } else { SURE };
         if matches!(g.doing, Doing::Waiting) && g.sum.0.hypot(g.sum.1) >= sure {
             let sideways = g.sum.0.abs() > g.sum.1.abs();
-            let (fingers, monitor) = (g.fingers, g.monitor);
+            let (fingers, monitor, scroll) = (g.fingers, g.monitor, g.scroll);
             let along = match self.space.monitor(monitor).map(|m| m.axis) {
                 Some(Axis::Vertical) => !sideways,
                 _ => sideways,
@@ -176,6 +179,7 @@ impl App {
             let doing = match fingers {
                 3 if along => self.space.slide_begin(monitor).map_or(Doing::Nothing, Doing::Columns),
                 3 => Doing::Rooms,
+                2 if scroll && !along => Doing::Rooms,
                 4 if !sideways => Doing::Overview { open: self.overview.open },
                 _ => Doing::Nothing,
             };
@@ -206,7 +210,10 @@ impl App {
             Doing::Rooms => {
                 let p = -across / step;
                 g.trail.push(now, p);
-                let (lo, hi) = self.rooms_reach(head);
+                // Under the scratchpad shown, which stays still, they step
+                // when let go: meanwhile they only give a little.
+                let under = self.space.pad_shown() == Some(self.heads[head].monitor);
+                let (lo, hi) = if under { (0, 0) } else { self.rooms_reach(head) };
                 self.heads[head].drift = give(p, f64::from(lo), f64::from(hi));
                 self.arrange();
             }
@@ -235,10 +242,6 @@ impl App {
     /// How far back and on a head's rooms go from the one shown.
     fn rooms_reach(&self, head: usize) -> (i32, i32) {
         let m = self.heads[head].monitor;
-        // A scratchpad shown over it: its own line, stepped when let go.
-        if self.space.pad_shown() == Some(m) {
-            return (0, 0);
-        }
         let place = self.space.active_room(m).and_then(|r| self.space.room_index(r));
         place.map_or((0, 0), |(i, n)| (-(i as i32), n as i32 - 1 - i as i32))
     }
@@ -277,15 +280,10 @@ impl App {
             }
             Doing::Rooms => {
                 self.heads[head].drift = 0.0;
-                let shown = self.space.pad_shown() == Some(g.monitor);
-                let (lo, hi) = if shown { (-1, 1) } else { self.rooms_reach(head) };
+                let (lo, hi) = self.rooms_reach(head);
                 let to = if cancelled { 0 } else { landing(p, speed, lo, hi) };
                 if to != 0 {
-                    if shown {
-                        self.space.switch_pad(to as isize);
-                    } else {
-                        self.space.switch_room(g.monitor, to as isize);
-                    }
+                    self.space.switch_room(g.monitor, to as isize);
                 }
                 let focused = self.space.focused();
                 self.gesture_focus(before, focused, g.touch);
@@ -389,6 +387,37 @@ impl App {
     }
 
     // A touchpad.
+
+    /// Two fingers scrolled by so much, or lifted (nothing either way): in
+    /// the overview off the bars they move the rooms as three do, with the
+    /// fingers and to the nearest when they lift, unless a bind has the
+    /// wheel with what is held (Mod, the map's distance). A scroll begun so
+    /// is the overview's until they lift. Whether it was.
+    pub(crate) fn overview_scrolled(&mut self, dx: f64, dy: f64) -> bool {
+        let lifted = dx == 0.0 && dy == 0.0;
+        if !self.gesture.as_ref().is_some_and(|g| g.scroll) {
+            let bound = self.pointer_bound(Trigger::Wheel(-1)).is_some() || self.pointer_bound(Trigger::Wheel(1)).is_some();
+            if lifted || bound || !self.overview.open || self.pointer_focus.is_some() || self.gesture.is_some() || self.lock.is_locked() {
+                return false;
+            }
+            self.gesture_begin(self.pointer_head(), 2, false);
+            if let Some(g) = &mut self.gesture {
+                g.scroll = true;
+            }
+        }
+        if lifted {
+            self.gesture_end(false);
+        } else {
+            // A scroll goes where the content does not: on is down.
+            self.gesture_moved(-dx, -dy);
+        }
+        // What is under the pointer now, or goes with it.
+        if self.overview.open {
+            let (x, y) = self.pointer;
+            self.overview_moved(x, y);
+        }
+        true
+    }
 
     fn gesture_time(&self) -> InputTime {
         InputTime::from_millis(self.start.elapsed().as_millis() as u32)

@@ -134,7 +134,7 @@ impl App {
         for p in &parts {
             let n = s.create(Kind::Image, Role::None);
             overlay(s, n);
-            text(s, n, Prop::Src, &format!("genoma:external/{}/{}", p.key, p.opaque as u8));
+            text(s, n, Prop::Src, &p.src());
             num(s, n, Prop::OffsetX, p.at.0, None);
             num(s, n, Prop::OffsetY, p.at.1, None);
             num(s, n, Prop::Width, p.size.0, None);

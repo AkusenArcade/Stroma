@@ -407,22 +407,63 @@ fn a_window_sent_to_the_scratchpad_waits_past_the_left_edge() {
     assert_eq!(s.room_of(2), s.active_room(m));
 }
 
+/// A floating window on a scratchpad is laid out on it: over its windows,
+/// within it, hidden with it; sent back, in the middle of the room.
 #[test]
-fn scratchpads_are_as_many_as_hold_windows() {
+fn a_floating_window_stands_on_its_scratchpad() {
     let (mut s, m) = space();
     s.open(1);
     s.toggle_pad(m);
     s.send_to_pad();
-    assert!(s.in_pad(1));
-    let first = s.pad();
-    assert!(s.switch_pad(1), "a scratchpad shown: the wheel switches scratchpads");
-    assert_ne!(s.pad(), first, "the empty one after it");
-    s.open_in(2, s.pad().unwrap());
-    assert!(s.switch_pad(-1));
-    assert_eq!(s.pad(), first);
-    assert_eq!(s.focused(), Some(1));
+    let pad = s.pad().unwrap();
+    s.open_floating_in(2, pad, Size { w: 600.0, h: 400.0 });
+    let area = s.pad_area(m, true).unwrap();
+    let p = placed(&s, 2);
+    assert!(p.over && p.floating, "{p:?}");
+    assert!((p.rect.x + p.rect.w / 2.0 - area.x - area.w / 2.0).abs() <= 1.0, "in its middle: {:?} of {area:?}", p.rect);
+    assert_eq!(s.window_at(Point { x: p.rect.x + 5.0, y: p.rect.y + 5.0 }), Some(2), "over the scratchpad's windows");
+    let fit = s.fit_floating(2, Size { w: 9000.0, h: 9000.0 });
+    assert!(fit.w < area.w && fit.h < area.h, "no larger than it: {fit:?}");
     s.toggle_pad(m);
-    assert!(!s.switch_pad(1), "hidden: rooms switch, not scratchpads");
+    assert!(placed(&s, 2).rect.x + 600.0 < 0.0, "hidden with it");
+    s.toggle_pad(m);
+    s.focus(2);
+    s.send_to_pad();
+    assert!(!s.in_pad(2));
+    let p = placed(&s, 2);
+    assert!(!p.over && (p.rect.x + p.rect.w / 2.0 - WIDE.w / 2.0).abs() <= 1.0, "in the room's middle: {:?}", p.rect);
+}
+
+/// The rooms switched under the scratchpad shown: it stays, its window
+/// with the focus; hidden, the room shown then has it.
+#[test]
+fn rooms_switch_under_the_scratchpad() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.send_to_room(1);
+    s.switch_room(m, -1);
+    s.open(3);
+    s.toggle_pad(m);
+    s.send_to_pad();
+    s.open_in(3, s.pad().unwrap());
+    s.toggle_pad(m);
+    s.toggle_pad(m);
+    assert_eq!(s.focused(), Some(3));
+    let (pad, rooms) = (s.pad(), [s.room_of(1), s.room_of(2)]);
+    let on_screen = |s: &Space| {
+        let room = s.room_rect(s.active_room(m).unwrap()).unwrap();
+        let r = placed(s, 3).rect;
+        (r.x - room.x, r.y - room.y)
+    };
+    assert_eq!(s.active_room(m), rooms[0]);
+    let before = on_screen(&s);
+    s.switch_room(m, 1);
+    assert_eq!(s.active_room(m), rooms[1], "the next room under it");
+    assert_eq!((s.pad(), s.pad_shown(), s.focused()), (pad, Some(m), Some(3)), "the same scratchpad, there still, with the focus");
+    assert_eq!(on_screen(&s), before, "where it was on the screen");
+    s.toggle_pad(m);
+    assert_eq!((s.focused(), s.active_room(m)), (Some(2), rooms[1]), "hidden: the room shown has the focus, not the one before");
 }
 
 #[test]

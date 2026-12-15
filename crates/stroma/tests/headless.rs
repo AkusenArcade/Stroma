@@ -2386,6 +2386,26 @@ fn a_see_through_window_gone_clear_frosts_nothing() {
     assert!(step > 300, "the stripes frosted behind a clear window: a step of only {step}");
 }
 
+/// What a shell sent to be drawn (its fonts, its pictures) goes when it
+/// does: started again ten times, it would have left ten copies.
+#[test]
+fn a_shell_gone_leaves_nothing_behind() {
+    let mut s = Stroma::start();
+    assert_eq!(s.stats().scene_clients, 0);
+    for _ in 0..3 {
+        s.client(&["--scene-resource"]);
+        assert_eq!(s.stats().scene_clients, 1, "its resources while it is there");
+        let mut shell = s.clients.pop().unwrap();
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while s.stats().scene_clients != 0 {
+            assert!(Instant::now() < until, "a shell gone, its resources kept");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// The windows on a monitor out of focus behind the shell (`soften` in
 /// stroma-scene-v1; Akusen, 2026-12-12): a striped window's stripes step
 /// at once, sharp, until the shell says how far; then they are soft. A
@@ -2979,6 +2999,35 @@ fn a_fractional_buffer_lands_one_to_one_on_a_scaled_head() {
         assert!(greys.is_empty(), "window {:?} at {:?}: {} of {} pixels resampled, e.g. {:?}", w.app_id, w.place, greys.len(), row.len(), &greys[..greys.len().min(8)]);
         assert!(row.len() > 100 && row.windows(2).all(|p| p[0] != p[1]), "window {:?} at {:?}: stripes not one pixel apart: {:?}", w.app_id, w.place, &row[..row.len().min(16)]);
         eprintln!("window {:?} at {:?}: {} pixels one to one", w.app_id, w.place, row.len());
+    }
+}
+
+/// A buffer larger than what its client shows of it (the viewport's source),
+/// as Chromium and Electron draw while they are resized: that part alone
+/// fills the window, at rest and on its way to another size. Drawn whole,
+/// the window was squeezed to the left, the rest black.
+#[test]
+fn a_larger_buffer_shows_only_its_part() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    CONFIG.with(|c| *c.borrow_mut() = Some("[background]\ncolour = \"#0000ff\"\n".into()));
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("12"))]);
+    let c = s.client(&["--colour", "c06040", "--viewport", "1.5", "--spare", "900"]);
+    s.settle();
+    let wide = |s: &Stroma| s.windows()[0].place[2] as usize;
+    let half = wide(&s);
+    assert!(run_of(&s, ORANGE) + 8 > half, "at rest: {} of {half}", run_of(&s, ORANGE));
+    for _ in 0..2 {
+        while c.lines.try_recv().is_ok() {}
+        s.act(Action::ToggleMaximized);
+        c.wait_for(&format!("configured {} ", wide(&s)), Duration::from_secs(2));
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(60));
+            let black = run_of(&s, BLACK);
+            assert!(black < 8, "on its way to {}: {black} black", wide(&s));
+        }
+        s.settle();
+        assert!(run_of(&s, ORANGE) + 8 > wide(&s), "at rest: {} of {}", run_of(&s, ORANGE), wide(&s));
     }
 }
 
@@ -4779,6 +4828,124 @@ fn four_fingers_draw_the_overview() {
     assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
 }
 
+/// A window alone in each of three rooms, the first shown, the overview
+/// open: their ids.
+fn a_room_each_in_the_overview(s: &mut Stroma) -> [u64; 3] {
+    let ids = [(1, "c06040"), (2, "40c060"), (3, "4060c0")].map(|(room, colour)| {
+        s.act(Action::GoToRoom(room));
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--colour", colour]);
+        s.settle();
+        s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap()
+    });
+    s.act(Action::GoToRoom(1));
+    s.act(Action::ToggleOverview);
+    s.input(Input::Motion { x: 4.0, y: 540.0 });
+    s.settle();
+    ids
+}
+
+/// The window of this colour drawn in the middle of the screen.
+#[track_caller]
+fn in_the_middle(s: &Stroma, colour: [u8; 3], when: &str) {
+    let (x, y, _) = colour_at(s, colour).unwrap_or_else(|| panic!("{when}: its window is not in sight"));
+    assert!((x - 960.0).abs() < 4.0 && (y - 540.0).abs() < 4.0, "{when}: its window is at {x:.0}, {y:.0}");
+}
+
+/// In the overview the room gone to is in the middle, however it is gone
+/// to (Akusen 2026-12-15: the focus going to its window, still on its way,
+/// moved the camera to bring it in, and it stayed moved), and though the
+/// map had been moved by hand.
+#[test]
+fn the_overview_keeps_the_room_shown_in_the_middle() {
+    let mut s = Stroma::start();
+    let ids = a_room_each_in_the_overview(&mut s);
+    in_the_middle(&s, RED, "opened");
+    for (by, id, colour) in [(120, ids[1], GREEN), (120, ids[2], BLUE), (-120, ids[1], GREEN), (-120, ids[0], RED)] {
+        s.input(Input::Axis { dy: f64::from(by) / 8.0, steps: by });
+        s.settle();
+        assert_eq!(s.focused(), Some(id));
+        in_the_middle(&s, colour, "a notch of the wheel");
+    }
+    // Two at once, the second while the first moves.
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    std::thread::sleep(Duration::from_millis(60));
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    s.settle();
+    in_the_middle(&s, BLUE, "two notches");
+    s.act(Action::GoToRoom(1));
+    s.settle();
+    in_the_middle(&s, RED, "a key");
+    // Moved by hand (a drag on nothing, where the key did not bring the
+    // pointer), then on to a room.
+    s.input(Input::Motion { x: 200.0, y: 700.0 });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Motion { x: 300.0, y: 760.0 });
+    s.input(Input::Motion { x: 400.0, y: 800.0 });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let (x, ..) = colour_at(&s, RED).expect("the map moved, its window in sight");
+    assert!(x > 1100.0, "the map stays where it is put: {x:.0}");
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    s.settle();
+    in_the_middle(&s, GREEN, "a notch, the map moved by hand");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
+/// Two fingers scrolling in the overview move the rooms as three do: with
+/// the fingers, to the nearest room when they lift, and nothing left over
+/// for the next time (Akusen 2026-12-15: a notch every 50 units of travel
+/// went through several).
+#[test]
+fn two_fingers_in_the_overview_go_to_the_next_room() {
+    let mut s = Stroma::start();
+    let ids = a_room_each_in_the_overview(&mut s);
+    let scroll = |s: &Stroma, by: f64, wait: u64| {
+        for _ in 0..10 {
+            s.input(Input::Scroll { dx: None, dy: Some(by / 10.0) });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        std::thread::sleep(Duration::from_millis(wait));
+    };
+    let lift = |s: &Stroma| {
+        s.input(Input::Scroll { dx: Some(0.0), dy: Some(0.0) });
+        s.settle();
+    };
+    scroll(&s, 120.0, 250);
+    let (_, y, _) = colour_at(&s, RED).expect("the first room's window");
+    assert!(y < 500.0 && y > 200.0, "it follows the fingers: {y:.0}");
+    lift(&s);
+    assert_eq!(s.focused(), Some(ids[0]), "not far enough: back");
+    in_the_middle(&s, RED, "back");
+    for _ in 0..3 {
+        scroll(&s, 100.0, 250);
+        lift(&s);
+    }
+    assert_eq!(s.focused(), Some(ids[0]), "nothing is left over from a scroll to the next");
+    scroll(&s, 280.0, 250);
+    lift(&s);
+    assert_eq!(s.focused(), Some(ids[1]), "one room, not several");
+    in_the_middle(&s, GREEN, "the next room");
+    // A flick, short: the next.
+    scroll(&s, 90.0, 0);
+    lift(&s);
+    assert_eq!(s.focused(), Some(ids[2]), "a flick goes to the next");
+    in_the_middle(&s, BLUE, "flicked");
+    scroll(&s, -560.0, 250);
+    lift(&s);
+    assert_eq!(s.focused(), Some(ids[0]), "far, two rooms");
+    in_the_middle(&s, RED, "two rooms back");
+    // Sideways, nothing.
+    for _ in 0..10 {
+        s.input(Input::Scroll { dx: Some(30.0), dy: None });
+    }
+    lift(&s);
+    in_the_middle(&s, RED, "sideways");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
 /// Three fingers pinched zoom the screen as far as they spread; two do
 /// with Mod held, and are the program's without.
 #[test]
@@ -5482,7 +5649,7 @@ fn a_division_is_saved_by_name() {
 
 /// A dialog floats, in the middle, with the focus, however it says it is
 /// one: a parent named before its first commit or just after (GTK's
-/// portal, Figma's export: Akusen 2026-12-12), xdg-dialog-v1, or a
+/// portal, Figma's export: Akusen 2026-12-12), xdg-dialog-v1's modal, or a
 /// portal's window with no parent at all.
 #[test]
 fn a_dialog_floats_however_it_says_so() {
@@ -5491,7 +5658,7 @@ fn a_dialog_floats_however_it_says_so() {
     let handle = c.wait_for("exported ", Duration::from_secs(5)).trim_start_matches("exported ").to_owned();
     s.settle();
     let main = s.windows()[0].id;
-    let cases: [&[&str]; 4] = [&["--import", &handle], &["--import-late", &handle], &["--dialog"], &["--app-id", "xdg-desktop-portal-gtk"]];
+    let cases: [&[&str]; 4] = [&["--import", &handle], &["--import-late", &handle], &["--modal"], &["--app-id", "xdg-desktop-portal-gtk"]];
     for args in cases {
         let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
         s.client(args);
@@ -5516,6 +5683,17 @@ fn a_dialog_floats_however_it_says_so() {
     }
 }
 
+/// A program's main window with an xdg-dialog-v1 object that is not modal
+/// and has no parent is no dialog: tiled, as GTK's are.
+#[test]
+fn a_window_not_modal_and_with_no_parent_is_tiled() {
+    let mut s = Stroma::start();
+    s.client(&["--dialog"]);
+    s.settle();
+    let w = &s.windows()[0];
+    assert!(!w.floating, "{w:?}");
+}
+
 /// A dialog of a floating window stays over it when that window takes the
 /// focus: a file chooser's "replace?" was left under the chooser, out of
 /// reach (Akusen 2026-12-14).
@@ -5524,7 +5702,7 @@ fn a_dialog_stays_over_its_floating_window() {
     // The focus where the keys put it: the pointer brought to the chooser's
     // middle would otherwise hand it back to the dialog there.
     let mut s = Stroma::start_config("[input]\nfocus-follows-mouse = false\n");
-    let c = s.client(&["--dialog", "--child", "--colour", "c06040"]);
+    let c = s.client(&["--modal", "--child", "--colour", "c06040"]);
     c.wait_for("child", Duration::from_secs(5));
     s.settle();
     let all = s.windows();
@@ -5543,6 +5721,83 @@ fn a_dialog_stays_over_its_floating_window() {
     s.settle();
     assert!(s.windows().iter().any(|w| w.id == main && w.focused), "{:#?}", s.windows());
     assert!(here(&s).starts_with(&format!("window here (`under`): {child} ")), "{}", here(&s));
+}
+
+/// What a program at work in the scratchpad opens, opens there: a dialog,
+/// and a fullscreen window that names no parent (Telegram's picture
+/// viewer), though a rule sends the program to a room of its own (Akusen,
+/// 2026-12-15). Closed, the scratchpad is as it was.
+#[test]
+fn a_window_opened_from_the_scratchpad_stays_in_it() {
+    const BTN_LEFT: u32 = 0x110;
+    for viewer in [true, false] {
+        let mut s = Stroma::start_config("[[room]]\nname = \"Comms\"\nmonitor = \"STROMA-1\"\n\n[[rule]]\napp-id = \"^stroma.test$\"\nroom = \"Comms\"\n");
+        let c = s.client(if viewer { &["--colour", "4060c0", "--child", "--on-press", "--viewer"] } else { &["--colour", "4060c0", "--child", "--on-press"] });
+        s.settle();
+        s.act(Action::SendToScratchpad);
+        s.act(Action::ToggleScratchpad);
+        s.settle();
+        let main = s.windows()[0].clone();
+        let [x, y, w, h] = main.rect;
+        s.input(Input::Motion { x: x + w / 2.0, y: y + h / 2.0 });
+        for pressed in [true, false] {
+            s.input(Input::Button { button: BTN_LEFT, pressed });
+        }
+        c.wait_for("child ", Duration::from_secs(5));
+        s.settle();
+        let all = s.windows();
+        let child = all.iter().find(|w| w.id != main.id).expect("what it opened");
+        assert_eq!(child.room, main.room, "viewer {viewer}: in the scratchpad: {all:#?}");
+        assert!(child.focused && child.floating != viewer, "{child:?}");
+        let [cx, cy, cw, ch] = child.rect;
+        assert!(cx >= 0.0 && cy >= 0.0 && cw > 100.0 && cx + cw <= 960.0 && cy + ch <= 1080.0, "viewer {viewer}: within it: {child:?}");
+        if viewer {
+            assert!(cw >= w && ch >= h, "all of it: {child:?} over {main:?}");
+            // Its corners round, as the scratchpad's are: what it draws is
+            // at its edge's middle, not in its corner.
+            let grey = |p: [u8; 3]| p.iter().all(|v| v.abs_diff(0x90) < 6);
+            let at = |x: f64, y: f64| {
+                let p = s.pixel(x, y);
+                [p[0], p[1], p[2]]
+            };
+            assert!(grey(at(cx + cw - 4.0, cy + ch / 2.0)), "its right edge: {:?}", at(cx + cw - 4.0, cy + ch / 2.0));
+            for y in [cy + 2.0, cy + ch - 3.0] {
+                assert!(!grey(at(cx + cw - 3.0, y)), "a corner of it at {y}: {:?}", at(cx + cw - 3.0, y));
+            }
+        }
+        s.act(Action::CloseWindow(Some(child.id)));
+        s.settle();
+        let left = s.windows();
+        assert!(left.len() == 1 && left[0].focused && left[0].rect == main.rect, "as it was: {left:#?}");
+    }
+}
+
+/// The rooms switched (Mod+wheel's action) under the scratchpad shown: it
+/// does not move, its window keeps the keys, the room behind changes.
+#[test]
+fn the_rooms_switch_behind_the_scratchpad() {
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("6"))]);
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    let chat = s.focused().unwrap();
+    s.act(Action::SendToScratchpad);
+    s.act(Action::ToggleScratchpad);
+    s.settle();
+    assert_eq!(s.focused(), Some(chat));
+    let at = colour_at(&s, BLUE).expect("the scratchpad's window");
+    let orange = |s: &Stroma| run_of(s, [0xc0, 0x60, 0x40]);
+    assert!(orange(&s) > 200, "the room behind it");
+    s.act(Action::SwitchRoom(1));
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(colour_at(&s, BLUE), Some(at), "it stays still as the room goes");
+    }
+    s.settle();
+    assert_eq!(colour_at(&s, BLUE), Some(at));
+    assert!(orange(&s) < 8, "another room behind it");
+    assert_eq!(s.focused(), Some(chat), "the keys still its");
 }
 
 /// A dialog a rule racks is tiled beside its program's window, which makes

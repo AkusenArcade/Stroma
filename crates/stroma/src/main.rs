@@ -15,7 +15,6 @@ mod arrival;
 mod backend;
 mod config_cli;
 mod constraints;
-mod feed;
 mod focus;
 mod found;
 mod foreign_toplevel;
@@ -30,6 +29,7 @@ mod dnd;
 mod effects;
 mod gamma;
 mod gestures;
+mod glass;
 mod heads;
 mod layers;
 mod lock;
@@ -211,7 +211,6 @@ fn run(o: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let socket_path = stroma_ipc::socket_path(&server.socket);
     let startup = config.config().startup.clone();
-    let feed_path = socket_path.with_file_name(format!("stroma-scene.{}.sock", server.socket));
     let protocols = protocols::Protocols::new(&server.handle, events.handle());
     let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), heads, protocols);
     let (rendered_tx, rendered) = channel::channel::<Instant>();
@@ -228,7 +227,6 @@ fn run(o: Options) -> Result<(), String> {
     if let Err(e) = watch::Watch::start(&events.handle(), &app.config.watched()) {
         log::warn!("config not watched: {e}");
     }
-    feed::listen(&events.handle(), &feed_path)?;
     // The portal backend (screen casts), on the session bus: not headless
     // unless asked, as tests run many Stromas at once.
     if !headless || std::env::var_os("STROMA_PORTAL").is_some() {
@@ -243,7 +241,6 @@ fn run(o: Options) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         app.portal = portal::Portal::start(calls);
     }
-    log::info!("scene feed: {}", feed_path.display());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
     // A session: what systemd and D-Bus start (portals, the programs a
     // notification or a link opens) finds Stroma, before the startup
@@ -294,7 +291,6 @@ fn run(o: Options) -> Result<(), String> {
         app.tell_session(false);
     }
     let _ = std::fs::remove_file(&socket_path);
-    let _ = std::fs::remove_file(&feed_path);
     log::info!("{} frames", app.frames);
     Ok(())
 }

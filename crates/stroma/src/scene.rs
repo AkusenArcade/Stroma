@@ -84,8 +84,14 @@ impl SceneState {
         self.shown.remove(surface);
     }
 
+    /// A client gone, and its resources with it: a shell started again is
+    /// another client, and sends its own.
     pub fn forget_client(&mut self, client: &ClientId) {
         self.decoders.remove(client);
+    }
+
+    pub fn clients(&self) -> usize {
+        self.decoders.len()
     }
 }
 

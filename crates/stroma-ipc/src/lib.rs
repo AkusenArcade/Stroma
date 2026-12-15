@@ -782,6 +782,10 @@ pub struct Stats {
     pub wakeups: u64,
     pub textures: usize,
     pub texture_bytes: u64,
+    /// Programs whose draw lists Stroma keeps resources for (a shell's
+    /// fonts and pictures): gone with the program.
+    #[serde(default)]
+    pub scene_clients: usize,
 }
 
 pub type Answer = Result<Reply, String>;

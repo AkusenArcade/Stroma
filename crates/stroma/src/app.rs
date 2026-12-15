@@ -24,7 +24,7 @@ use stroma_ipc::{Answer, Input, Recorded, Reply, Request};
 use stroma_space::{Point, Rect, Size, Space, WindowId};
 
 use crate::access::Pressed;
-use crate::{backend::Backend, feed::Feed, scene::SceneState, server::Server, surfaces::Surfaces};
+use crate::{backend::Backend, scene::SceneState, server::Server, surfaces::Surfaces};
 
 /// A window in the scene: the box it is placed and faded by, the capsule
 /// its pictures are cut to, the box holding them, and its ring, drawn over
@@ -208,7 +208,6 @@ pub struct App {
     pub config: Keeper,
     pub socket_path: std::path::PathBuf,
     /// A draw list another program sends (the scene protocol's trial).
-    pub feed: Feed,
     pub(crate) keys: Vec<Key>,
     modes: HashMap<String, Vec<Key>>,
     mode: Option<String>,
@@ -411,6 +410,17 @@ pub(crate) fn col(s: &mut Scene, n: NodeId, p: Prop, c: [f32; 4]) {
 pub(crate) fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
     let _ = s.set(n, p, Value::Text(t.to_owned()), None);
 }
+/// A window's corners: the look's; square when it is the whole screen; on a
+/// scratchpad, which it fills to just inside its outline, round as that is
+/// there (Akusen, 2026-12-15: square, they stuck out of it).
+fn corners(look: &Look, fullscreen: bool, pad: bool) -> f32 {
+    match (fullscreen, pad) {
+        (false, _) => look.radius,
+        (true, false) => 0.0,
+        (true, true) => (look.radius - crate::scratchpad::PAD_INSET).max(0.0),
+    }
+}
+
 /// Placed by its own offsets, not by the layout engine.
 pub(crate) fn overlay(s: &mut Scene, n: NodeId) {
     let _ = s.set(n, Prop::Overlay, Value::Bool(true), None);
@@ -475,7 +485,6 @@ impl App {
             space,
             config,
             socket_path,
-            feed: Feed::new(fonts),
             keys: Vec::new(),
             modes: HashMap::new(),
             mode: None,
@@ -767,6 +776,7 @@ impl App {
     pub(crate) fn ring_of(&mut self, id: WindowId) {
         let Some(win) = self.windows.get(&id) else { return };
         let (f, full) = (win.frame, win.fullscreen);
+        let pad = self.space.in_pad(id);
         let lit = self.lit == Some(id);
         // Selected (plan, phase 9): the theme's primary, plain and a little
         // wider, not the focus's light (Akusen 2026-12-14: a fainter light
@@ -777,7 +787,7 @@ impl App {
         let selected = !lit && chosen;
         let look = self.look;
         let s = &mut self.scene;
-        let radius = if full { 0.0 } else { look.radius };
+        let radius = corners(&look, full, pad);
         num(s, f.cut, Prop::Radius, radius, None);
         num(s, f.ring, Prop::Radius, radius, None);
         num(s, f.ring, Prop::Stroke, if selected { look.ring_width + SELECTED_WIDTH } else { look.ring_width }, None);
@@ -864,7 +874,10 @@ impl App {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
-        let uv = [(rect[0] - x) / w, (rect[1] - y) / h, (rect[0] + rect[2] - x) / w, (rect[1] + rect[3] - y) / h];
+        // Of the picture's part shown, then of its whole buffer.
+        let [u0, v0, u1, v1] = picture.uv;
+        let (u, v) = (|t: f32| u0 + t * (u1 - u0), |t: f32| v0 + t * (v1 - v0));
+        let uv = [u((rect[0] - x) / w), v((rect[1] - y) / h), u((rect[0] + rect[2] - x) / w), v((rect[1] + rect[3] - y) / h)];
         Some(genoma_render::Mask { key: picture.key, uv: Some(uv), full_at: FROST_FULL_AT })
     }
 
@@ -977,7 +990,7 @@ impl App {
             let m = self.space.monitors().iter().find(|m| m.name == name)?.id;
             self.space.active_room(m)
         });
-        let room = back.as_ref().and_then(|b| b.room).or(room);
+        let room = back.as_ref().and_then(|b| b.room).or_else(|| self.pad_of_kin(id)).or(room);
         // Given back with its room's zones.
         if let (Some(r), Some(p)) = (room, back.as_ref().and_then(|b| b.preset.clone()))
             && self.space.room(r).is_some_and(|x| x.preset() != Some(&p))
@@ -1065,6 +1078,33 @@ impl App {
         self.note_parent(id);
         self.order();
         self.arrange();
+    }
+
+    /// The scratchpad shown, when the program of a new window is at work in
+    /// it: its dialogs, and the windows it opens from there, open there too,
+    /// whatever room a rule gives the program. Telegram's picture viewer, a
+    /// fullscreen window that names no parent, went to the room of
+    /// Telegram's rule, on another monitor (Akusen, 2026-12-15).
+    fn pad_of_kin(&self, id: WindowId) -> Option<stroma_space::RoomId> {
+        self.space.pad_shown()?;
+        let pad = self.space.pad()?;
+        let here = |w: &WindowId| self.space.room_of(*w) == Some(pad);
+        if let Some(parent) = self.windows.get(&id)?.toplevel.parent().and_then(|p| self.parent_window(p)) {
+            return here(&parent).then_some(pad);
+        }
+        let at_work = self.space.focused().filter(here)?;
+        (self.pid_of(id)? == self.pid_of(at_work)?).then_some(pad)
+    }
+
+    /// The process a window is of: an X11 one says, its client being
+    /// Xwayland.
+    fn pid_of(&self, id: WindowId) -> Option<i32> {
+        let t = &self.windows.get(&id)?.toplevel;
+        if let Some(x) = t.x11() {
+            return x.pid().map(|p| p as i32);
+        }
+        let client = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(t.wl_surface())).ok()?;
+        client.get_credentials(&self.server.handle).ok().map(|c| c.pid)
     }
 
     /// The space told which window `id` is a dialog of, so it stays over
@@ -1397,7 +1437,7 @@ impl App {
         let kept = self.surfaces.detach(&self.renderer, parts);
         for (n, p) in images.iter().zip(pictures) {
             if let Some((_, before)) = kept.1.iter().find(|(emptied, _)| *emptied == p.key) {
-                text(&mut self.scene, *n, Prop::Src, &format!("genoma:external/{before}/{}", p.opaque as u8));
+                text(&mut self.scene, *n, Prop::Src, &crate::surfaces::Part { key: *before, ..p.clone() }.src());
             }
         }
         let close = self.motion.close;
@@ -1517,7 +1557,7 @@ impl App {
                     num(s, *n, Prop::OffsetY, p.at.1, None);
                     num(s, *n, Prop::Width, p.size.0, None);
                     num(s, *n, Prop::Height, p.size.1, None);
-                    text(s, *n, Prop::Src, &format!("genoma:external/{}/{}", p.key, p.opaque as u8));
+                    text(s, *n, Prop::Src, &p.src());
                     let _ = s.set(*n, Prop::Present, Value::Bool(true), None);
                 }
                 None => {
@@ -1703,6 +1743,12 @@ impl App {
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
+                // Sent into a scratchpad or out of it, fullscreen.
+                if win.fullscreen {
+                    let radius = corners(&self.look, true, p.over);
+                    num(s, f.cut, Prop::Radius, radius, None);
+                    num(s, f.ring, Prop::Radius, radius, None);
+                }
                 // Resized by hand, a tile is drawn at the size its client
                 // has drawn, not the one just asked: else for a frame the
                 // frame and its picture differ, and what is behind shows
@@ -2220,7 +2266,7 @@ impl App {
 
     /// The action a mouse button or the wheel is bound to, with the
     /// modifiers held now.
-    fn pointer_bound(&self, trigger: Trigger) -> Option<Action> {
+    pub(crate) fn pointer_bound(&self, trigger: Trigger) -> Option<Action> {
         let m = self.server.seat.get_keyboard()?.modifier_state();
         self.bound(&m, trigger)
     }
@@ -2433,6 +2479,9 @@ impl App {
     /// under the pointer as fingers, whose lifting it hears too, so a list
     /// let go goes on by itself.
     fn finger_scroll(&mut self, dx: Option<f64>, dy: Option<f64>, time: u32) {
+        if self.overview_scrolled(dx.unwrap_or(0.0), dy.unwrap_or(0.0)) {
+            return;
+        }
         let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Finger);
         let mut told = false;
         for (axis, d) in [(InputAxis::Horizontal, dx), (InputAxis::Vertical, dy)] {
@@ -2469,6 +2518,10 @@ impl App {
             a => a,
         })).into();
         if up.is_some() || down.is_some() {
+            // Fingers lifted: what was left of a notch is not the next's.
+            if dy == 0.0 && steps == 0 {
+                self.wheel = 0.0;
+            }
             self.wheel += if steps != 0 { f64::from(steps) / 120.0 } else { dy / WHEEL_FINGER };
             while self.wheel >= 1.0 {
                 self.wheel -= 1.0;
@@ -2527,6 +2580,9 @@ impl App {
         let left = self.pointer_bound(Trigger::Tilt(-1));
         let right = self.pointer_bound(Trigger::Tilt(1));
         if left.is_some() || right.is_some() {
+            if dx == 0.0 && steps == 0 {
+                self.tilt = 0.0;
+            }
             self.tilt += if steps != 0 { f64::from(steps) / 120.0 } else { dx / WHEEL_FINGER };
             while self.tilt >= 1.0 {
                 self.tilt -= 1.0;
@@ -2688,11 +2744,9 @@ impl App {
             Action::FocusColumn(by) => self.space.focus_column(by as isize),
             Action::MoveColumn(by) => self.space.move_column(by as isize),
             Action::SwitchRoom(by) => {
-                // A scratchpad shown: the next one instead.
-                if !self.space.switch_pad(by as isize) {
-                    let monitor = self.heads[self.pointer_head()].monitor;
-                    self.space.switch_room(monitor, by as isize);
-                }
+                // Under the scratchpad shown, which stays.
+                let monitor = self.heads[self.pointer_head()].monitor;
+                self.space.switch_room(monitor, by as isize);
             }
             Action::SendToRoom(by) => self.space.send_to_room(by as isize),
             Action::Undo => {
@@ -3000,6 +3054,7 @@ impl App {
                     wakeups: self.wakeups - wakeups,
                     textures: s.textures,
                     texture_bytes: s.texture_bytes,
+                    scene_clients: self.scene_protocol.clients(),
                 }))
             }
             Request::Screenshot(path) => self.screenshot(&path, None).map(|_| Reply::Done),
@@ -3057,9 +3112,10 @@ impl App {
                 let (title, app_id) = w.toplevel.title_and_app();
                 let (title, app_id) = ((!title.is_empty()).then_some(title), (!app_id.is_empty()).then_some(app_id));
                 let pid = self.server.handle.get_client(smithay::reexports::wayland_server::Resource::id(surface)).ok().and_then(|c| c.get_credentials(&self.server.handle).ok()).map(|c| c.pid);
+                let whole = self.space.room_rect(p.room).filter(|_| w.fullscreen && p.floating);
                 let room = self.space.room_rect(p.room).unwrap_or_default();
                 let spot = self.space.place(p.window).map(|pl| pl.spot).filter(|_| !moving);
-                let Rect { x, y, w: width, h } = if w.fullscreen && p.floating { room } else { p.rect };
+                let Rect { x, y, w: width, h } = whole.unwrap_or(p.rect);
                 Some(stroma_ipc::Window {
                     id: p.window,
                     app_id,
@@ -3123,13 +3179,11 @@ impl App {
         })
     }
 
-    /// Stroma's own scene, then what the feed sends over it: under each of
-    /// its glass shapes Stroma's windows frosted, in this same frame.
-    /// `cursor`: with the pointer drawn over it (frames, and captures that
-    /// ask for it; not screenshots for tests).
     /// What a head shows now, in its own coordinates: the windows' scene
     /// seen from its origin, its layer surfaces, the popups of its windows
-    /// and of its layer surfaces, the pointer if it is on it.
+    /// and of its layer surfaces, the pointer if it is on it. `cursor`:
+    /// with the pointer drawn over it (frames, and captures that ask for
+    /// it; not screenshots for tests).
     pub fn composed(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         let scale = self.heads[head].scale as f32;
         self.composed_logical(head, cursor, true).scaled(scale)
@@ -3180,7 +3234,7 @@ impl App {
             let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
             self.draw_layers(&mut list, head, &[Layer::Background]);
             list.split();
-            crate::feed::backdrop(&mut list, [w, h], [0.0, 0.0, w, h], 0.0, crate::overview::FROST, genoma_render::Image::NO_FILTER, 0x0e0e_0000 | head as u64);
+            crate::glass::backdrop(&mut list, [w, h], [0.0, 0.0, w, h], 0.0, crate::overview::FROST, genoma_render::Image::NO_FILTER, 0x0e0e_0000 | head as u64);
             if let Some(frost) = list.images.last_mut() {
                 frost.alpha = s;
             }
@@ -3210,7 +3264,6 @@ impl App {
         } else {
             self.draw_layers(&mut list, head, over);
         }
-        self.draw_fed(&mut list, head);
         self.draw_own_question(&mut list, head);
         self.draw_drag_icon(&mut list, head);
         if cursor {
@@ -3271,7 +3324,7 @@ impl App {
         {
             let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
             let (sigma, filter) = self.shell_glass();
-            crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0bad_0000 | head as u64);
+            crate::glass::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0bad_0000 | head as u64);
             list.split();
         }
         // What is behind a see-through window frosted, as the shell's glass
@@ -3293,7 +3346,7 @@ impl App {
                     continue;
                 }
                 let before = list.images.len();
-                crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f40_0000_0000 | id);
+                crate::glass::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f40_0000_0000 | id);
                 if list.images.len() > before
                     && let Some(frost) = list.images.last_mut()
                 {
@@ -3373,7 +3426,7 @@ impl App {
                         let Some(e) = self.scene.extent(win.frame.node) else { continue };
                         let r = [e[0] - o.0, e[1] - o.1, e[2], e[3]];
                         let before = list.images.len();
-                        crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f41_0000_0000 | id);
+                        crate::glass::backdrop(list, [w, h], r, self.look.radius, sigma, filter, 0x0f41_0000_0000 | id);
                         if list.images.len() > before
                             && let Some(frost) = list.images.last_mut()
                         {
@@ -3404,22 +3457,6 @@ impl App {
         // X11's menus and tooltips, where X11 puts them, over the windows.
         self.draw_x11_overlays(list, head);
         self.draw_lifted(list, head);
-    }
-
-    /// What a test fed (crate::feed), on the first head.
-    fn draw_fed(&mut self, list: &mut genoma_render::DrawList, head: usize) {
-        let (w, h) = self.heads[head].size;
-        if let Some(fed) = self.feed.list.as_ref().filter(|_| head == 0) {
-            let [x, y] = self.feed.at;
-            for (n, b) in self.feed.blurs.iter().enumerate() {
-                crate::feed::backdrop(list, [w as f32, h as f32], [b[0] + x, b[1] + y, b[2], b[3]], b[4], GLASS, genoma_render::Image::NO_FILTER, 0xfeed_0000 | n as u64);
-            }
-            list.split();
-            log::debug!("fed: {} rects, {} texts, {} images, {} fields, {} breaks", fed.rects.len(), fed.texts.len(), fed.images.len(), fed.fields.len(), fed.breaks.len());
-            // `shifted` takes away: the list's corner goes to (x, y).
-            list.append(fed.clone().shifted(-x, -y));
-            log::debug!("composed: {} rects, {} texts, {} images, {} groups, {} layers", list.rects.len(), list.texts.len(), list.images.len(), list.groups.len(), list.layers().count());
-        }
     }
 
     /// The windows on their way from another head to theirs, over this
@@ -3606,9 +3643,9 @@ impl App {
         motion.moving |= self.step_found(now);
         motion.moving |= self.zones_settle(now);
         motion.moving |= self.step_soften(now);
-        // Changed for every head: Stroma's own scene, the feed, what is
+        // Changed for every head: Stroma's own scene, what is
         // not one surface's. Changed for some: the surfaces touched.
-        let all = std::mem::take(&mut self.feed.changed) | std::mem::take(&mut self.layers_dirty) | lens_moving;
+        let all = std::mem::take(&mut self.layers_dirty) | lens_moving;
         let scene = self.scene.take_dirty();
         let touched = std::mem::take(&mut self.touched);
         let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();

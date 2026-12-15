@@ -5,6 +5,40 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.6 — 2026-12-15
+
+- Electron and Chromium windows are no longer squeezed to one side, black
+  beside them, while they are resized on a monitor at a fractional scale:
+  they draw into larger buffers then and show a part of them, and only
+  that part is drawn now (the viewport's source).
+- A program's main window that says it is not modal is tiled: GTK programs
+  that mark every window of theirs so (Hylki) opened floating over the
+  others. A dialog floats as before.
+- What a program in the scratchpad opens, opens in the scratchpad: its
+  dialogs, and a window of its own such as Telegram's picture viewer, even
+  when a rule sends that program to a room. Floating windows are laid out
+  on the scratchpad, over its windows; sent there before, one was lost
+  from sight.
+- **Breaking:** there is one scratchpad, not several. Mod+wheel (and the
+  rooms' swipe) with it open switches the room behind it, and it stays
+  open in front with the focus; its windows are side by side, gone
+  through with Mod+Ctrl+Alt+wheel or a horizontal scroll with Mod.
+- A window fullscreen in the scratchpad has its rounded corners: square,
+  they stuck out of it.
+- Two fingers scrolling on a touchpad in the overview move the rooms as
+  three do: with the fingers, and to the nearest room when they lift (a
+  flick goes to the next). They went a room every few millimetres, several
+  at a swipe, and what was left of one scroll counted for the next.
+- In the overview the room gone to is always in the middle: the camera
+  moved to bring in its window, still on its way there, and stayed moved,
+  with the wheel and the keys too. A map moved by hand comes back to the
+  middle when another room is gone to.
+- A shell started again leaves nothing behind: what it had sent to be drawn
+  (fonts, pictures, a few megabytes) stayed in Stroma's memory until the end
+  of the session, once for every restart.
+- The `stroma-scene.*.sock` socket is gone: left from the first trials of
+  the scene protocol, it let any program draw over the desktop.
+
 ## 0.1.0-beta.5 — 2026-12-15
 
 - A bind on a key that is not a letter answers by the key's place as well

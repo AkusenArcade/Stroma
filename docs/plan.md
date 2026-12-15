@@ -531,7 +531,8 @@ Stroma instead of niri/Umbriel, and the first public test package.
   another room, numbers, typing to find, a data drag dropped where it is
   let go; the scratchpad (Mod+middle button, Mod+Ctrl+middle to send a
   window): scratchpads as rooms of their own over the shown room, from the
-  left (the bottom on a tall screen), on a plate, as many as hold windows,
+  left (the bottom on a tall screen), on a plate, as many as hold windows
+  (one alone since 2026-12-15, the rooms switched under it),
   a game's pointer taken while shown and given back; a lone column in the
   middle of the screen (`center-single-column`, on by default). Left of
   the scratchpad's design: dragging windows between it and the room, and

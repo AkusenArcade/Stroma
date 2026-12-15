@@ -54,6 +54,35 @@ pub struct Part {
     pub size: (f32, f32),
     pub key: u64,
     pub opaque: bool,
+    /// The part of its buffer shown, of its whole 0 to 1: the viewport's
+    /// source. Chromium and Electron draw into buffers larger than they
+    /// are while they are resized, and show a part; drawn whole, a window
+    /// was squeezed to one side with the buffer's empty rest, black, beside
+    /// it (Akusen, 2026-12-15).
+    pub uv: [f32; 4],
+}
+
+/// A buffer shown whole.
+pub const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+impl Part {
+    /// What an image node shows it by.
+    pub fn src(&self) -> String {
+        let [u0, v0, u1, v1] = self.uv;
+        match self.uv == WHOLE {
+            true => format!("genoma:external/{}/{}", self.key, self.opaque as u8),
+            false => format!("genoma:external/{}/{}/{u0},{v0},{u1},{v1}", self.key, self.opaque as u8),
+        }
+    }
+}
+
+/// The part of a buffer `whole` large (in its surface's units) a viewport's
+/// source shows, 0 to 1.
+fn shown_part(source: [f32; 4], whole: (f32, f32)) -> [f32; 4] {
+    let [x, y, w, h] = source;
+    let of = |v: f32, all: f32| if all > 0.0 { (v / all).clamp(0.0, 1.0) } else { 0.0 };
+    let part = [of(x, whole.0), of(y, whole.1), of(x + w, whole.0), of(y + h, whole.1)];
+    if part[2] > part[0] && part[3] > part[1] { part } else { WHOLE }
 }
 
 pub struct Surfaces {
@@ -490,14 +519,19 @@ impl Surfaces {
             .filter_map(|(s, at)| {
                 let b = self.shown.get(&s.id())?;
                 let b = if self.blank.contains(&s.id()) { self.earlier.get(&s.id()).unwrap_or(b) } else { b };
-                let to = with_states(s, |st| st.cached_state.get::<ViewportCachedState>().current().dst);
-                let size = to.map_or(b.size, |d| (d.w as f32, d.h as f32));
+                let (from, to) = with_states(s, |st| {
+                    let mut v = st.cached_state.get::<ViewportCachedState>();
+                    let v = v.current();
+                    (v.src.map(|r| [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]), v.dst)
+                });
+                let uv = from.map_or(WHOLE, |r| shown_part(r, b.size));
+                let size = to.map(|d| (d.w as f32, d.h as f32)).or(from.map(|r| (r[2], r[3]))).unwrap_or(b.size);
                 // Said opaque by its client (its opaque region covers it):
                 // drawn so, whatever its alpha holds. OBS's preview has
                 // an alpha it never meant, and says it is opaque.
                 let c = client_scale(s) as f32;
                 let opaque = b.opaque || with_states(s, |st| covers(st.cached_state.get::<SurfaceAttributes>().current().opaque_region.as_ref(), (size.0 * c, size.1 * c)));
-                Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque })
+                Some(Part { surface: s.id(), at: (at.0 - offset.0, at.1 - offset.1), size, key: b.key, opaque, uv })
             })
             .collect()
     }

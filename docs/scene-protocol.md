@@ -80,7 +80,8 @@ shaped again in Stroma, with the same font files.
    live window, its glass blurring the window, in one frame. **Done
    2026-11-30**: `examples/cell.rs` builds a cell with Genoma (thin fill, lit
    rim, `blur`, a text that changes every second) and sends its list, its
-   blur shapes and its place; Stroma (`feed.rs`) lays its windows' frost
+   blur shapes and its place; Stroma (`feed.rs`, both taken out 2026-12-15:
+   step 3 does it) lays its windows' frost
    under each shape, as Genoma's own backdrop does, then the list over it.
    Six lists in six seconds were 5 KB in all.
 

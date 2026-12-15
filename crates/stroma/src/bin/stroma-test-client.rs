@@ -70,6 +70,9 @@
 //! units out of focus, at once (a `soften` timing of none), and says
 //! `softened`.
 //!
+//! `--scene-resource` sends a picture over stroma-scene-v1, as a shell does
+//! before the lists that name it, and says `resource`.
+//!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
 //! `closed` when asked to close, after which it ends.
@@ -412,6 +415,11 @@ struct Client {
     /// `--child`: a dialog of its window, once that is drawn.
     child_wanted: bool,
     child: Option<Window>,
+    /// `--on-press`: that one opened at a press on its window instead;
+    /// `--viewer`: naming no parent and fullscreen, as Telegram's picture
+    /// viewer.
+    child_on_press: bool,
+    viewer: bool,
     /// `--blur`: the effect object, its region set at each new size.
     blur: Option<smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     /// `--pq`: its pixels said to be PQ over BT.2020 (color-management-v1).
@@ -420,6 +428,10 @@ struct Client {
     /// of round(size × S) pixels shown at its size through wp_viewport
     /// (Chromium, Electron at 1.5).
     viewport: Option<(f64, smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport)>,
+    /// `--spare N`, with `--viewport`: its buffer N pixels wider than what
+    /// it shows of it (the viewport's source), the rest black, as Chromium
+    /// and Electron draw while they are resized.
+    spare: u32,
     /// `--rooms`: the workspaces as told (handle, name, shown, place), and
     /// the one to activate.
     rooms: Vec<(ExtWorkspaceHandleV1, String, bool, u32)>,
@@ -971,7 +983,9 @@ fn main() {
     let mut client = Client {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
-        child_wanted: args.iter().any(|a| a == "--child"),
+        child_wanted: args.iter().any(|a| a == "--child") && !args.iter().any(|a| a == "--on-press"),
+        child_on_press: args.iter().any(|a| a == "--on-press"),
+        viewer: args.iter().any(|a| a == "--viewer"),
         child: None,
         shm,
         pool,
@@ -1002,6 +1016,7 @@ fn main() {
         blur: None,
         pq: None,
         viewport: None,
+        spare: value("--spare").and_then(|s| s.parse().ok()).unwrap_or(0),
         rooms: Vec::new(),
         rooms_want: None,
         ime: None,
@@ -1058,6 +1073,18 @@ fn main() {
         manager.soften(name, blur);
         queue.roundtrip(&mut client).expect("told");
         println!("softened");
+        std::mem::forget(manager);
+    }
+    if args.iter().any(|a| a == "--scene-resource") {
+        use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;
+        let manager: StromaSceneManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("stroma_scene_manager_v1");
+        // One pixel: width, height, RGBA.
+        let bytes = [1u32.to_le_bytes(), 1u32.to_le_bytes(), [255; 4]].concat();
+        let fd = rustix::fs::memfd_create(c"resource", rustix::fs::MemfdFlags::CLOEXEC).expect("a memfd");
+        rustix::io::write(&fd, &bytes).expect("written");
+        manager.resource(2, 0, 1, std::os::fd::AsFd::as_fd(&fd), bytes.len() as u32);
+        queue.roundtrip(&mut client).expect("sent");
+        println!("resource");
         std::mem::forget(manager);
     }
     if let Some(i) = args.iter().position(|a| a == "--tissue-look") {
@@ -1148,11 +1175,26 @@ fn main() {
 }
 
 impl Client {
+    fn open_child(&mut self, qh: &QueueHandle<Client>) {
+        let Shell::Window(parent) = &self.shell else { return };
+        let child = self.xdg.create_window(self.compositor.create_surface(qh), WindowDecorations::None, qh);
+        child.set_title("Stroma test child");
+        child.set_app_id("stroma.test");
+        if self.viewer {
+            child.set_fullscreen(None);
+        } else {
+            child.set_parent(Some(parent));
+        }
+        child.commit();
+        self.child = Some(child);
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Client>) {
         let (w, h) = self.size;
         // Through a viewport, the buffer is the size times its scale, in
         // pixels; the surface stays the size.
         let (bw, bh) = self.viewport.as_ref().map_or((w, h), |(s, _)| ((f64::from(w) * s).round() as u32, (f64::from(h) * s).round() as u32));
+        let (shown, bw) = (bw, bw + if self.viewport.is_some() { self.spare } else { 0 });
         let stride = bw as i32 * 4;
         let (buffer, canvas) = self.pool.create_buffer(bw as i32, bh as i32, stride, wl_shm::Format::Argb8888).expect("a buffer");
         // Animating, the colour's brightness steps each frame: every frame
@@ -1176,6 +1218,13 @@ impl Client {
                 px.copy_from_slice(&[v, v, v, 0xff]);
             }
         }
+        if bw > shown {
+            for (i, px) in canvas.chunks_exact_mut(4).enumerate() {
+                if i as u32 % bw >= shown {
+                    px.copy_from_slice(&[0, 0, 0, 0xff]);
+                }
+            }
+        }
         let surface = self.shell.wl_surface();
         if let Some(effect) = &self.blur {
             let region = smithay_client_toolkit::compositor::Region::new(&self.compositor).expect("a region");
@@ -1193,6 +1242,9 @@ impl Client {
         }
         if let Some((_, viewport)) = &self.viewport {
             viewport.set_destination(w as i32, h as i32);
+            if bw > shown {
+                viewport.set_source(0.0, 0.0, f64::from(shown), f64::from(bh));
+            }
         }
         surface.damage_buffer(0, 0, bw as i32, bh as i32);
         // Animating, the next callback is asked for even past the end: its
@@ -1281,13 +1333,8 @@ impl WindowHandler for Client {
             println!("child {w} {h}");
             return;
         }
-        if std::mem::take(&mut self.child_wanted) && let Shell::Window(parent) = &self.shell {
-            let child = self.xdg.create_window(self.compositor.create_surface(qh), WindowDecorations::None, qh);
-            child.set_title("Stroma test child");
-            child.set_app_id("stroma.test");
-            child.set_parent(Some(parent));
-            child.commit();
-            self.child = Some(child);
+        if std::mem::take(&mut self.child_wanted) {
+            self.open_child(qh);
         }
         // Told no size, it chooses: its fixed one, or 256 square.
         let own = self.fixed.unwrap_or((256, 256));
@@ -1489,6 +1536,9 @@ impl PointerHandler for Client {
                 && &e.surface == self.shell.wl_surface()
             {
                 println!("pressed");
+                if std::mem::take(&mut self.child_on_press) {
+                    self.open_child(qh);
+                }
                 if self.title_bar
                     && let Shell::Window(w) = &self.shell
                     && let Some(seat) = self.seats.seats().find(|s| self.seats.info(s).is_some_and(|i| i.has_pointer))

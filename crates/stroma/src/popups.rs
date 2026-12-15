@@ -204,7 +204,7 @@ pub fn push_part(list: &mut DrawList, p: &Part, at: (f32, f32)) {
         height: p.size.1 as u32,
         origin: [at.0 + p.at.0, at.1 + p.at.1],
         size: [p.size.0, p.size.1],
-        uv: [0.0, 0.0, 1.0, 1.0],
+        uv: p.uv,
         radius: 0.0,
         alpha: 1.0,
         clip: Rect::NO_CLIP,

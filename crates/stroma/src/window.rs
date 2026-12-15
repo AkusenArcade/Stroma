@@ -55,14 +55,16 @@ impl Toplevel {
     }
 
     /// A dialog: a window with a parent (X11: transient for one), one that
-    /// says it is (xdg-dialog-v1), or a portal's (`is_portal`) even
-    /// without a parent.
+    /// says it is modal (xdg-dialog-v1), or a portal's (`is_portal`) even
+    /// without a parent. An xdg-dialog-v1 object alone says nothing: GTK
+    /// makes one for a program's main window too, only to say it is not
+    /// modal (Hylki floated over the layout: Akusen, 2026-12-15).
     pub fn is_dialog(&self) -> bool {
         match self {
             Toplevel::Xdg(t) => {
                 t.parent().is_some()
                     || with_states(t.wl_surface(), |s| {
-                        s.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| d.lock().is_ok_and(|d| d.dialog_hint != smithay::wayland::shell::xdg::dialog::ToplevelDialogHint::Unknown))
+                        s.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| d.lock().is_ok_and(|d| d.dialog_hint == smithay::wayland::shell::xdg::dialog::ToplevelDialogHint::Modal))
                     })
                     || is_portal(&self.title_and_app().1)
             }

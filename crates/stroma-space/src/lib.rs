@@ -26,6 +26,10 @@ mod zones;
 
 use std::collections::HashMap;
 
+/// How far inside a scratchpad's outline its windows are cut, logical
+/// units: the rim stays whole.
+pub const PAD_INSET: f64 = 2.0;
+
 pub use dwindle::Layout;
 pub use geometry::{Axis, Point, Rect, Size};
 pub use hold::{Beside, HOLDER};
@@ -426,27 +430,24 @@ impl Space {
                 out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, zone: None }));
             }
         }
-        // The scratchpads over the room their monitor shows: the one shown
-        // in its place, the others stacked beside it as rooms are, across
-        // the way it comes in (switching them slides them along inside its
-        // plate); hidden, all past its edge.
-        if let Some(m) = self.pad_monitor() {
-            let tall = self.monitor(m).is_some_and(|m| m.size.h > m.size.w);
-            for (i, id) in self.pads.rooms.iter().enumerate() {
-                let on = self.pads.on.is_some();
-                let (Some(room), Some(mut area)) = (self.rooms.get(id), self.pad_area(m, on)) else { continue };
-                if on {
-                    let k = i as f64 - self.pads.shown as f64;
-                    if tall {
-                        area.x += k * (area.w + 2.0 * gap);
-                    } else {
-                        area.y += k * (area.h + 2.0 * gap);
-                    }
-                }
-                for zone in &room.zones {
-                    out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, if self.settings.centre_single { Single::Centre } else { Single::AsIs }).into_iter().map(|(window, rect)| Placed { window, rect, room: *id, floating: false, over: true, zone: None }));
-                }
+        // The scratchpad over the room its monitor shows, in its place;
+        // hidden, past its edge.
+        if let Some(m) = self.pad_monitor()
+            && let Some(id) = self.pad()
+            && let (Some(room), Some(area)) = (self.rooms.get(&id), self.pad_area(m, self.pads.on.is_some()))
+        {
+            let single = if self.settings.centre_single { Single::Centre } else { Single::AsIs };
+            for zone in &room.zones {
+                out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, single).into_iter().map(|(window, rect)| {
+                    let rect = if self.fullscreen.contains(&window) { Self::pad_filled(rect) } else { rect };
+                    Placed { window, rect, room: id, floating: false, over: true, zone: None }
+                }));
             }
+            // Its dialogs over them; one fullscreen is all of it.
+            out.extend(room.floating.iter().map(|(window, r)| {
+                let rect = if self.fullscreen.contains(window) { Self::pad_filled(area) } else { r.moved(Point { x: area.x, y: area.y }) };
+                Placed { window: *window, rect, room: id, floating: true, over: true, zone: None }
+            }));
         }
         // A group's window under its tabs' band, unless fullscreen.
         if !self.bands.is_empty() {
@@ -480,9 +481,13 @@ impl Space {
         // A scratchpad's window only on its plate: scrolled past it, it is
         // cut there.
         let pad = self.pads.on.and_then(|m| self.pad_area(m, true));
+        let on_pad = |w: &&Placed| w.over && Some(w.room) == shown && w.rect.contains(p) && pad.is_some_and(|a| a.contains(p));
         placed
             .iter()
-            .find(|w| w.over && Some(w.room) == shown && w.rect.contains(p) && pad.is_some_and(|a| a.contains(p)))
+            .rev()
+            .filter(|w| w.floating)
+            .find(on_pad)
+            .or_else(|| placed.iter().find(on_pad))
             .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p) && w.zone.is_none_or(|z| z.contains(p))))
             .map(|w| w.window)
     }
@@ -561,7 +566,7 @@ impl Space {
     /// A rectangle of `size` in the middle of a room's usable area, from
     /// the room's corner.
     fn centred(&self, room: RoomId, size: Size) -> Rect {
-        let u = self.room_home(room).map_or(Rect::default(), |(m, _)| self.monitors[m].usable);
+        let u = self.floor(room).unwrap_or_default();
         let (w, h) = (size.w.min(u.w).max(1.0), size.h.min(u.h).max(1.0));
         Rect::new((u.x + (u.w - w) / 2.0).round(), (u.y + (u.h - h) / 2.0).round(), w, h)
     }
@@ -625,7 +630,7 @@ impl Space {
     /// `size` no larger than the screen a floating window is on (its
     /// usable part): no window is wider or taller than its screen.
     pub fn fit_floating(&self, w: WindowId, size: Size) -> Size {
-        let Some(u) = self.floating_room(w).and_then(|r| self.room_home(r)).map(|(m, _)| self.monitors[m].usable) else { return size };
+        let Some(u) = self.floating_room(w).and_then(|r| self.floor(r)) else { return size };
         Size { w: size.w.min(u.w).max(1.0), h: size.h.min(u.h).max(1.0) }
     }
 
@@ -898,6 +903,7 @@ impl Space {
             if let Some((m, i)) = self.room_home(room) {
                 self.monitors[m].active = i;
             }
+            self.bring_pad(room);
             // Its dialogs raised with it, over it.
             self.dialogs_over();
             return;
@@ -908,13 +914,7 @@ impl Space {
             r.floating_focus = None;
         }
         // A scratchpad's window brings its scratchpad.
-        if let Some(i) = self.pads.rooms.iter().position(|r| *r == place.room) {
-            if self.pads.on.is_none() {
-                self.pads.on = self.pad_monitor();
-            }
-            self.pads.home = self.pads.on;
-            self.pads.shown = i;
-        }
+        self.bring_pad(place.room);
         let Some(r) = self.rooms.get_mut(&place.room) else { return };
         r.focused_zone = place.zone;
         r.zones[place.zone].strip.focus(w);
@@ -1277,13 +1277,17 @@ impl Space {
         let pad = self.is_pad(room);
         let mut changes = Vec::new();
         for w in &targets {
-            // A floating window keeps its rectangle in the new room.
+            // A floating window keeps its rectangle in the new room; into
+            // a scratchpad or out of it, its size, in the middle.
             if let Some(from) = self.floating_room(*w) {
                 let r = self.rooms.get_mut(&from).expect("found above");
                 let Some(i) = r.floating.iter().position(|(x, _)| x == w) else { continue };
-                let f = r.floating.remove(i);
+                let mut f = r.floating.remove(i);
                 if r.floating_focus == Some(*w) {
                     r.floating_focus = None;
+                }
+                if pad || self.is_pad(from) {
+                    f.1 = self.centred(room, Size { w: f.1.w, h: f.1.h });
                 }
                 self.rooms.get_mut(&room).expect("in the line").floating.push(f);
                 continue;
@@ -1332,7 +1336,7 @@ impl Space {
         let to = (m.active as isize + by).clamp(0, m.rooms.len() as isize - 1) as usize;
         m.active = to;
         let room = m.rooms[to];
-        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+        self.focus_shown(monitor, room);
         self.tidy();
     }
 
@@ -1342,7 +1346,7 @@ impl Space {
         let Some(m) = self.monitor_mut(monitor) else { return };
         m.active = index.min(m.rooms.len() - 1);
         let room = m.rooms[m.active];
-        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+        self.focus_shown(monitor, room);
         self.tidy();
     }
 
@@ -1462,7 +1466,7 @@ impl Space {
         self.tidy_pads();
         self.dialogs_over();
         let mut used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
-        used.extend(self.pads.rooms.iter().copied());
+        used.extend(self.pads.room);
         self.rooms.retain(|id, _| used.contains(id));
     }
 }

@@ -1,10 +1,11 @@
-//! Scratchpads: rooms of their own, on no monitor's line, shown one at a
-//! time over the room a monitor shows, never pushing it (questions.md,
-//! round 2). A scratchpad comes in from the left edge, a third of the
-//! screen (from the bottom on a screen taller than wide), and scrolls its
-//! own windows; there are as many as hold windows, and one empty at the
-//! end, as rooms are. They are not a monitor's: whichever monitor shows
-//! one shows the same windows.
+//! The scratchpad: a room of its own, on no monitor's line, shown over the
+//! room a monitor shows, never pushing it (questions.md, round 2). It comes
+//! in from the left edge, a third of the screen (from the bottom on a
+//! screen taller than wide), and scrolls its own windows. There is one
+//! (Akusen, 2026-12-15: several, with rooms' own steps between them, were
+//! too much to keep in mind); it stays where it is while the rooms under it
+//! are switched. It is not a monitor's: whichever monitor shows it shows
+//! the same windows.
 
 use crate::{Axis, MonitorId, Rect, Room, RoomId, Space, WindowId};
 
@@ -21,10 +22,8 @@ pub const STRIP: f64 = 56.0;
 
 #[derive(Debug, Default)]
 pub(crate) struct Pads {
-    /// The scratchpads, in order; the last is empty.
-    pub(crate) rooms: Vec<RoomId>,
-    /// The one shown, or shown last.
-    pub(crate) shown: usize,
+    /// Its room, there from the space's first change on.
+    pub(crate) room: Option<RoomId>,
     /// The monitor it is shown over; none while hidden.
     pub(crate) on: Option<MonitorId>,
     /// The monitor it was shown over last: where it hides.
@@ -40,13 +39,13 @@ pub(crate) struct Pads {
 }
 
 impl Space {
-    /// The scratchpad shown, or the one that would be.
+    /// The scratchpad's room, shown or not.
     pub fn pad(&self) -> Option<RoomId> {
-        self.pads.rooms.get(self.pads.shown).copied()
+        self.pads.room
     }
 
     pub fn is_pad(&self, room: RoomId) -> bool {
-        self.pads.rooms.contains(&room)
+        self.pads.room == Some(room)
     }
 
     /// Whether a window lives in a scratchpad.
@@ -89,6 +88,25 @@ impl Space {
         let past = self.pad_at(monitor, false)?;
         let k = self.pads.out;
         Some(Rect::new(at.x + (past.x - at.x) * k, at.y + (past.y - at.y) * k, at.w, at.h))
+    }
+
+    /// A window fullscreen on a scratchpad that stands at `area`: all of it
+    /// inside its outline, where its windows are cut.
+    pub(crate) fn pad_filled(area: Rect) -> Rect {
+        let i = crate::PAD_INSET;
+        Rect::new(area.x + i, area.y + i, (area.w - 2.0 * i).max(1.0), (area.h - 2.0 * i).max(1.0))
+    }
+
+    /// Where a room's floating windows have room, from the corner their
+    /// places are told from: its usable area, or a scratchpad's whole, a
+    /// gap in from its edges.
+    pub(crate) fn floor(&self, room: RoomId) -> Option<Rect> {
+        if self.is_pad(room) {
+            let gap = self.settings.gap;
+            let a = self.pad_whole(self.pad_monitor()?)?;
+            return Some(Rect::new(gap, gap, (a.w - 2.0 * gap).max(1.0), (a.h - 2.0 * gap).max(1.0)));
+        }
+        self.monitor_of_room(room).and_then(|m| self.monitor(m)).map(|m| m.usable)
     }
 
     /// Where it stands once it is in, whatever a finger has brought of it.
@@ -215,35 +233,35 @@ impl Space {
         }
     }
 
-    /// While a scratchpad is shown, the one `by` places along instead (the
-    /// keys and wheel that switch rooms); false when none is shown.
-    pub fn switch_pad(&mut self, by: isize) -> bool {
-        if self.pads.on.is_none() {
-            return false;
+    /// A monitor shows another room: the focus goes there, unless a window
+    /// of the scratchpad shown over it has it, which keeps it. Hidden
+    /// later, the scratchpad gives it to the room shown then.
+    pub(crate) fn focus_shown(&mut self, monitor: MonitorId, room: RoomId) {
+        if self.pads.on == Some(monitor) && self.focused.is_some_and(|w| self.in_pad(w)) {
+            self.pads.back = None;
+            return;
         }
-        self.tidy_pads();
-        let last = self.pads.rooms.len() as isize - 1;
-        self.pads.shown = (self.pads.shown as isize + by).clamp(0, last) as usize;
-        self.focused = None;
-        if let Some(w) = self.pad().and_then(|r| self.room_focus(r)) {
-            self.focus(w);
-        }
-        self.tidy_pads();
-        true
+        self.focused = self.rooms.get(&room).and_then(Room::focus_here);
     }
 
-    /// As many scratchpads as hold windows, the one shown, and one empty
-    /// at the end.
+    /// A window of the scratchpad's focused brings it.
+    pub(crate) fn bring_pad(&mut self, room: RoomId) {
+        if !self.is_pad(room) {
+            return;
+        }
+        if self.pads.on.is_none() {
+            self.pads.on = self.pad_monitor();
+        }
+        self.pads.home = self.pads.on;
+    }
+
+    /// The scratchpad's room, made once.
     pub(crate) fn tidy_pads(&mut self) {
-        let shown = self.pad();
-        let rooms = &self.rooms;
-        self.pads.rooms.retain(|r| Some(*r) == shown || rooms.get(r).is_some_and(|room| !room.is_empty()));
-        if self.pads.rooms.last().is_none_or(|r| !self.rooms[r].is_empty()) {
+        if self.pads.room.is_none() {
             self.next += 1;
             let id = RoomId(self.next);
             self.rooms.insert(id, Room::new(id, Axis::Horizontal, crate::Layout::Scrolling));
-            self.pads.rooms.push(id);
+            self.pads.room = Some(id);
         }
-        self.pads.shown = shown.and_then(|s| self.pads.rooms.iter().position(|r| *r == s)).unwrap_or(0);
     }
 }

@@ -128,6 +128,9 @@ pub struct Overview {
     /// The window in focus the camera last saw: when the focus goes to
     /// another out of view, the camera brings it in.
     seen_focus: Option<WindowId>,
+    /// The room each monitor showed when the camera last looked: another
+    /// one shown is in the middle, wherever the map had been moved.
+    seen_rooms: std::collections::HashMap<stroma_space::MonitorId, RoomId>,
 }
 
 impl Overview {
@@ -190,7 +193,10 @@ impl App {
     /// rest: x, y, width, height.
     fn rooms_on(&self, head: usize) -> Vec<(RoomId, [f32; 4])> {
         // Where the windows are drawn now: the plates move with them.
-        let view = self.drawn_view(head);
+        self.rooms_seen_from(head, self.drawn_view(head))
+    }
+
+    fn rooms_seen_from(&self, head: usize, view: stroma_space::Point) -> Vec<(RoomId, [f32; 4])> {
         let Some(m) = self.space.monitor(self.heads[head].monitor) else { return Vec::new() };
         m.rooms()
             .iter()
@@ -217,16 +223,26 @@ impl App {
     /// of rooms fits. The room it shows in the middle, the line kept from
     /// leaving more of the screen empty than a fitted line would.
     pub(crate) fn drawn_back(&self, head: usize) -> Option<Lens> {
-        let rooms = self.rooms_on(head);
+        let pan = self.overview.pan_drawn.get(&self.heads[head].monitor).copied().unwrap_or_default();
+        self.drawn_back_to(head, &self.rooms_on(head), self.overview.far_now, (pan[0], pan[1]))
+    }
+
+    /// The same, where everything on its way comes to rest.
+    fn drawn_back_at_rest(&self, head: usize) -> Option<Lens> {
+        let pan = self.overview.pan.get(&self.heads[head].monitor).copied().unwrap_or_default();
+        self.drawn_back_to(head, &self.rooms_seen_from(head, self.view(head)), self.overview.far, pan)
+    }
+
+    fn drawn_back_to(&self, head: usize, rooms: &[(RoomId, [f32; 4])], far: f64, pan: (f64, f64)) -> Option<Lens> {
         if rooms.is_empty() {
             return None;
         }
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
-        let (x0, y0, x1, y1) = line_of(&rooms);
+        let (x0, y0, x1, y1) = line_of(rooms);
         let fit = fit_zoom(w, h, (x0, y0, x1, y1));
         // Never nearer than niri's: nearer is the way out, the overview's
         // own leaving (Akusen 2026-12-14).
-        let z = (ZOOM / self.overview.far_now.max(1.0) as f32).max(fit).min(1.0);
+        let z = (ZOOM / far.max(1.0) as f32).max(fit).min(1.0);
         // The room shown is at the head's own corner, its whole screen: in
         // the middle at niri's distance, as niri has it (the wheel brings
         // each room there). Drawn further back, the line comes to the
@@ -239,8 +255,7 @@ impl App {
             length / 2.0 + (line - length / 2.0) * back
         };
         let (cx, cy) = (along(w, x0, x1), along(h, y0, y1));
-        let pan = self.overview.pan_drawn.get(&self.heads[head].monitor).copied().unwrap_or_default();
-        let (cx, cy) = (cx + pan[0] as f32, cy + pan[1] as f32);
+        let (cx, cy) = (cx + pan.0 as f32, cy + pan.1 as f32);
         Some(Lens { z, t: (w / 2.0 - cx * z, h / 2.0 - cy * z) })
     }
 
@@ -270,8 +285,9 @@ impl App {
 
     /// The wheel, unmodified, in the overview off the bars: the room
     /// before or after on the line of the monitor under the pointer
-    /// shown, and so brought to the middle, a notch at a time (a
-    /// touchpad's scroll every `finger` of travel). Whether it took it.
+    /// shown, and so brought to the middle, a notch at a time (a scroll
+    /// with no notches every `finger` of travel; a touchpad's is
+    /// crate::gestures'). Whether it took it.
     pub(crate) fn overview_wheel(&mut self, dy: f64, steps: i32, finger: f64) -> bool {
         if !self.overview.open || self.pointer_focus.is_some() {
             return false;
@@ -609,13 +625,37 @@ impl App {
     /// whether they still move.
     pub(crate) fn step_overview(&mut self, now: Instant) -> bool {
         let edge = self.edge_pan(now);
+        self.centre_rooms();
         let focus = self.focus_pan();
         let snapped = std::mem::take(&mut self.overview.snapped);
         self.step_overview_springs(now) | edge | focus | snapped
     }
 
+    /// A monitor showing another room has it in the middle: how far the
+    /// map had been moved by hand was from the room before. Not while a
+    /// window is dragged, which the camera goes along with.
+    fn centre_rooms(&mut self) {
+        if !self.overview.open {
+            self.overview.seen_rooms.clear();
+            return;
+        }
+        if matches!(self.overview.press, Some(Press { dragged: true, .. })) {
+            return;
+        }
+        for m in self.space.monitors().iter().map(|m| m.id).collect::<Vec<_>>() {
+            let Some(room) = self.space.active_room(m) else { continue };
+            if self.overview.seen_rooms.insert(m, room).is_some_and(|before| before != room)
+                && let Some(pan) = self.overview.pan.get_mut(&m)
+            {
+                *pan = (0.0, 0.0);
+            }
+        }
+    }
+
     /// The focus gone to a window the map does not show whole: the camera
-    /// moves, as little as brings it in (all of it, if it fits).
+    /// moves, as little as brings it in (all of it, if it fits). Measured
+    /// where the window and the camera will be, not where they are passing:
+    /// a room on its way to the middle is not out of view.
     fn focus_pan(&mut self) -> bool {
         let focused = self.space.focused();
         if !self.overview.open || self.overview.amount < 1.0 || focused == self.overview.seen_focus {
@@ -628,10 +668,14 @@ impl App {
         self.overview.seen_focus = focused;
         let Some(id) = focused.filter(|_| !first) else { return false };
         let head = self.head_of_window(id);
-        let lens = self.lens(head);
-        let o = self.heads[head].origin;
-        let Some(e) = self.windows.get(&id).and_then(|w| self.scene.extent(w.frame.node)) else { return false };
-        let r = lens.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
+        // The scratchpad's stand beside the rooms, always in sight.
+        if self.space.place(id).is_some_and(|p| self.space.pad() == Some(p.room)) {
+            return false;
+        }
+        let Some(lens) = self.drawn_back_at_rest(head) else { return false };
+        let view = self.view(head);
+        let Some(e) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return false };
+        let r = lens.screen([(e.x - view.x) as f32, (e.y - view.y) as f32, e.w as f32, e.h as f32]);
         let (w, h) = (self.heads[head].size.0 as f32, self.heads[head].size.1 as f32);
         let margin = EDGE as f32;
         let shift = |lo: f32, length: f32, screen: f32| {
@@ -1118,7 +1162,7 @@ impl App {
                     continue;
                 }
                 let before = list.images.len();
-                crate::feed::backdrop(list, [w, h], r, look.radius * lens.z, sigma, filter, 0x0f40_0000_0000 | id);
+                crate::glass::backdrop(list, [w, h], r, look.radius * lens.z, sigma, filter, 0x0f40_0000_0000 | id);
                 if list.images.len() > before
                     && let Some(frost) = list.images.last_mut()
                 {
@@ -1154,7 +1198,7 @@ impl App {
                 let (sigma, filter) = self.shell_glass();
                 let radius = look.radius * pad.z;
                 list.split();
-                crate::feed::backdrop(list, [w, h], plate, radius, sigma, filter, 0x0bad_1000 | head as u64);
+                crate::glass::backdrop(list, [w, h], plate, radius, sigma, filter, 0x0bad_1000 | head as u64);
                 let shift = (o.0 * pad.z - pad.t.0, o.1 * pad.z - pad.t.1);
                 // The plate whole, its shadow past it; its windows cut to it.
                 let plate_only: std::collections::HashSet<_> = self.stacked.iter().copied().filter(|n| *n != self.pad_plate).collect();
@@ -1202,7 +1246,7 @@ impl App {
             let rect = [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh];
             let (sigma, filter) = self.shell_glass();
             list.split();
-            crate::feed::backdrop(list, [w, h], rect, look.radius, sigma, filter, 0x0f1e_1d00 | head as u64);
+            crate::glass::backdrop(list, [w, h], rect, look.radius, sigma, filter, 0x0f1e_1d00 | head as u64);
             if let Some(frost) = list.images.last_mut() {
                 frost.alpha = f;
             }

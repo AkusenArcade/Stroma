@@ -98,7 +98,7 @@ impl App {
                 list.split();
                 any = true;
             }
-            crate::feed::backdrop(list, [w, h], r, self.look.radius, sigma, Image::NO_FILTER, 0x0505_0000_0000 | id);
+            crate::glass::backdrop(list, [w, h], r, self.look.radius, sigma, Image::NO_FILTER, 0x0505_0000_0000 | id);
         }
         if any {
             list.split();

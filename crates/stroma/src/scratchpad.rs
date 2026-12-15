@@ -28,8 +28,8 @@ const PAD_SHADOW_Y: f32 = 16.0;
 const PAD_SHADOW_BLUR: f32 = 220.0;
 /// How far inside the plate's outline its windows are cut, so a window
 /// scrolled past it leaves the rim whole (Bioma's rule for what fills a
-/// glass).
-pub const PAD_INSET: f32 = 2.0;
+/// glass), and one fullscreen on it fills it to there.
+pub const PAD_INSET: f32 = stroma_space::PAD_INSET as f32;
 
 /// The lens's figures (`[scratchpad] glass = "lens"`, Genoma's glass):
 /// how far its rim bends what is under it, how far the colours part there,

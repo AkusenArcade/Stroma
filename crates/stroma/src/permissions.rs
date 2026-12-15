@@ -467,7 +467,7 @@ impl App {
         let hovered = self.permissions.hovered;
         let (sigma, filter) = self.shell_glass();
         list.split();
-        crate::feed::backdrop(list, [w, h], panel, look.radius, sigma, filter, 0x0f1e_2000 | head as u64);
+        crate::glass::backdrop(list, [w, h], panel, look.radius, sigma, filter, 0x0f1e_2000 | head as u64);
         let mut s = Scene::new(self.fonts.clone());
         let root = s.root();
         let p = s.create(Kind::Capsule, Role::None);

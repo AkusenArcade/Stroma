@@ -112,7 +112,7 @@ impl App {
         let (sigma, filter) = self.shell_glass();
         let base = (u64::from(surface.protocol_id()) << 16) | (1 << 62);
         for (n, b) in shapes.iter().enumerate() {
-            crate::feed::backdrop(list, viewport, [b[0] + at.0, b[1] + at.1, b[2], b[3]], b[4], sigma, filter, base | n as u64);
+            crate::glass::backdrop(list, viewport, [b[0] + at.0, b[1] + at.1, b[2], b[3]], b[4], sigma, filter, base | n as u64);
         }
         true
     }
@@ -235,7 +235,7 @@ impl App {
                     let (sigma, filter) = glass_of(shown.glass);
                     for (n, b) in blurs.iter().enumerate() {
                         let name = (u64::from(id.protocol_id()) << 16) | n as u64;
-                        crate::feed::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], sigma, filter, name);
+                        crate::glass::backdrop(list, viewport, [b[0] + gx, b[1] + gy, b[2], b[3]], b[4], sigma, filter, name);
                     }
                     list.split();
                     let out = if fading { &mut part } else { &mut *list };

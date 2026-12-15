@@ -176,7 +176,7 @@ does. X11 is therefore Protoma's own (Xwayland run and managed by it).
 15. **Scratchpad**: one or many, named, per app, per monitor? From where does
     it appear (an edge, a cell, the pointer), does it dim the rest, may several
     windows live in it? Dropdown terminal included?
-    **Answer (2026-11-30).** A layer over the current workspace, entering from the left edge (from the bottom on a vertical screen), about half the screen. Scrolling layout of its own; several scratchpads, dynamic like workspaces; not per monitor: whichever monitor opens it shows the same windows. A layer, so windows can be dragged with the mouse from the scratchpad to the workspace below and back. Undecided: over the workspace, or pushing it — to be reasoned out.
+    **Answer (2026-11-30).** A layer over the current workspace, entering from the left edge (from the bottom on a vertical screen), about half the screen. Scrolling layout of its own; several scratchpads, dynamic like workspaces (one alone since 2026-12-15: several were too much to keep in mind); not per monitor: whichever monitor opens it shows the same windows. A layer, so windows can be dragged with the mouse from the scratchpad to the workspace below and back. Undecided: over the workspace, or pushing it — to be reasoned out.
 16. Window groups and tabs: wanted? Who draws the tabs, Protoma or Bioma?
     **Answer (2026-11-30).** Interesting, probably useful. To work across shells Protoma must manage the tabs; how, still to define.
 17. Minimising: exists or not? If yes, where does a window go — into a Bioma

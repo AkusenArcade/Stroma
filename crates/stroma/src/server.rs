@@ -1,5 +1,8 @@
 //! The compositor's side: what clients speak to.
-use std::{os::fd::OwnedFd, sync::Arc};
+use std::{
+    os::fd::OwnedFd,
+    sync::{Arc, Mutex},
+};
 
 use smithay::{
     backend::allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
@@ -63,13 +66,18 @@ pub struct Server {
     _outputs: OutputManagerState,
 }
 
-#[derive(Default)]
+/// The clients that left, until what is kept for them is let go.
+type Gone = Arc<Mutex<Vec<ClientId>>>;
+
 struct ClientState {
     compositor: CompositorClientState,
+    gone: Gone,
 }
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, client: ClientId, _: DisconnectReason) {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner()).push(client);
+    }
 }
 
 pub fn xkb(k: &stroma_config::Keyboard) -> XkbConfig<'_> {
@@ -103,9 +111,11 @@ impl Server {
 
         let source = ListeningSocketSource::new_auto().map_err(|e| e.to_string())?;
         let socket = source.socket_name().to_string_lossy().into_owned();
+        let gone = Gone::default();
+        let leaving = gone.clone();
         events
-            .insert_source(source, |stream, _, app: &mut App| {
-                let _ = app.server.handle.insert_client(stream, Arc::new(ClientState::default()));
+            .insert_source(source, move |stream, _, app: &mut App| {
+                let _ = app.server.handle.insert_client(stream, Arc::new(ClientState { compositor: CompositorClientState::default(), gone: gone.clone() }));
             })
             .map_err(|e| e.to_string())?;
         let server = Server {
@@ -126,9 +136,12 @@ impl Server {
             socket,
         };
         events
-            .insert_source(Generic::new(display, Interest::READ, Poll::Level), |_, display, app| {
+            .insert_source(Generic::new(display, Interest::READ, Poll::Level), move |_, display, app| {
                 // SAFETY: the display is not dropped while the loop runs.
                 unsafe { display.get_mut().dispatch_clients(app).map_err(std::io::Error::other)? };
+                for client in std::mem::take(&mut *leaving.lock().unwrap_or_else(|e| e.into_inner())) {
+                    app.scene_protocol.forget_client(&client);
+                }
                 Ok(PostAction::Continue)
             })
             .map_err(|e| e.to_string())?;
