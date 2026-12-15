@@ -1624,8 +1624,14 @@ impl App {
                 _ => p.rect,
             };
             let size = (r.w.round() as i32, r.h.round() as i32);
-            // Where it is in the layout: an X11 window is told.
+            // Where it is in the layout: an X11 window is told. Its room
+            // not shown, it keeps the place it was last told: told it is
+            // off its monitor, Wine takes a fullscreen window for one no
+            // longer so and asks to leave it (a Proton game came back
+            // windowed from another room, Akusen 2026-12-15).
             let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1);
+            let shown = monitor.and_then(|m| self.space.active_room(m)) == Some(p.room);
+            let at = if shown || win.toplevel.x11().is_none() { at } else { win.asked_place.unwrap_or(at) };
             // A floating window's size is its client's. What the fingers
             // move is told where it is once they lift.
             if following.is_some() && win.asked == Some(size) {

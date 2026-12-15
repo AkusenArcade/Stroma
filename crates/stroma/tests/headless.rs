@@ -6238,3 +6238,29 @@ fn a_tissue_takes_the_shells_padding_and_opacity() {
     let between = (qa[0] + qa[2] + 4.0, qa[1] + qa[3] / 2.0);
     assert_ne!(s.pixel(between.0, between.1), before, "the tray's fill as the shell says");
 }
+
+/// A fullscreen X11 window left in its room while another is shown keeps
+/// its place on the monitor: Wine takes a window told it is off its
+/// monitor for one no longer fullscreen and asks to leave it (a Proton
+/// game came back windowed from another room, Akusen 2026-12-15).
+#[test]
+fn an_x11_window_left_in_its_room_stays_fullscreen() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let x = s.client_x11(&display, &["--fullscreen-state"]);
+    x.wait_for("x11 mapped", Duration::from_secs(10));
+    s.settle();
+    let full = |s: &Stroma| s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("stroma-x11")).map(|w| w.fullscreen);
+    assert_eq!(full(&s), Some(true));
+    let _ = x.lines.try_iter().count();
+    s.act(Action::GoToRoom(2));
+    s.settle();
+    let told: Vec<String> = x.lines.try_iter().filter(|l| l.starts_with("x11 configured")).collect();
+    eprintln!("told while away: {told:?}");
+    for l in &told {
+        let n: Vec<i32> = l["x11 configured ".len()..].split(' ').map(|v| v.parse().unwrap()).collect();
+        assert_eq!((n[0], n[1]), (0, 0), "told off its monitor: {l}");
+    }
+    s.act(Action::GoToRoom(1));
+    s.settle();
+    assert_eq!(full(&s), Some(true), "fullscreen again in its room");
+}
