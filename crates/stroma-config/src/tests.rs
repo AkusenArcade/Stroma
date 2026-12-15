@@ -450,3 +450,19 @@ fn a_monitors_icc_profile_is_a_file_in_the_home_folder() {
     assert_eq!(c.monitors[0].icc_path().unwrap(), home.join(".local/share/icc/desk.icc"));
     assert_eq!(c.monitors[1].icc_path(), None);
 }
+
+/// Tissues are joined by name across the files, the later saying how one
+/// is; a pattern that cannot match, or no name, is refused.
+#[test]
+fn tissues_are_joined_by_name_and_checked() {
+    let d = Dir::new("tissues");
+    d.write("bioma.toml", "[[tissue]]\nname = \"Code\"\napps = [\"^a$\"]\n[[tissue]]\nname = \"Chat\"\napps = [\"^x$\", \"^y$\"]\n");
+    let main = d.write("config.toml", "include = [\"bioma.toml\"]\n[[tissue]]\nname = \"Code\"\napps = [\"^a$\", \"^b\\\\.c$\"]\n");
+    let c = crate::load(&main).unwrap().config;
+    assert_eq!(c.tissues.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Code", "Chat"]);
+    assert_eq!((c.tissues[0].place_of("a"), c.tissues[0].place_of("b.c"), c.tissues[0].place_of("bxc")), (Some(0), Some(1), None));
+    let main = d.write("config.toml", "[[tissue]]\nname = \"Code\"\napps = [\"(\"]\n");
+    assert!(crate::load(&main).unwrap_err().contains("tissue Code: app"));
+    let main = d.write("config.toml", "[[tissue]]\napps = [\"a\"]\n");
+    assert!(crate::load(&main).unwrap_err().contains("without a name"));
+}

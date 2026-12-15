@@ -28,6 +28,72 @@ impl Space {
         true
     }
 
+    /// The tiled windows `list` names bound into one tissue in that order,
+    /// beside `anchor`, one of them, which stays where it is. Tissues any
+    /// of them is in already become part of it, as they lie. Not the
+    /// selection's doing: it stays, and so does the focus. Whether
+    /// anything changed.
+    pub fn bind_beside(&mut self, anchor: WindowId, list: &[WindowId]) -> bool {
+        let mut whole: Vec<WindowId> = list.iter().copied().filter(|w| self.place(*w).is_some()).collect();
+        if whole.len() < 2 || !whole.contains(&anchor) || self.tissue_of(anchor).is_some_and(|t| whole.iter().all(|w| t.contains(w))) {
+            return false;
+        }
+        // The others of their tissues, each after the one it lies after.
+        let theirs: Vec<Vec<WindowId>> = self.tissues.iter().filter(|t| t.iter().any(|w| whole.contains(w))).map(|t| self.tissues_in_order(t.clone())).collect();
+        for t in theirs {
+            let mut at = t.iter().find_map(|w| whole.iter().position(|x| x == w)).unwrap_or(0);
+            for w in t {
+                match whole.iter().position(|x| *x == w) {
+                    Some(i) => at = i + 1,
+                    None => {
+                        whole.insert(at, w);
+                        at += 1;
+                    }
+                }
+            }
+        }
+        let room = self.place(anchor).expect("tiled, as all of them").room;
+        let lit = self.focused;
+        let mut lying = self.tissue_lying(anchor);
+        if lying.is_empty() {
+            lying.push(anchor);
+        }
+        let mut changes = Vec::new();
+        for (i, w) in whole.iter().enumerate() {
+            if lying.contains(w) {
+                continue;
+            }
+            let width = self.place(*w).and_then(|p| self.rooms.get(&p.room)?.zones[p.zone].strip.width_of(*w)).unwrap_or(self.settings.column);
+            let Some(from) = self.take(*w) else { continue };
+            // After the nearest there already that comes before it, else
+            // before the nearest that comes after.
+            let before = whole[..i].iter().rev().find(|x| lying.contains(x)).map(|x| (*x, 1));
+            let (next_to, step) = before.or_else(|| whole[i + 1..].iter().find(|x| lying.contains(x)).map(|x| (*x, 0))).expect("the anchor is there");
+            let at = self.place(next_to).expect("tiled, as all of them");
+            let spot = crate::Spot { column: at.spot.column + step, row: 0, alone: true };
+            if let Some(r) = self.rooms.get_mut(&room) {
+                r.zones[at.zone].strip.put(*w, spot, width);
+            }
+            lying.push(*w);
+            let now = self.place(*w);
+            if now != Some(from) {
+                changes.push(Change::Moved { window: *w, from: Some(from), to: now });
+            }
+        }
+        for w in &whole {
+            self.leave_tissue(*w);
+        }
+        self.tissues.push(whole);
+        if !changes.is_empty() {
+            self.log.record(changes);
+        }
+        if let Some(f) = lit {
+            self.focus(f);
+        }
+        self.tidy();
+        true
+    }
+
     /// The tissue `w` is in unbound: its windows, if it was in one.
     pub fn unbind(&mut self, w: WindowId) -> Option<Vec<WindowId>> {
         let i = self.tissues.iter().position(|t| t.contains(&w))?;
@@ -269,6 +335,40 @@ mod tests {
         let mut v: Vec<(usize, u64)> = (1..=n).map(|w| (s.place(w).unwrap().spot.column, w)).collect();
         v.sort();
         v.into_iter().map(|(_, w)| w).collect()
+    }
+
+    #[test]
+    fn windows_bound_beside_one_lie_in_the_order_given() {
+        // 4 opened last, focused; 2 stays, the others come to it.
+        let mut s = space(5);
+        s.focus(4);
+        s.select(5, true);
+        assert!(s.bind_beside(2, &[4, 2]));
+        assert_eq!(order(&s, 5), vec![1, 4, 2, 3, 5]);
+        assert_eq!((s.tissue_of(2), s.focused()), (Some(&[4, 2][..]), Some(4)));
+        assert_eq!(s.selection(), &[5], "the selection is the person's");
+        // A third joins the two, at its place between them; bound already,
+        // nothing more to do.
+        assert!(s.bind_beside(2, &[4, 1, 2]));
+        assert_eq!(order(&s, 5), vec![4, 1, 2, 3, 5]);
+        assert!(!s.bind_beside(2, &[4, 2]));
+        assert_eq!(s.tissues().len(), 1);
+        s.undo();
+        assert_eq!(order(&s, 5), vec![1, 4, 2, 3, 5]);
+    }
+
+    #[test]
+    fn a_tissue_made_by_hand_keeps_its_windows_when_one_is_bound_to_it() {
+        let mut s = space(4);
+        s.select(1, true);
+        s.select(3, true);
+        assert!(s.bind());
+        assert_eq!(order(&s, 4), vec![1, 3, 2, 4]);
+        // 4 goes with 1, after it in its list: 3 stays next to 1.
+        assert!(s.bind_beside(1, &[1, 4]));
+        assert_eq!(s.tissues().len(), 1);
+        assert_eq!(s.tissue_lying(1).len(), 3);
+        assert!(!s.bind_beside(9, &[9, 4]), "no such window");
     }
 
     #[test]

@@ -5568,6 +5568,33 @@ fn reduced_motion_moves_nothing_on_its_own() {
 
 impl Stroma {
     /// A window of this colour, its id.
+    /// A window of the program `app`: its id.
+    fn program(&mut self, app: &str) -> u64 {
+        let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
+        self.client(&["--app-id", app]);
+        self.settle();
+        self.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).expect("a new window")
+    }
+
+    /// The windows in their columns' order.
+    fn line(&self) -> Vec<u64> {
+        let mut v: Vec<(usize, u64)> = self.windows().iter().map(|w| (w.column, w.id)).collect();
+        v.sort_unstable();
+        v.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Until `id` is closed.
+    fn gone(&self, id: u64) {
+        for _ in 0..100 {
+            if !self.windows().iter().any(|w| w.id == id) {
+                self.settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("window {id} still there: {}", self.log());
+    }
+
     fn coloured(&mut self, colour: &str) -> u64 {
         let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
         self.client(&["--colour", colour]);
@@ -6633,6 +6660,104 @@ fn a_tissue_is_not_bound_in_dwindle_and_the_key_says_so() {
     assert_eq!((s.place(a), s.place(b)), before);
     assert_eq!(s.windows().iter().filter(|w| w.selected).count(), 2, "the selection kept");
     assert!(s.log().contains("notice: Tissues work in scrolling only"), "{}", s.log());
+}
+
+/// The windows of programs declared in a `[[tissue]]` bind by themselves:
+/// in the order declared, where the first of them is, the focus on the one
+/// just opened. A program's second window stays out; unbound by hand they
+/// stay apart until one is closed and opened again.
+#[test]
+fn programs_declared_in_a_tissue_bind_as_they_open() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.2\n[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^middle$\", \"^right$\"]\n");
+    let middle = s.program("middle");
+    let other = s.program("other");
+    let left = s.program("left");
+    assert_eq!(s.line(), [left, middle, other], "{}", s.log());
+    assert_eq!(s.focused(), Some(left));
+    let spare = s.program("left");
+    let right = s.program("right");
+    assert_eq!(s.line(), [left, middle, right, spare, other], "{}", s.log());
+    // One window to the others: it moves whole.
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert_eq!(s.line(), [spare, left, middle, right, other]);
+    // Unbound by hand: another window of theirs leaves them apart.
+    s.act(Action::Unbind);
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert_eq!(s.line(), [spare, left, middle, other, right]);
+    s.act(Action::CloseWindow(Some(spare)));
+    s.gone(spare);
+    let again = s.program("middle");
+    assert_eq!(s.line(), [left, middle, other, right, again], "{}", s.log());
+    s.act(Action::CloseWindow(Some(again)));
+    s.gone(again);
+    // One of them closed and opened again: bound.
+    s.act(Action::CloseWindow(Some(right)));
+    s.gone(right);
+    assert_eq!(s.line(), [left, middle, other]);
+    let right = s.program("right");
+    assert_eq!(s.line(), [left, middle, right, other], "{}", s.log());
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert_eq!(s.line(), [other, left, middle, right]);
+}
+
+/// Declared programs in two rooms stay where they are; one sent to the
+/// other's room is bound there. Where a room does not scroll there is no
+/// tissue, and nothing moves or is said.
+#[test]
+fn a_declared_tissue_forms_only_in_one_scrolling_room() {
+    const TISSUE: &str = "[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^right$\"]\n";
+    let mut s = Stroma::start_config(&format!("[layout]\ncolumn = 0.2\n{TISSUE}"));
+    let right = s.program("right");
+    let other = s.program("other");
+    s.act(Action::SwitchRoom(1));
+    let left = s.program("left");
+    let room = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.room).unwrap();
+    assert_ne!(room(&s, left), room(&s, right), "{}", s.log());
+    s.act(Action::SendToRoom(-1));
+    s.settle();
+    assert_eq!(room(&s, left), room(&s, right));
+    assert_eq!(s.line(), [left, right, other], "{}", s.log());
+    drop(s);
+    let mut s = Stroma::start_config(&format!("[layout]\nmode = \"dwindle\"\n{TISSUE}"));
+    let right = s.program("right");
+    let before = s.place(right);
+    let left = s.program("left");
+    assert!(s.place(left)[0] > before[0], "opened as any other: {:?}", s.place(left));
+    assert!(!s.log().contains("tissue Work") && !s.log().contains("notice:"), "{}", s.log());
+}
+
+/// Moved by hand in its room, a declared window unbound stays apart; let
+/// go on the other monitor, where its tissue's other program is, it binds.
+#[test]
+fn a_declared_window_dropped_in_the_others_room_binds() {
+    const LEFT_BUTTON: u32 = 272;
+    CONFIG.with(|c| *c.borrow_mut() = Some("[layout]\ncolumn = 0.2\n[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^right$\"]\n".into()));
+    let mut s = Stroma::start_heads("1000x600+1000x600");
+    s.input(Input::Motion { x: 500.0, y: 590.0 });
+    let right = s.program("right");
+    let other = s.program("other");
+    s.input(Input::Motion { x: 1990.0, y: 590.0 });
+    let left = s.program("left");
+    let room = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| w.room).unwrap();
+    assert_ne!(room(&s, left), room(&s, right), "{}", s.log());
+    let (pl, po) = (s.place(left), s.place(other));
+    let from = (1000.0 + pl[0].rem_euclid(1000.0) + pl[2] / 2.0, pl[1] + pl[3] / 2.0);
+    let to = (po[0].rem_euclid(1000.0) + po[2] * 0.9, from.1);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    for i in 1..=10 {
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f64::from(i) / 10.0, y: from.1 });
+    }
+    s.settle();
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(room(&s, left), room(&s, right), "{}", s.log());
+    assert_eq!(s.line(), [left, right, other], "{}", s.log());
 }
 
 /// The shell's tissues (`tissue_look`): its padding is the margin the

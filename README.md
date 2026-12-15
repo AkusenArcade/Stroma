@@ -24,8 +24,8 @@ several, HDR included; expect rough edges, and report them.
 - **Scratchpad**: a layer from the left edge, over the room, never pushing
   it.
 - **Groups** shown as tabs; **selection** of several windows moved together;
-  **tissues**, selected windows bound side by side as one window (scrolling
-  only); **undo and redo** of layout changes.
+  **tissues**, windows bound side by side as one (scrolling only), by a key
+  or by themselves for the programs you name; **undo and redo** of layout changes.
 - **Games**: pointer lock and confine, a key that always frees the pointer,
   fullscreen at the right mode, variable refresh, direct scanout; Xwayland
   built in and started at the first X11 client.
@@ -104,6 +104,20 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+Shift+Z / Mod+Ctrl+Shift+Z | undo / redo |
 | Mod+Escape | free the pointer from a game |
 | Mod+Shift+E | quit |
+
+Programs whose windows belong together bind into a tissue as they open:
+
+```toml
+[[tissue]]
+name = "Code"
+apps = ["^dev\\.zed\\.Zed$", "^floema$"]   # regular expressions on the app-id
+```
+
+Two or more of them in one room come side by side in the order written, the
+first window of each; a window's width stays its own. Unbound by hand
+(Mod+Shift+B) they stay apart until one is closed and opened again. A
+program's new windows open as tabs of the one it has with `group = true` in
+its `[[rule]]`.
 
 `own-keys = false` at the top of the configuration leaves the files' binds
 alone, none of Stroma's own: what a login screen's compositor needs, where

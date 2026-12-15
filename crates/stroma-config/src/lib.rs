@@ -3,8 +3,9 @@
 //! One TOML file, `$XDG_CONFIG_HOME/stroma/config.toml`, which may `include`
 //! others (Bioma's Settings write theirs, and [`edit`] includes them). What a
 //! file says wins over what it includes, key by key; the lists (`rule`,
-//! `room`, `monitor`, `startup`) are joined instead, the includes' first,
-//! and a later rule, room or monitor of one name wins. A file that cannot be
+//! `room`, `monitor`, `tissue`, `startup`) are joined instead, the includes'
+//! first, and a later rule, or a later room, monitor or tissue of one name,
+//! wins. A file that cannot be
 //! read as a whole changes nothing: the last good configuration stays and
 //! the problem is said, so a mistake never costs the session.
 
@@ -56,6 +57,9 @@ pub struct Config {
     /// after those it includes).
     #[serde(rename = "rule")]
     pub rules: Vec<Rule>,
+    /// Programs whose windows bind into a tissue by themselves.
+    #[serde(rename = "tissue")]
+    pub tissues: Vec<TissueDecl>,
     /// Keys for a program's shortcuts (the GlobalShortcuts portal), over
     /// the ones it would like.
     #[serde(rename = "shortcut")]
@@ -71,6 +75,24 @@ pub struct ShortcutDecl {
     pub app_id: Option<String>,
     pub id: String,
     pub keys: String,
+}
+
+/// `[[tissue]] name = "Code", apps = ["^dev\\.zed\\.Zed$", "^floema$"]`: the
+/// windows of these programs, two of them or more open in one room, bound
+/// into a tissue, side by side in this order.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TissueDecl {
+    pub name: String,
+    /// Regular expressions on the app-id, as a rule's.
+    pub apps: Vec<String>,
+}
+
+impl TissueDecl {
+    /// Where in the list a program stands, if it is there.
+    pub fn place_of(&self, app_id: &str) -> Option<usize> {
+        self.apps.iter().position(|re| regex::Regex::new(re).is_ok_and(|re| re.is_match(app_id)))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -1304,6 +1326,7 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
     // the first stood.
     config.rooms = last_by_name(std::mem::take(&mut config.rooms), |r| r.name.clone());
     config.monitors = last_by_name(std::mem::take(&mut config.monitors), |m| m.name.clone());
+    config.tissues = last_by_name(std::mem::take(&mut config.tissues), |t| t.name.clone());
     for m in &config.monitors {
         if let Some(mode) = &m.mode
             && ModeAsked::parse(mode).is_none()
@@ -1336,6 +1359,16 @@ pub fn load_with(path: &Path, reader: Reader) -> Result<Loaded, String> {
         }
         if r.room.as_ref().is_some_and(|room| !config.rooms.iter().any(|d| &d.name == room)) {
             return Err(format!("rule {}: no room `{}` is declared", n + 1, r.room.as_deref().unwrap_or_default()));
+        }
+    }
+    for t in &config.tissues {
+        if t.name.is_empty() {
+            return Err("a tissue without a name".into());
+        }
+        for re in &t.apps {
+            if let Err(e) = regex::Regex::new(re) {
+                return Err(format!("tissue {}: app `{re}`: {e}", t.name));
+            }
         }
     }
     Ok(Loaded { config, files, own_keys })
@@ -1374,7 +1407,7 @@ fn last_by_name<T>(list: Vec<T>, name: impl Fn(&T) -> String) -> Vec<T> {
 }
 
 /// The top-level keys whose lists every file adds to.
-pub(crate) const LISTS: &[&str] = &["rule", "room", "monitor", "startup", "shortcut"];
+pub(crate) const LISTS: &[&str] = &["rule", "room", "monitor", "tissue", "startup", "shortcut"];
 
 fn read(path: &Path, depth: usize, files: &mut Vec<PathBuf>, reader: Reader) -> Result<Table, String> {
     if depth > DEEPEST {

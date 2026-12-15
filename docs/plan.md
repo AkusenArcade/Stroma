@@ -1180,6 +1180,15 @@ The candidate killer feature.
   none. Not yet: Bioma's own tissue padding and opacity sent to Stroma
   (today Stroma's defaults are Bioma's).
   Not yet: a tissue resized by hand at its outer edge as one.
+  Progress (2026-12-15): **declared tissues** (`[[tissue]]`, a name and an
+  ordered list of app-id patterns; Akusen 2026-12-15): the windows of two
+  of its programs or more in one scrolling room bind by themselves, as one
+  opens or is brought to the others' room, in the list's order, where the
+  first of them lies. The first window of each program; dialogs, floating
+  windows and rooms that do not scroll stay out, nothing is moved between
+  rooms, widths stay. Unbound by hand they stay apart until one of them has
+  closed and its program opened again (stroma `tissues`, `tissue_wanted`;
+  stroma-space `bind_beside`).
 - **Compositor undo**: placement and layout changes walked back step by step.
   Progress (2026-12-14): besides moves and widths, `undo` (Mod+Shift+Z) walks
   back what changes a room as a whole: `room-layout`, `room-preset`, a

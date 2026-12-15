@@ -1387,6 +1387,7 @@ impl App {
         self.unlist_window(surface);
         self.opening.remove(&id);
         self.tab_gone(id);
+        self.tissue_gone(id);
         self.space.close(id);
         if !w.mapped {
             // Already left, at its unmapping, or never shown.
@@ -1422,6 +1423,7 @@ impl App {
         self.unlist_window(root);
         self.opening.remove(&id);
         self.tab_gone(id);
+        self.tissue_gone(id);
         self.space.close(id);
         self.leave(old, &parts, &images, &pictures);
         self.order();
@@ -1621,6 +1623,8 @@ impl App {
             self.focus_keyboard();
             // A rule's group takes it now it shows (crate::tabs).
             self.tab_wanted(id);
+            // And the tissue its program is declared in (crate::tissues).
+            self.tissue_wanted(id);
         }
         self.backend.redraw();
     }
@@ -2751,7 +2755,10 @@ impl App {
                 let monitor = self.heads[self.pointer_head()].monitor;
                 self.space.switch_room(monitor, by as isize);
             }
-            Action::SendToRoom(by) => self.space.send_to_room(by as isize),
+            Action::SendToRoom(by) => {
+                self.space.send_to_room(by as isize);
+                self.tissue_sent();
+            }
             Action::Undo => {
                 self.space.undo();
             }
@@ -2838,7 +2845,10 @@ impl App {
                 let monitor = self.heads[self.pointer_head()].monitor;
                 self.space.go_to_room(monitor, n.saturating_sub(1) as usize);
             }
-            Action::TakeToRoom(n) => self.space.take_to_room(n.saturating_sub(1) as usize),
+            Action::TakeToRoom(n) => {
+                self.space.take_to_room(n.saturating_sub(1) as usize);
+                self.tissue_sent();
+            }
             Action::FocusMonitor(by) => self.focus_monitor(by),
             Action::SendToMonitor(by) => {
                 let from = self.space.focused().map_or_else(|| self.pointer_head(), |w| self.head_of_window(w));
@@ -2847,6 +2857,7 @@ impl App {
                     && let Some(room) = self.space.active_room(self.heads[to].monitor)
                 {
                     self.space.send_to(room);
+                    self.tissue_sent();
                     // The pointer goes with it, the focus the same window:
                     // the active monitor is the pointer's.
                     self.arrange();

@@ -25,8 +25,18 @@ const TINT: f32 = 0.07;
 /// Bioma's `tissue.opacity`.
 const OPACITY: f32 = 0.5;
 
+/// Windows whose tissue was unbound by hand, kept out of the one their
+/// programs are declared in; `over` once one of them has closed.
+pub(crate) struct Apart {
+    windows: Vec<WindowId>,
+    over: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Tissues {
+    apart: Vec<Apart>,
+    /// The room the window moved by hand was lifted from.
+    pub(crate) lifted_from: Option<stroma_space::RoomId>,
     /// Each tray, by the first window of its run: its node, its windows,
     /// and where it was last put on the screens (x, y, width, height).
     trays: HashMap<WindowId, Tray>,
@@ -193,6 +203,8 @@ impl App {
         }
         let was = self.space.selection().to_vec();
         if self.space.bind() {
+            // Bound again by hand: no longer apart.
+            self.tissues.apart.retain(|a| !a.windows.iter().any(|w| chosen.contains(w)));
             for w in was {
                 self.ring_of(w);
             }
@@ -201,9 +213,85 @@ impl App {
 
     /// The focused window's tissue unbound (`unbind`).
     pub(crate) fn unbind(&mut self) {
-        if let Some(f) = self.space.focused() {
-            self.space.unbind(f);
+        if let Some(windows) = self.space.focused().and_then(|f| self.space.unbind(f)) {
+            self.tissues.apart.push(Apart { windows, over: false });
         }
+    }
+
+    /// `w`, shown now or brought to another room, into the tissue its
+    /// program is declared in (`[[tissue]]`): with the first window of each
+    /// of its other programs that is in its room, in the order declared,
+    /// where the one there first lies. The second window of a program, a
+    /// dialog, a floating window and a room that does not scroll stay out.
+    pub(crate) fn tissue_wanted(&mut self, w: WindowId) {
+        if self.config.config().tissues.is_empty() || self.tissues.apart.iter().any(|a| a.windows.contains(&w)) {
+            return;
+        }
+        let Some(room) = self.space.room_of(w) else { return };
+        // The room's windows that may stand in one, the oldest first.
+        let mut here: Vec<(WindowId, String)> = self
+            .windows
+            .iter()
+            .filter(|(id, x)| {
+                x.mapped
+                    && !x.toplevel.is_dialog()
+                    && self.space.place(**id).is_some_and(|p| p.room == room)
+                    && self.space.zone_of(**id).is_some_and(|(_, _, l)| l == stroma_space::Layout::Scrolling)
+            })
+            .map(|(id, x)| (*id, x.toplevel.title_and_app().1))
+            .collect();
+        here.sort_unstable();
+        let Some((_, app)) = here.iter().find(|(id, _)| *id == w) else { return };
+        let Some(decl) = self.config.config().tissues.iter().find(|t| t.place_of(app).is_some()) else { return };
+        let members: Vec<WindowId> = (0..decl.apps.len())
+            .filter_map(|i| {
+                let of: Vec<WindowId> = here.iter().filter(|(_, a)| decl.place_of(a) == Some(i)).map(|(id, _)| *id).collect();
+                // The one in a tissue already, else the first opened.
+                of.iter().find(|id| self.space.tissue_of(**id).is_some()).or(of.first()).copied()
+            })
+            .collect();
+        if !members.contains(&w) {
+            return;
+        }
+        // Unbound by hand they stay apart, until one of them has closed
+        // and its program opened again.
+        if self.tissues.apart.iter().any(|a| !a.over && a.windows.iter().any(|x| members.contains(x))) {
+            return;
+        }
+        self.tissues.apart.retain(|a| !a.windows.iter().any(|x| members.contains(x)));
+        let others = members.iter().copied().filter(|x| *x != w);
+        let Some(anchor) = others.clone().find(|x| self.space.tissue_of(*x).is_some()).or(others.min()) else { return };
+        let name = decl.name.clone();
+        if self.space.bind_beside(anchor, &members) {
+            log::info!("tissue {name}: {members:?}");
+            self.arrange();
+        }
+    }
+
+    /// The focused window sent to another room, by a key.
+    pub(crate) fn tissue_sent(&mut self) {
+        if let Some(f) = self.space.focused() {
+            self.tissue_wanted(f);
+        }
+    }
+
+    /// A window moved by hand let go: in another room, as one sent there.
+    pub(crate) fn tissue_landed(&mut self, w: WindowId) {
+        let from = self.tissues.lifted_from.take();
+        if from.is_some() && self.space.room_of(w) != from {
+            self.tissue_wanted(w);
+        }
+    }
+
+    /// A window closed or unmapped: those it was unbound from may be bound
+    /// again when its program opens one.
+    pub(crate) fn tissue_gone(&mut self, w: WindowId) {
+        for a in &mut self.tissues.apart {
+            let n = a.windows.len();
+            a.windows.retain(|x| *x != w);
+            a.over |= a.windows.len() != n;
+        }
+        self.tissues.apart.retain(|a| !a.windows.is_empty());
     }
 }
 
