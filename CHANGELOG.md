@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.8 — 2026-12-15
 
 - **ICC profiles.** `icc = "~/.local/share/icc/desk.icc"` in a
   `[[monitor]]`: everything shown on that monitor goes through its profile,
