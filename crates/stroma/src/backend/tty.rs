@@ -926,6 +926,12 @@ impl Tty {
         self.powered
     }
 
+    /// No monitor shows a frame of Stroma's: every one is off (dark, not
+    /// only asked to be), or another terminal has them.
+    pub fn unseen(&self) -> bool {
+        !self.active || self.outs.iter().all(|o| o.dark)
+    }
+
     /// The monitors powered off (their CRTCs disabled, as niri's
     /// `power-off-monitors` does: no signal, the monitor sleeps) or on again
     /// (the next frame sets their mode).

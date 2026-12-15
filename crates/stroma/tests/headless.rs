@@ -874,6 +874,34 @@ fn locked_nothing_of_the_session_shows_or_hears() {
     assert_eq!(s.pixel(x, y), ORANGE, "the session back after a new lock");
 }
 
+/// Locked while the monitors are off: told so at once, for they show
+/// nothing. Waiting for a frame none would draw, the lock was never told it
+/// had taken: Bioma's guard ended it after five seconds, and the monitors
+/// woke on black and the pointer (Akusen's laptop, 2026-12-15).
+#[test]
+fn locked_with_the_monitors_off_is_locked() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let (x, y) = (w.place[0] + 100.0, w.place[1] + 100.0);
+    assert_eq!(s.pixel(x, y), ORANGE);
+    s.act(Action::PowerMonitors(false));
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    // Woken by the pointer: the lock's picture, not black, and it answers.
+    s.input(Input::Motion { x, y });
+    s.settle();
+    assert_eq!(s.pixel(x, y), BLUE, "the lock surface once the monitors are on");
+    s.input(Input::Button { button: 272, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.pixel(x, y), ORANGE, "the session back");
+}
+
 #[test]
 fn a_blur_region_frosts_what_is_under_it() {
     const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
@@ -1911,6 +1939,39 @@ fn an_x11_menu_is_drawn_where_x11_puts_it() {
     s.settle();
     assert_eq!(s.pixel(750.0, 450.0), [0x20, 0xa0, 0x40]);
     assert!(s.windows().iter().all(|w| w.app_id.as_deref() != Some("stroma-x11")), "a menu laid out as a window");
+}
+
+/// A dialog keeps the focus while the pointer moves over the window it
+/// belongs to: it opens in the middle, the pointer still where the menu
+/// that asked for it was, and DaVinci Resolve closes a dialog that loses
+/// the focus, so each was gone as the mouse moved (Akusen, 2026-12-15). A
+/// press on the window still takes it, and so does the pointer over a
+/// window of another program.
+#[test]
+fn a_dialog_keeps_the_focus_from_the_pointer_over_its_window() {
+    const BTN_LEFT: u32 = 0x110;
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let other = s.window();
+    let x = s.client_x11(&display, &["--colour", "c06040", "--transient"]);
+    x.wait_for("x11 dialog", Duration::from_secs(10));
+    s.settle();
+    let find = |s: &Stroma, app: &str| s.windows().into_iter().find(|w| w.app_id.as_deref() == Some(app)).unwrap_or_else(|| panic!("no {app}"));
+    let (main, dialog) = (find(&s, "stroma-x11"), find(&s, "stroma-x11-dialog"));
+    assert!(dialog.floating && dialog.focused, "a new dialog floats and takes the focus: {dialog:?}");
+    let (x0, y0) = (main.rect[0] + 40.0, main.rect[1] + main.rect[3] - 40.0);
+    for i in 0..5 {
+        s.input(Input::Motion { x: x0 + f64::from(i), y: y0 });
+    }
+    assert_eq!(s.focused(), Some(dialog.id), "the pointer over its window took the focus from the dialog");
+    // Asked for by a press, it is given.
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    assert_eq!(s.focused(), Some(main.id), "a press takes the focus");
+    s.input(Input::Motion { x: dialog.rect[0] + 20.0, y: dialog.rect[1] + 20.0 });
+    assert_eq!(s.focused(), Some(dialog.id), "the dialog takes it as any window");
+    let o = s.windows().into_iter().find(|w| w.id == other).unwrap();
+    s.input(Input::Motion { x: o.rect[0] + 20.0, y: o.rect[1] + o.rect[3] - 20.0 });
+    assert_eq!(s.focused(), Some(other), "another program's window takes it");
 }
 
 /// An X11 window fullscreen from the start: by the state set before it was

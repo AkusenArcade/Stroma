@@ -60,7 +60,9 @@
 //! configure. With `--override X Y` it is an override-redirect window there
 //! (a menu's kind), 200 × 100. With `--menu DX DY` it opens, once placed, a
 //! menu of its own (override-redirect, on the same connection, 120 × 60,
-//! 40c040) DX, DY from its corner, and says `x11 menu`. `--argb` makes it of
+//! 40c040) DX, DY from its corner, and says `x11 menu`. With `--transient`
+//! it opens, once placed, a dialog of its own (WM_TRANSIENT_FOR, 300 × 200
+//! and no other size), and says `x11 dialog`. `--argb` makes it of
 //! depth 32 (an alpha, as Steam's windows). `--leave-after MS` unmaps and
 //! destroys it that long after mapping (`x11 left`); with `--emptied`, it is
 //! painted clear first.
@@ -673,6 +675,7 @@ fn x11(args: &[String]) {
     // mapped and away from 0, 0 (the first ones say 0, 0).
     let mut seen_mapped = false;
     let mut menu: Option<(i16, i16)> = args.iter().position(|a| a == "--menu").map(|i| (args[i + 1].parse().expect("an x"), args[i + 2].parse().expect("a y")));
+    let mut dialog = args.iter().any(|a| a == "--transient");
     // `--xsettings`: what the XSETTINGS manager says, one `xsetting NAME=VALUE`
     // line each, then `xsettings read`.
     if args.iter().any(|a| a == "--xsettings") {
@@ -865,6 +868,21 @@ fn x11(args: &[String]) {
                     conn.map_window(m).expect("mapped");
                     conn.flush().expect("flushed");
                     println!("x11 menu");
+                }
+                if seen_mapped && (e.x, e.y) != (0, 0) && std::mem::take(&mut dialog) {
+                    let d = conn.generate_id().expect("an id");
+                    let aux = CreateWindowAux::new().background_pixel(0xc0_40_40);
+                    conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, d, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a dialog");
+                    conn.change_property8(PropMode::REPLACE, d, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-x11-dialog\0stroma-x11-dialog\0").expect("its class");
+                    conn.change_property32(PropMode::REPLACE, d, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[win]).expect("its parent");
+                    // WM_NORMAL_HINTS: the least and the greatest size one.
+                    let mut hints = [0u32; 18];
+                    hints[0] = 16 | 32;
+                    (hints[5], hints[6], hints[7], hints[8]) = (300, 200, 300, 200);
+                    conn.change_property32(PropMode::REPLACE, d, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &hints).expect("its size");
+                    conn.map_window(d).expect("mapped");
+                    conn.flush().expect("flushed");
+                    println!("x11 dialog");
                 }
             }
             Event::ClientMessage(e) if e.data.as_data32()[0] == delete => {

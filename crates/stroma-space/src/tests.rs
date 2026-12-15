@@ -888,6 +888,21 @@ fn a_dialog_stays_over_the_window_it_belongs_to() {
     assert_eq!(s.parent_of(2), None);
 }
 
+#[test]
+fn a_dialog_is_one_of_every_window_under_it() {
+    let (mut s, _) = space();
+    s.open(1);
+    s.open_floating(2, Size { w: 400.0, h: 200.0 });
+    s.open_floating(3, Size { w: 200.0, h: 100.0 });
+    s.set_parent(2, Some(1));
+    s.set_parent(3, Some(2));
+    assert!(s.is_dialog_of(2, 1) && s.is_dialog_of(3, 2) && s.is_dialog_of(3, 1));
+    assert!(!s.is_dialog_of(1, 2) && !s.is_dialog_of(1, 1) && !s.is_dialog_of(2, 3));
+    // Each the other's (a program may say so): it ends all the same.
+    s.set_parent(2, Some(3));
+    assert!(!s.is_dialog_of(2, 1) && !s.is_dialog_of(2, 2));
+}
+
 /// Akusen, 2026-12-14: a window selected, then sent into the hidden
 /// scratchpad, kept taking the keys meant for the focused one (sent out
 /// again instead of Element going in, closed instead of it), out of sight.

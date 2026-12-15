@@ -24,20 +24,32 @@ impl Backend {
         }
     }
 
-    /// The monitors are on. Nested and headless they always are.
+    /// The monitors are on. Nested they always are.
     pub fn powered(&self) -> bool {
         match self {
             Backend::Tty(t) => t.powered(),
-            _ => true,
+            Backend::Headless(h) => h.powered(),
+            Backend::Nested(_) => true,
         }
     }
 
-    /// The monitors powered off or on; nested and headless there are none
-    /// of Stroma's own to power.
+    /// Nothing Stroma drew is on any monitor, and nothing will be before
+    /// its next frame: they are off, or another terminal has them.
+    pub fn unseen(&self) -> bool {
+        match self {
+            Backend::Tty(t) => t.unseen(),
+            Backend::Headless(h) => h.unseen(),
+            Backend::Nested(_) => false,
+        }
+    }
+
+    /// The monitors powered off or on; nested there are none of Stroma's
+    /// own to power.
     pub fn power(&mut self, on: bool) {
         match self {
             Backend::Tty(t) => t.power(on),
-            _ => log::info!("power-monitors {}: no monitors of Stroma's own here", if on { "on" } else { "off" }),
+            Backend::Headless(h) => h.power(on),
+            Backend::Nested(_) => log::info!("power-monitors {}: no monitors of Stroma's own here", if on { "on" } else { "off" }),
         }
     }
 

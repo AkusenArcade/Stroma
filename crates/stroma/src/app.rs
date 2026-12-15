@@ -2185,11 +2185,14 @@ impl App {
         let (target, window) = self.pointer_target(x, y);
         // Only a pointer that moved takes the focus along: one told again
         // where it is (a surface changed under it, the overview left by a
-        // key) leaves the focus where the keys put it.
+        // key) leaves the focus where the keys put it. Nor does a window
+        // take it from its own dialog: that opens in the middle, the
+        // pointer still over the window, and DaVinci Resolve closes a
+        // dialog that loses the focus (Akusen, 2026-12-15). A press does.
         if self.config.config().input.focus_follows_mouse
             && from != (x, y)
             && let Some(id) = window
-            && self.space.focused() != Some(id)
+            && self.space.focused().is_none_or(|f| f != id && !self.space.is_dialog_of(f, id))
         {
             self.space.focus(id);
             self.focus_keyboard();

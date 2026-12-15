@@ -17,9 +17,17 @@ marked **Breaking** with what to change.
   shown straight (direct scanout).
 - A picture in Display P3, or another SDR space wider than sRGB, keeps its
   white: it came out dimmer.
+
+## 0.1.0-beta.7 — 2026-12-15
+
 - An X11 program's window no longer stays unseen, its place held and empty
   (Spotify): it did when its first picture reached Stroma before X11 had
   said whose it was.
+- A dialog keeps the focus while the pointer moves over the window it
+  belongs to; a press there still takes it. DaVinci Resolve's dialogs, which
+  close when they lose the focus, were gone as soon as the mouse moved.
+- The session locked while the monitors are off wakes on the lock screen. It
+  woke on black, with the pointer alone and no way to type the password.
 
 ## 0.1.0-beta.6 — 2026-12-15
 
