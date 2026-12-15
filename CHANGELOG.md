@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.4 — 2026-12-15
 
 - A fullscreen X11 game (Proton, Wine) stays fullscreen while another
   room is shown: its window is no longer told it is off its monitor,
