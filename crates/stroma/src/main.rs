@@ -280,6 +280,7 @@ fn run(o: Options) -> Result<(), String> {
         if app.backend.ready(Instant::now()) {
             app.frame();
         }
+        app.lock_unseen();
         app.tell();
         app.tell_toplevels();
         app.tell_workspaces();

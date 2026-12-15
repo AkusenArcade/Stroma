@@ -24,6 +24,8 @@ pub struct Headless {
     /// with their SDR white. Only told: frames are drawn as in SDR.
     able: Option<super::edid::Hdr>,
     hdr: std::collections::HashMap<String, f32>,
+    /// Its screens are on: powered off they take no frame, as a monitor's.
+    powered: bool,
 }
 
 impl Headless {
@@ -37,7 +39,7 @@ impl Headless {
             min: 0.05,
             primaries: [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06], [0.3127, 0.329]],
         });
-        Headless { sizes, interval: Duration::from_secs_f64(1.0 / hz.max(1.0)), wanted: true, next: None, in_flight: 0, frames: 0, able, hdr: std::collections::HashMap::new() }
+        Headless { sizes, interval: Duration::from_secs_f64(1.0 / hz.max(1.0)), wanted: true, next: None, in_flight: 0, frames: 0, able, hdr: std::collections::HashMap::new(), powered: true }
     }
 
     pub fn hdr_able(&self) -> Option<super::edid::Hdr> {
@@ -63,6 +65,24 @@ impl Headless {
         Some((*self.hdr.get(name)?, self.able?))
     }
 
+    pub fn powered(&self) -> bool {
+        self.powered
+    }
+
+    pub fn power(&mut self, on: bool) {
+        if on == self.powered {
+            return;
+        }
+        self.powered = on;
+        self.wanted |= on;
+        log::info!("monitors powered {} (headless)", if on { "on" } else { "off" });
+    }
+
+    /// Nothing is on its screens: off, the last frame done.
+    pub fn unseen(&self) -> bool {
+        !self.powered && self.in_flight == 0
+    }
+
     pub fn redraw(&mut self) {
         self.wanted = true;
     }
@@ -77,7 +97,7 @@ impl Headless {
 
     /// The last frame finished and the next due.
     pub fn free(&self, now: Instant) -> bool {
-        self.in_flight == 0 && self.next.is_none_or(|n| now >= n)
+        self.powered && self.in_flight == 0 && self.next.is_none_or(|n| now >= n)
     }
 
     /// A frame of `heads` heads sent to be drawn.
@@ -98,6 +118,6 @@ impl Headless {
     /// Asleep until the next frame is due, and only when one is wanted and
     /// the last is finished (its end wakes the loop by itself).
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        (self.wanted && self.in_flight == 0).then(|| self.next.map_or(Duration::ZERO, |n| n.saturating_duration_since(now)))
+        (self.powered && self.wanted && self.in_flight == 0).then(|| self.next.map_or(Duration::ZERO, |n| n.saturating_duration_since(now)))
     }
 }

@@ -2,7 +2,8 @@
 //! Locked, nothing of the session is drawn and no input reaches it: the
 //! screen shows the lock surface over black, the keys and the pointer go to
 //! it alone, and no bind runs. The client is told the session is locked
-//! only once a frame showing nothing of it has been drawn. A lock whose
+//! only once a frame showing nothing of it has been drawn, or at once while
+//! the monitors are off. A lock whose
 //! client dies without unlocking stays locked: black, untouchable, until
 //! another lock client unlocks it.
 
@@ -104,9 +105,25 @@ impl App {
             return;
         }
         self.lock.drawn.extend(heads.iter().cloned());
-        if self.heads.iter().all(|h| self.lock.drawn.contains(&h.name))
-            && let Some(locker) = self.lock.locker.take()
-        {
+        if self.heads.iter().all(|h| self.lock.drawn.contains(&h.name)) {
+            self.lock_taken();
+        }
+    }
+
+    /// Asked while the monitors are off (the idle lock coming after the
+    /// idle monitors, or a suspend then): they show nothing and draw
+    /// nothing until they wake, and what they draw then is the lock's, so
+    /// its client is told now. Waiting for a frame, it was never told:
+    /// Bioma's guard took it for failed and ended it, and the monitors woke
+    /// on black (Akusen, 2026-12-15).
+    pub fn lock_unseen(&mut self) {
+        if self.lock.state == State::Locking && self.backend.unseen() {
+            self.lock_taken();
+        }
+    }
+
+    fn lock_taken(&mut self) {
+        if let Some(locker) = self.lock.locker.take() {
             locker.lock();
             self.lock.state = State::Locked;
             log::info!("session locked");

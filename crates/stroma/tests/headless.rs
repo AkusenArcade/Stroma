@@ -874,6 +874,34 @@ fn locked_nothing_of_the_session_shows_or_hears() {
     assert_eq!(s.pixel(x, y), ORANGE, "the session back after a new lock");
 }
 
+/// Locked while the monitors are off: told so at once, for they show
+/// nothing. Waiting for a frame none would draw, the lock was never told it
+/// had taken: Bioma's guard ended it after five seconds, and the monitors
+/// woke on black and the pointer (Akusen's laptop, 2026-12-15).
+#[test]
+fn locked_with_the_monitors_off_is_locked() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let (x, y) = (w.place[0] + 100.0, w.place[1] + 100.0);
+    assert_eq!(s.pixel(x, y), ORANGE);
+    s.act(Action::PowerMonitors(false));
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    // Woken by the pointer: the lock's picture, not black, and it answers.
+    s.input(Input::Motion { x, y });
+    s.settle();
+    assert_eq!(s.pixel(x, y), BLUE, "the lock surface once the monitors are on");
+    s.input(Input::Button { button: 272, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.pixel(x, y), ORANGE, "the session back");
+}
+
 #[test]
 fn a_blur_region_frosts_what_is_under_it() {
     const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
