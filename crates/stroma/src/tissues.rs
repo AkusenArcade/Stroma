@@ -266,6 +266,37 @@ impl App {
         }
     }
 
+    /// The configuration read again, `before` the tissues it declared: the
+    /// windows already open of one that is new or changed go into it at
+    /// once (Akusen 2026-12-16), in its order. A tissue holding a window
+    /// bound by hand too keeps the order it has.
+    pub(crate) fn tissues_declared(&mut self, before: &[stroma_config::TissueDecl]) {
+        let changed: Vec<stroma_config::TissueDecl> = self.config.config().tissues.iter().filter(|t| !before.contains(t)).cloned().collect();
+        if changed.is_empty() {
+            return;
+        }
+        // The newest first, so that they gather where the oldest lies.
+        let mut open: Vec<(WindowId, usize, usize)> = self
+            .windows
+            .iter()
+            .filter(|(_, x)| x.mapped)
+            .filter_map(|(id, x)| {
+                let app = x.toplevel.title_and_app().1;
+                let decl = self.config.config().tissues.iter().find(|t| t.place_of(&app).is_some())?;
+                Some((*id, changed.iter().position(|t| t == decl)?, decl.place_of(&app)?))
+            })
+            .collect();
+        open.sort_unstable_by(|a, b| b.cmp(a));
+        for (w, decl, _) in &open {
+            // Bound already, in another order: let go, to be bound in this.
+            let places: Option<Vec<usize>> = self.space.tissue_of(*w).and_then(|t| t.iter().map(|x| open.iter().find(|(o, d, _)| o == x && d == decl).map(|(_, _, at)| *at)).collect());
+            if places.is_some_and(|p| !p.is_sorted()) {
+                self.space.unbind(*w);
+            }
+            self.tissue_wanted(*w);
+        }
+    }
+
     /// The focused window sent to another room, by a key.
     pub(crate) fn tissue_sent(&mut self) {
         if let Some(f) = self.space.focused() {

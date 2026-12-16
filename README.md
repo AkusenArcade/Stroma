@@ -105,7 +105,8 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+Escape | free the pointer from a game |
 | Mod+Shift+E | quit |
 
-Programs whose windows belong together bind into a tissue as they open:
+Programs whose windows belong together bind into a tissue as they open, or
+at once when the tissue is declared with them open:
 
 ```toml
 [[tissue]]

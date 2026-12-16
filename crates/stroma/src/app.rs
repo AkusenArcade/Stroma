@@ -660,6 +660,7 @@ impl App {
 
     fn reload_config(&mut self) {
         let presets = self.config.config().presets.clone();
+        let tissues = self.config.config().tissues.clone();
         if let Err(e) = self.config.reload() {
             // Bioma will show this (phase 1); the last good config stays.
             log::error!("config not reloaded: {e}");
@@ -711,6 +712,7 @@ impl App {
             self.apply_vrr();
             self.apply_modes();
         }
+        self.tissues_declared(&tissues);
         log::info!("config reloaded");
     }
 

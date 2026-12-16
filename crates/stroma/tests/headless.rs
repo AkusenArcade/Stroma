@@ -6762,6 +6762,40 @@ fn programs_declared_in_a_tissue_bind_as_they_open() {
     assert_eq!(s.line(), [other, left, middle, right]);
 }
 
+/// A tissue declared while its programs are open binds them at once, where
+/// the first opened lies and with the focus where it was; its order changed,
+/// they change places; one named that was not is taken in. Unbound by hand
+/// they stay apart.
+#[test]
+fn a_tissue_declared_binds_the_windows_already_open() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.2\n");
+    let declare = |s: &Stroma, apps: &str| {
+        let toml = format!("[layout]\ncolumn = 0.2\n[[tissue]]\nname = \"Work\"\napps = [{apps}]\n[permissions]\ncapture = \"allow\"\ninput = \"allow\"\n");
+        std::fs::write(s.dir.join("config.toml"), toml).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        s.settle();
+    };
+    let right = s.program("right");
+    let other = s.program("other");
+    let left = s.program("left");
+    let third = s.program("third");
+    assert_eq!(s.line(), [right, other, left, third]);
+    declare(&s, "\"^left$\", \"^right$\"");
+    assert_eq!(s.line(), [left, right, other, third], "{}", s.log());
+    assert_eq!(s.focused(), Some(third));
+    declare(&s, "\"^right$\", \"^left$\"");
+    assert_eq!(s.line(), [right, left, other, third], "{}", s.log());
+    declare(&s, "\"^right$\", \"^third$\", \"^left$\"");
+    assert_eq!(s.line(), [right, third, left, other], "{}", s.log());
+    s.act(Action::FocusWindow(left));
+    s.act(Action::Unbind);
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    assert_eq!(s.line(), [right, third, other, left]);
+    declare(&s, "\"^left$\", \"^right$\"");
+    assert_eq!(s.line(), [right, third, other, left], "{}", s.log());
+}
+
 /// Declared programs in two rooms stay where they are; one sent to the
 /// other's room is bound there. Where a room does not scroll there is no
 /// tissue, and nothing moves or is said.

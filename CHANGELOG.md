@@ -9,7 +9,8 @@ marked **Breaking** with what to change.
 
 - **Tissues by themselves.** Programs named in a `[[tissue]]` (`name`, and
   `apps`, a list of patterns on the app-id) bind into a tissue when two of
-  them or more are in one scrolling room, side by side in the order written.
+  them or more are in one scrolling room, side by side in the order written:
+  as they open, and those already open when the tissue is written.
   Unbound by hand they stay apart until one is closed and opened again.
 - The tray behind a tissue's windows is the theme's primary, at the shell's
   tissue opacity: it was nearly the background's colour, lost on the
