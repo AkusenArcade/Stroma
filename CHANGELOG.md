@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.9 — 2026-12-16
 
 - **Tissues by themselves.** Programs named in a `[[tissue]]` (`name`, and
   `apps`, a list of patterns on the app-id) bind into a tissue when two of
