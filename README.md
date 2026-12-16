@@ -65,11 +65,20 @@ casts, and Xwayland for X11 programs.
 Install `bioma-shell`, start a Stroma session and run `bioma-shell start`
 once from a terminal (Mod+T). On a first install that opens Bioma's setup,
 whose STROMA step puts Bioma's keys and autostart into Stroma's configuration
-as files of their own. Bioma already set up on another compositor? Run
-`bioma-install --compositor stroma --autostart` instead (from Bioma's own
-checkout, `scripts/install --compositor stroma --autostart`). Bioma's
-Settings then have a STROMA page. Step by step, in
-[Bioma's README](https://github.com/AkusenArcade/Bioma#with-stroma).
+as files of their own. Bioma's Settings then have a STROMA page. Step by
+step, in [Bioma's README](https://github.com/AkusenArcade/Bioma#with-stroma).
+
+Bioma already set up on niri or another compositor? Its setup does not open
+again: run these once in the Stroma session instead (from Bioma's own
+checkout, `scripts/install` and `scripts/shell start`):
+
+```sh
+bioma-install --compositor stroma --autostart   # Bioma's keys, and its start at login
+bioma-shell start                               # and now
+```
+
+The whole way from niri, keeping it as the way back, is in
+[Already running Bioma on niri](https://github.com/AkusenArcade/Bioma#already-running-bioma-on-niri).
 
 ## Configuration
 
