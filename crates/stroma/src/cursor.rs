@@ -98,11 +98,19 @@ impl Cursor {
         if let Some(s) = self.shapes.get(&(name, scale.to_bits())) {
             return s.clone();
         }
-        let names = std::iter::once(name).chain(icon.alt_names().iter().copied()).chain(["default", "left_ptr"]);
-        let shape = names.into_iter().find_map(|n| self.load(n, scale));
-        if shape.is_none() {
-            log::warn!("cursor: no {name} in {}", self.theme_name);
-        }
+        let names: Vec<&str> = std::iter::once(name).chain(icon.alt_names().iter().copied()).chain(["default", "left_ptr"]).collect();
+        let from = |theme: &xcursor::CursorTheme, theme_name: &str| names.iter().find_map(|n| self.load(theme, theme_name, n, scale));
+        // A theme that is not there, or is broken, must not leave the
+        // desktop without a pointer: the login screen had none when its
+        // copy of the theme was missing (2026-12-16).
+        let shape = from(&self.theme, &self.theme_name).or_else(|| {
+            let other = FALLBACKS
+                .into_iter()
+                .filter(|t| *t != self.theme_name)
+                .find_map(|t| Some((t, from(&xcursor::CursorTheme::load(t), t)?)));
+            log::warn!("cursor: no {name} in {}, {} instead", self.theme_name, other.as_ref().map_or("Stroma's own arrow", |(t, _)| t));
+            other.map(|(_, s)| s).or_else(|| self.own_arrow(scale))
+        });
         self.shapes.insert((name, scale.to_bits()), shape.clone());
         shape
     }
@@ -112,8 +120,8 @@ impl Cursor {
         self.shapes.retain(|(_, s), _| scales.iter().any(|k| k.to_bits() == *s));
     }
 
-    fn load(&self, name: &str, scale: f64) -> Option<Shape> {
-        let path = self.theme.load_icon(name)?;
+    fn load(&self, theme: &xcursor::CursorTheme, theme_name: &str, name: &str, scale: f64) -> Option<Shape> {
+        let path = theme.load_icon(name)?;
         let images = xcursor::parser::parse_xcursor(&std::fs::read(&path).ok()?)?;
         // The nominal size nearest the pixels wanted, its first frame.
         let wanted = (f64::from(self.size) * scale).round() as i64;
@@ -121,7 +129,7 @@ impl Cursor {
         let img = images.iter().find(|i| i.size == best)?;
         // None of that size: drawn for it, when the theme has the drawing.
         if i64::from(best) != wanted
-            && let Some(s) = self.drawn(&path, name, scale)
+            && let Some(s) = self.drawn(&path, theme_name, name, scale)
         {
             return Some(s);
         }
@@ -142,7 +150,7 @@ impl Cursor {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            ("stroma cursor", &self.theme_name, name, img.size).hash(&mut h);
+            ("stroma cursor", theme_name, name, img.size).hash(&mut h);
             h.finish() | (1 << 62)
         };
         Some(Shape {
@@ -159,7 +167,7 @@ impl Cursor {
     /// (`cursors_scalable/<name>`: SVGs, and a metadata.json of each one's
     /// hotspot and the nominal size they are told in). None when it has
     /// none.
-    fn drawn(&self, path: &std::path::Path, name: &str, scale: f64) -> Option<Shape> {
+    fn drawn(&self, path: &std::path::Path, theme_name: &str, name: &str, scale: f64) -> Option<Shape> {
         use genoma_scene::resvg::{self, tiny_skia, usvg};
         let dir = path.parent()?.parent()?.join("cursors_scalable").join(path.file_name()?);
         let told: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()?;
@@ -185,7 +193,7 @@ impl Cursor {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            ("stroma cursor, drawn", &self.theme_name, name, w, h).hash(&mut hasher);
+            ("stroma cursor, drawn", theme_name, name, w, h).hash(&mut hasher);
             hasher.finish() | (1 << 62)
         };
         let hot = |key: &str| (number(key).unwrap_or(0.0) * grow) as f32;
@@ -196,6 +204,28 @@ impl Cursor {
             drawn: ((f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32),
             hot: (hot("hotspot_x"), hot("hotspot_y")),
         })
+    }
+
+    /// Stroma's own arrow, for every shape, where no theme has any: in the
+    /// binary, so it is always there.
+    fn own_arrow(&self, scale: f64) -> Option<Shape> {
+        use genoma_scene::resvg::{self, tiny_skia, usvg};
+        let tree = usvg::Tree::from_data(OWN_ARROW.as_bytes(), &usvg::Options::default())
+            .map_err(|e| log::error!("cursor: Stroma's own arrow: {e}"))
+            .ok()?;
+        // Drawn in a square of 24, the nominal size, its tip at 4, 3.
+        let size = self.size.max(1) as f32;
+        let side = ((f64::from(size) * scale).ceil() as u32).clamp(1, GREATEST);
+        let mut map = tiny_skia::Pixmap::new(side, side)?;
+        let k = side as f32 / 24.0;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut map.as_mut());
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            ("stroma cursor, own arrow", side).hash(&mut hasher);
+            hasher.finish() | (1 << 62)
+        };
+        Some(Shape { key, pixels: Arc::new(map.take()), texture: (side, side), drawn: (size, size), hot: (4.0 * size / 24.0, 3.0 * size / 24.0) })
     }
 
     /// The pointer's pictures, in logical units around the point it points
@@ -238,6 +268,13 @@ impl Cursor {
         }
     }
 }
+
+/// The themes asked after the configured one: the system's, and the one most
+/// systems have.
+const FALLBACKS: [&str; 2] = ["default", "Adwaita"];
+
+/// Dark with a light edge, to be seen over anything.
+const OWN_ARROW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M4 3 L4 18.5 L8 14.8 L10.6 20.8 L13.4 19.6 L10.8 13.7 L16.2 13.5 Z" fill="#1c1c1e" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/></svg>"##;
 
 /// As large as a pointer is drawn, pixels a side.
 const GREATEST: u32 = 2048;
@@ -478,6 +515,49 @@ impl App {
                 self.cursor.meta = Some((keys, pic.clone()));
                 Some(pic)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cursor(theme: &str, size: u32) -> Cursor {
+        Cursor::new(&stroma_config::Cursor { theme: theme.into(), size })
+    }
+
+    /// Whatever the machine has installed, a theme that is not there still
+    /// gives a pointer, on the frames and on the planes.
+    #[test]
+    fn a_missing_theme_leaves_a_pointer() {
+        let mut c = cursor("no-such-theme-anywhere", 32);
+        for icon in [CursorIcon::Default, CursorIcon::Text, CursorIcon::EwResize] {
+            assert!(c.shape(icon, 1.0).is_some(), "{}", icon.name());
+        }
+        assert!(matches!(c.on_plane(1.5), OnPlane::Shape(_)));
+        assert_eq!(c.pictures(1.0, 1.0).len(), 1);
+    }
+
+    #[test]
+    fn the_own_arrow_is_drawn_at_every_size() {
+        let c = cursor("no-such-theme-anywhere", 24);
+        for scale in [1.0, 1.25, 2.0, 1000.0] {
+            let s = c.own_arrow(scale).unwrap();
+            let side = ((24.0 * scale).ceil() as u32).min(GREATEST);
+            assert_eq!(s.texture, (side, side));
+            assert_eq!(s.drawn, (24.0, 24.0));
+            assert_eq!(s.pixels.len(), (side * side * 4) as usize);
+            // Opaque and dark inside, a little below its tip; nothing in the
+            // far corner.
+            let at = |x: f32, y: f32| {
+                let k = side as f32 / 24.0;
+                let i = (((y * k) as u32 * side + (x * k) as u32) * 4) as usize;
+                [s.pixels[i], s.pixels[i + 1], s.pixels[i + 2], s.pixels[i + 3]]
+            };
+            let inside = at(s.hot.0 + 3.0, s.hot.1 + 7.5);
+            assert!(inside[3] == 255 && inside[0] < 64, "{scale}: {inside:?}");
+            assert_eq!(at(23.0, 1.0)[3], 0);
         }
     }
 }
