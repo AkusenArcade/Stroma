@@ -21,6 +21,12 @@ marked **Breaking** with what to change.
 - The graphics card's memory held by a monitor's old frames is given back
   when the monitors are powered on again: each time left some of it taken
   until the session ended.
+- **One monitor can be switched off, the others staying on**, from Bioma's
+  MONITORS page or any program that speaks `wlr-output-management`
+  (wlr-randr, kanshi): its windows go to the monitor left, as when it is
+  unplugged, and it is listed as off until it is switched on again. The last
+  monitor on stays on, and one switched off lights up if the others are
+  unplugged. It is for the session: at the next login every monitor is on.
 - **Every window sent to a room goes into its tissue there**, not only the
   focused one: those selected with it, and those carried with it by hand or
   in the overview.

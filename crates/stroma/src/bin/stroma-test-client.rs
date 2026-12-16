@@ -10,6 +10,7 @@
 //!                      [--drag] [--wallpaper] [--pq] [--describe]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
+//!   stroma-test-client --displays [NAME on|off]…
 //!
 //! `--export` exports its window (xdg-foreign) and says `exported <handle>`;
 //! `--import HANDLE` names that window its parent before its first commit,
@@ -54,6 +55,12 @@
 //! shared memory: it says `format W H WAY`, then `frames N MS R G B` once
 //! FRAMES have come (how long they took, the first's middle pixel). At
 //! most `--fps N` a second, when it says.
+//!
+//! `--displays` reads the monitors as a shell's settings do
+//! (wlr-output-management), with no window: `displays` and each one at every
+//! `done`, sorted by name (`displays DP-1 1920x1080+0+0, HDMI-A-1 off`).
+//! With a NAME, it asks that monitor on or off once they are known, the
+//! others left as they are, and says `succeeded`, `failed` or `cancelled`.
 //!
 //! `--x11` is an X11 window instead (on DISPLAY, through Xwayland): one
 //! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
@@ -908,6 +915,10 @@ fn main() {
         x11(&args);
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--displays") {
+        displays::run(args[i + 1..].chunks_exact(2).map(|c| (c[0].clone(), c[1] == "on")).collect());
+        return;
+    }
     if let Some(i) = args.iter().position(|a| a == "--consume") {
         let node = args.get(i + 1).and_then(|n| n.parse().ok()).expect("a node");
         let frames = args.get(i + 2).and_then(|n| n.parse().ok()).unwrap_or(60);
@@ -1646,6 +1657,144 @@ impl ProvidesRegistryState for Client {
     registry_handlers![OutputState, SeatState];
 }
 smithay_client_toolkit::delegate_dispatch2!(Client);
+
+/// `--displays`: the monitors read, and switched, over
+/// wlr-output-management.
+mod displays {
+    use smithay_client_toolkit::reexports::{
+        client::{
+            Connection, Dispatch, Proxy, QueueHandle, event_created_child,
+            globals::{GlobalListContents, registry_queue_init},
+            protocol::wl_registry::{self, WlRegistry},
+        },
+        protocols_wlr::output_management::v1::client::{
+            zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
+            zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+            zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
+            zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+            zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
+        },
+    };
+
+    struct Head {
+        handle: ZwlrOutputHeadV1,
+        name: String,
+        on: bool,
+        /// What was told since it was last switched on.
+        mode: Option<ZwlrOutputModeV1>,
+        at: Option<(i32, i32)>,
+    }
+
+    struct State {
+        heads: Vec<Head>,
+        sizes: Vec<(ZwlrOutputModeV1, (i32, i32))>,
+        asked: Vec<(String, bool)>,
+        configured: bool,
+    }
+
+    pub fn run(asked: Vec<(String, bool)>) {
+        let conn = Connection::connect_to_env().expect("a Wayland compositor (WAYLAND_DISPLAY)");
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).expect("a registry");
+        let _manager: ZwlrOutputManagerV1 = globals.bind(&queue.handle(), 4..=4, ()).expect("zwlr_output_manager_v1");
+        let mut state = State { heads: Vec::new(), sizes: Vec::new(), asked, configured: false };
+        while queue.blocking_dispatch(&mut state).is_ok() {}
+    }
+
+    impl Dispatch<WlRegistry, GlobalListContents> for State {
+        fn event(_: &mut State, _: &WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {}
+    }
+
+    impl Dispatch<ZwlrOutputManagerV1, ()> for State {
+        fn event(state: &mut State, manager: &ZwlrOutputManagerV1, event: zwlr_output_manager_v1::Event, _: &(), _: &Connection, qh: &QueueHandle<State>) {
+            match event {
+                zwlr_output_manager_v1::Event::Head { head } => state.heads.push(Head { handle: head, name: String::new(), on: false, mode: None, at: None }),
+                zwlr_output_manager_v1::Event::Done { serial } => {
+                    let mut said: Vec<String> = state
+                        .heads
+                        .iter()
+                        .map(|h| {
+                            if !h.on {
+                                return format!("{} off", h.name);
+                            }
+                            let size = h.mode.as_ref().and_then(|m| state.sizes.iter().find(|(s, _)| s == m)).map(|(_, s)| *s);
+                            match (size, h.at) {
+                                (Some((w, t)), Some((x, y))) => format!("{} {w}x{t}+{x}+{y}", h.name),
+                                _ => format!("{} on, half told", h.name),
+                            }
+                        })
+                        .collect();
+                    said.sort();
+                    if !std::mem::replace(&mut state.configured, true) {
+                        println!("configured");
+                    }
+                    println!("displays {}", said.join(", "));
+                    let asked = std::mem::take(&mut state.asked);
+                    if !asked.is_empty() {
+                        let config = manager.create_configuration(serial, qh, ());
+                        for h in &state.heads {
+                            if asked.iter().find(|(n, _)| *n == h.name).map_or(h.on, |(_, on)| *on) {
+                                config.enable_head(&h.handle, qh, ());
+                            } else {
+                                config.disable_head(&h.handle);
+                            }
+                        }
+                        config.apply();
+                    }
+                }
+                _ => {}
+            }
+        }
+        event_created_child!(State, ZwlrOutputManagerV1, [zwlr_output_manager_v1::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ())]);
+    }
+
+    impl Dispatch<ZwlrOutputHeadV1, ()> for State {
+        fn event(state: &mut State, head: &ZwlrOutputHeadV1, event: zwlr_output_head_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+            let Some(i) = state.heads.iter().position(|h| &h.handle == head) else { return };
+            let h = &mut state.heads[i];
+            match event {
+                zwlr_output_head_v1::Event::Name { name } => h.name = name,
+                zwlr_output_head_v1::Event::Enabled { enabled } => {
+                    h.on = enabled != 0;
+                    (h.mode, h.at) = (None, None);
+                }
+                zwlr_output_head_v1::Event::CurrentMode { mode } => h.mode = Some(mode),
+                zwlr_output_head_v1::Event::Position { x, y } => h.at = Some((x, y)),
+                zwlr_output_head_v1::Event::Finished => {
+                    state.heads.remove(i);
+                }
+                _ => {}
+            }
+        }
+        event_created_child!(State, ZwlrOutputHeadV1, [zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ())]);
+    }
+
+    impl Dispatch<ZwlrOutputModeV1, ()> for State {
+        fn event(state: &mut State, mode: &ZwlrOutputModeV1, event: zwlr_output_mode_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+            if let zwlr_output_mode_v1::Event::Size { width, height } = event {
+                state.sizes.push((mode.clone(), (width, height)));
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrOutputConfigurationV1, ()> for State {
+        fn event(_: &mut State, config: &ZwlrOutputConfigurationV1, event: zwlr_output_configuration_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+            println!(
+                "{}",
+                match event {
+                    zwlr_output_configuration_v1::Event::Succeeded => "succeeded",
+                    zwlr_output_configuration_v1::Event::Failed => "failed",
+                    _ => "cancelled",
+                }
+            );
+            debug_assert!(config.is_alive());
+            config.destroy();
+        }
+    }
+
+    impl Dispatch<ZwlrOutputConfigurationHeadV1, ()> for State {
+        fn event(_: &mut State, _: &ZwlrOutputConfigurationHeadV1, _: zwlr_output_configuration_head_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {}
+    }
+}
 
 /// `--consume`: a screen cast's frames taken and counted.
 fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>, cursor_meta: bool, fps: Option<u32>) {

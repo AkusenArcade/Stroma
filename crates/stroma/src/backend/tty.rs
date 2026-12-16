@@ -235,6 +235,9 @@ pub struct Tty {
     outs: Vec<Out>,
     /// STROMA_OUTPUT: this monitor alone.
     only: Option<String>,
+    /// The monitors switched off by a client (`switch`): plugged in, not
+    /// driven.
+    off: HashSet<String>,
     libinput: Libinput,
     /// The input devices, set up as the config says.
     devices: Vec<input::Device>,
@@ -525,6 +528,7 @@ impl Tty {
             device,
             outs: Vec::new(),
             only: std::env::var("STROMA_OUTPUT").ok(),
+            off: HashSet::new(),
             libinput,
             devices: Vec::new(),
             wanted: true,
@@ -554,7 +558,7 @@ impl Tty {
 
     /// The monitors as they are now: every connected one driven (or
     /// STROMA_OUTPUT alone), at its preferred mode, each on a CRTC of its
-    /// own; one unplugged let go. What came, and what went with the keys of
+    /// own; one unplugged or switched off let go. What came, and what went with the keys of
     /// the buffers the renderer kept for it.
     pub fn scan(&mut self) -> (Vec<Screen>, Vec<(String, Vec<u64>)>) {
         let Ok(resources) = self.drm.resource_handles() else { return (Vec::new(), Vec::new()) };
@@ -565,17 +569,30 @@ impl Tty {
             .filter(|c| c.state() == connector::State::Connected && !c.modes().is_empty())
             .filter(|c| self.only.as_ref().is_none_or(|w| &name_of(c) == w))
             .collect();
+        // One switched off and unplugged comes back on; and with none other
+        // plugged in, those switched off are lit: never a session unseen.
+        self.off.retain(|n| connected.iter().any(|c| &name_of(c) == n));
+        if connected.iter().all(|c| self.off.contains(&name_of(c))) {
+            self.off.clear();
+        }
+        let (off, connected): (Vec<_>, Vec<_>) = connected.into_iter().partition(|c| self.off.contains(&name_of(c)));
         let mut gone = Vec::new();
         let off_screen = &mut self.off_screen;
         self.outs.retain_mut(|o| {
             let keep = connected.iter().any(|c| c.handle() == o.connector);
             if !keep {
-                log::info!("{} unplugged", o.screen.name);
+                log::info!("{} {}", o.screen.name, if self.off.contains(&o.screen.name) { "let go" } else { "unplugged" });
                 gone.push((o.screen.name.clone(), o.kept.take()));
                 off_screen.extend(o.let_go_direct());
             }
             keep
         });
+        // Lit by what had the screen before (another terminal's compositor).
+        if self.active {
+            for c in &off {
+                self.darken(c.handle());
+            }
+        }
         let mut added = Vec::new();
         for conn in &connected {
             if self.outs.iter().any(|o| o.connector == conn.handle()) {
@@ -590,6 +607,35 @@ impl Tty {
             }
         }
         (added, gone)
+    }
+
+    /// A monitor switched off or on, at the next `scan`.
+    pub fn switch(&mut self, name: &str, on: bool) {
+        if on {
+            self.off.remove(name);
+        } else {
+            self.off.insert(name.to_owned());
+        }
+    }
+
+    pub fn is_off(&self, name: &str) -> bool {
+        self.off.contains(name)
+    }
+
+    /// The CRTC a connector not driven is still on, if any, made inactive.
+    fn darken(&self, connector: connector::Handle) {
+        let Some(id) = property_value(&self.drm, connector, "CRTC_ID").and_then(|v| u32::try_from(v).ok()) else { return };
+        let Some(crtc) = smithay::reexports::drm::control::from_u32::<crtc::Handle>(id) else { return };
+        if self.outs.iter().any(|o| o.crtc == crtc) || property_value(&self.drm, crtc, "ACTIVE") != Some(1) {
+            return;
+        }
+        let Ok(props) = self.drm.get_properties(crtc) else { return };
+        let Some(active) = props.iter().find_map(|(h, _)| self.drm.get_property(*h).ok().filter(|i| i.name().to_bytes() == b"ACTIVE").map(|_| *h)) else { return };
+        let mut req = AtomicModeReq::new();
+        req.add_raw_property(crtc.into(), active, 0);
+        if let Err(e) = self.drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
+            log::warn!("a monitor switched off left lit: {e}");
+        }
     }
 
     /// A connected monitor driven: a free CRTC, the mode its config asks
@@ -1173,11 +1219,11 @@ impl App {
     pub fn monitors_changed(&mut self) {
         let Backend::Tty(t) = &mut self.backend else { return };
         let (added, gone) = t.scan();
-        for (name, kept) in gone {
-            for k in kept {
-                self.renderer.forget_target(k);
-            }
-            self.remove_head(&name);
+        let Backend::Tty(t) = &self.backend else { return };
+        let lit: Vec<String> = self.output_management.off_names().filter(|n| !t.is_off(n)).map(str::to_owned).collect();
+        if !lit.is_empty() {
+            self.no_longer_off(&lit);
+            self.outputs_changed();
         }
         for s in added {
             // The last monitor is kept while none is plugged in: the same
@@ -1188,6 +1234,14 @@ impl App {
                     self.add_head(s.spec());
                 }
             }
+        }
+        // After those that came: the last one left is never let go, and one
+        // unplugged as another lights up in its place is not the last.
+        for (name, kept) in gone {
+            for k in kept {
+                self.renderer.forget_target(k);
+            }
+            self.remove_head(&name);
         }
     }
 }

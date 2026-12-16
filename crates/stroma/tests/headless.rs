@@ -1429,6 +1429,48 @@ fn a_head_stands_where_its_monitor_is_placed() {
     assert_eq!(s.monitors()[0].position, [0.0, 0.0]);
 }
 
+/// A monitor switched off by a client (a shell's settings) goes as one
+/// unplugged does, its window to the one left, but is told still, as off;
+/// switched on it stands where its config places it, and is told whole. The
+/// last one on stays on.
+#[test]
+fn a_monitor_is_switched_off_and_on() {
+    const SOON: Duration = Duration::from_secs(5);
+    CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-2\"\nposition = [320, 1080]\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    let both = "displays STROMA-1 1920x1080+0+0, STROMA-2 1280x720+320+1080";
+    let shell = s.client(&["--displays"]);
+    shell.wait_for(both, SOON);
+    s.input(Input::Motion { x: 900.0, y: 1500.0 });
+    let id = s.window();
+    assert_eq!(s.monitor_of(id), "STROMA-2");
+
+    for _ in 0..3 {
+        s.client(&["--displays", "STROMA-2", "off"]).wait_for("succeeded", SOON);
+        shell.wait_for("displays STROMA-1 1920x1080+0+0, STROMA-2 off", SOON);
+        s.settle();
+        assert_eq!(s.monitors().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["STROMA-1"]);
+        assert_eq!(s.monitor_of(id), "STROMA-1");
+        // One that comes now is told so too, and the last one stays on.
+        let late = s.client(&["--displays", "STROMA-1", "off"]);
+        late.wait_for("displays STROMA-1 1920x1080+0+0, STROMA-2 off", SOON);
+        late.wait_for("failed", SOON);
+        assert_eq!(s.monitors().len(), 1);
+
+        s.client(&["--displays", "STROMA-2", "on"]).wait_for("succeeded", SOON);
+        shell.wait_for(both, SOON);
+        s.settle();
+        assert_eq!(s.monitors().len(), 2);
+    }
+    // The other one off, and the two exchanged in one go.
+    s.client(&["--displays", "STROMA-1", "off"]).wait_for("succeeded", SOON);
+    shell.wait_for("displays STROMA-1 off, STROMA-2 1280x720+0+0", SOON);
+    s.client(&["--displays", "STROMA-1", "on", "STROMA-2", "off"]).wait_for("succeeded", SOON);
+    shell.wait_for("displays STROMA-1 1920x1080+0+0, STROMA-2 off", SOON);
+    s.settle();
+    assert_eq!(s.monitor_of(id), "STROMA-1");
+}
+
 /// A window opens on the screen the pointer is on, and only that screen
 /// shows it.
 #[test]

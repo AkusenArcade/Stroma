@@ -1,8 +1,9 @@
 //! `wlr-output-management`: the monitors as Bioma's display settings (and
 //! wlr-randr, kanshi) read and change them. Every head is described as it
 //! is (name, every mode it has and the one it runs at, place in the
-//! layout). A configuration may change a monitor's mode, among those it
-//! has, on a terminal; anything else it asks must leave the heads as they
+//! layout, whether it is on). A configuration may switch a monitor off or on
+//! (`switch_head`), never the last one on, and change its mode, among those
+//! it has, on a terminal; anything else it asks must leave the heads as they
 //! are, or it fails, said so. The mode a configuration chose stays until
 //! the monitor's config asks another (`[[monitor]] mode`, which Bioma's
 //! MONITORS page writes). A monitor's place is its config's
@@ -22,12 +23,17 @@ use smithay::reexports::{
     wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, protocol::wl_output::Transform},
 };
 
-use crate::{App, heads::ModeSpec};
+use crate::{
+    App,
+    heads::{HeadSpec, ModeSpec},
+};
 
 /// What a client was told of a head.
 #[derive(Clone, PartialEq, Debug)]
 struct Told {
     name: String,
+    /// Off: switched off by a configuration, the rest as it was then.
+    on: bool,
     size: (u32, u32),
     refresh: i32,
     at: (i32, i32),
@@ -50,6 +56,31 @@ pub struct OutputManagement {
     managed: Vec<Managed>,
     /// The heads last told.
     told: Vec<Told>,
+    /// The monitors switched off, still plugged in.
+    off: Vec<Off>,
+}
+
+/// A monitor switched off: what it is and how it stood, told with the heads
+/// so that it can be switched on again.
+struct Off {
+    spec: HeadSpec,
+    at: (i32, i32),
+    scale: f64,
+    transform: Transform,
+}
+
+impl OutputManagement {
+    /// The monitors switched off.
+    pub fn off_names(&self) -> impl Iterator<Item = &str> {
+        self.off.iter().map(|o| o.spec.name.as_str())
+    }
+}
+
+/// What is told of a head: how it stands, its make, model and millimetres.
+type Described = (Told, String, String, (i32, i32));
+
+fn modes_told(modes: &[ModeSpec], size: (u32, u32), refresh: i32) -> Vec<ModeSpec> {
+    if modes.is_empty() { vec![ModeSpec { size, refresh, preferred: true }] } else { modes.to_vec() }
 }
 
 /// What a configuration asks of a head.
@@ -75,14 +106,78 @@ pub fn global(dh: &DisplayHandle) {
 }
 
 impl App {
-    fn told_heads(&self) -> Vec<(Told, String, String, (i32, i32))> {
-        self.heads
-            .iter()
-            .map(|h| {
-                let modes = if h.modes.is_empty() { vec![ModeSpec { size: h.mode, refresh: h.refresh, preferred: true }] } else { h.modes.clone() };
-                (Told { name: h.name.clone(), size: h.mode, refresh: h.refresh, at: h.at, modes, scale: h.scale, transform: h.transform.into() }, h.make.clone(), h.model.clone(), h.physical)
-            })
-            .collect()
+    fn told_heads(&self) -> Vec<Described> {
+        let on = self.heads.iter().map(|h| {
+            let modes = modes_told(&h.modes, h.mode, h.refresh);
+            (Told { name: h.name.clone(), on: true, size: h.mode, refresh: h.refresh, at: h.at, modes, scale: h.scale, transform: h.transform.into() }, h.make.clone(), h.model.clone(), h.physical)
+        });
+        let off = self.output_management.off.iter().map(|o| {
+            let s = &o.spec;
+            let modes = modes_told(&s.modes, s.size, s.refresh);
+            (Told { name: s.name.clone(), on: false, size: s.size, refresh: s.refresh, at: o.at, modes, scale: o.scale, transform: o.transform }, s.make.clone(), s.model.clone(), s.physical)
+        });
+        on.chain(off).collect()
+    }
+
+    /// A monitor switched off or on, as a client asks. Off, it is to the
+    /// session as one unplugged (its rooms go to the first left, its CRTC
+    /// is disabled), only told still, as off, until it is switched on,
+    /// unplugged, or left the only one. Whether it now is as asked; the
+    /// last one on stays on.
+    fn switch_head(&mut self, name: &str, on: bool) -> bool {
+        if on {
+            let Some(i) = self.output_management.off.iter().position(|o| o.spec.name == name) else { return true };
+            let off = self.output_management.off.remove(i);
+            match &mut self.backend {
+                crate::backend::Backend::Tty(t) => {
+                    t.switch(name, true);
+                    self.monitors_changed();
+                }
+                _ => {
+                    self.add_head(off.spec.clone());
+                }
+            }
+            if !self.heads.iter().any(|h| h.name == name) {
+                log::warn!("{name}: not switched on");
+                if let crate::backend::Backend::Tty(t) = &mut self.backend {
+                    t.switch(name, false);
+                }
+                self.output_management.off.push(off);
+                return false;
+            }
+            log::info!("{name}: switched on");
+            return true;
+        }
+        if self.heads.len() < 2 {
+            return false;
+        }
+        let Some(h) = self.heads.iter().find(|h| h.name == name) else { return true };
+        let spec = HeadSpec {
+            name: h.name.clone(),
+            make: h.make.clone(),
+            model: h.model.clone(),
+            physical: h.physical,
+            size: h.mode,
+            refresh: h.refresh,
+            modes: h.modes.clone(),
+        };
+        // Known off before its head goes: told as off, never as gone.
+        self.output_management.off.push(Off { spec, at: h.at, scale: h.scale, transform: h.transform.into() });
+        match &mut self.backend {
+            crate::backend::Backend::Tty(t) => {
+                t.switch(name, false);
+                self.monitors_changed();
+            }
+            _ => self.remove_head(name),
+        }
+        log::info!("{name}: switched off");
+        true
+    }
+
+    /// Monitors switched off that are no longer so (unplugged, or lit
+    /// because no other was left): not told as off any more.
+    pub fn no_longer_off(&mut self, names: &[String]) {
+        self.output_management.off.retain(|o| !names.contains(&o.spec.name));
     }
 
     /// Heads came, went, or changed size or place: every manager told.
@@ -112,6 +207,11 @@ impl App {
             for (n, make, model, physical) in &now {
                 match x.heads.iter_mut().find(|(t, ..)| t.name == n.name) {
                     Some((t, head, modes)) => {
+                        if t.on != n.on {
+                            head.enabled(i32::from(n.on));
+                        }
+                        // On again, a client knows nothing of how it stands.
+                        let again = n.on && !t.on;
                         if t.modes != n.modes {
                             modes.retain(|(spec, mode)| {
                                 let keep = n.modes.contains(spec);
@@ -128,18 +228,19 @@ impl App {
                                 }
                             }
                         }
-                        if ((t.size, t.refresh) != (n.size, n.refresh) || t.modes != n.modes)
+                        if n.on
+                            && (again || (t.size, t.refresh) != (n.size, n.refresh) || t.modes != n.modes)
                             && let Some(current) = current_of(modes, n)
                         {
                             head.current_mode(current);
                         }
-                        if t.at != n.at {
+                        if again || t.at != n.at {
                             head.position(n.at.0, n.at.1);
                         }
-                        if t.scale != n.scale {
+                        if again || t.scale != n.scale {
                             head.scale(n.scale);
                         }
-                        if t.transform != n.transform {
+                        if again || t.transform != n.transform {
                             head.transform(n.transform);
                         }
                         *t = n.clone();
@@ -182,8 +283,10 @@ fn announce(dh: &DisplayHandle, client: &Client, manager: &ZwlrOutputManagerV1, 
     head.description(format!("{make} {model} ({})", t.name));
     head.physical_size(physical.0, physical.1);
     let modes: Vec<(ModeSpec, ZwlrOutputModeV1)> = t.modes.iter().filter_map(|spec| Some((*spec, mode_for(dh, client, manager, &head, spec)?))).collect();
-    head.enabled(1);
-    if let Some(current) = current_of(&modes, t) {
+    head.enabled(i32::from(t.on));
+    if t.on
+        && let Some(current) = current_of(&modes, t)
+    {
         head.current_mode(current);
     }
     head.position(t.at.0, t.at.1);
@@ -270,12 +373,24 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                 }
                 let heads = data.heads.lock().unwrap();
                 // Every head named, each left as it is but for its mode,
-                // which may be any it has on a terminal.
+                // which may be any it has on a terminal, and for being on.
+                // One switched on stands as its config says, whatever is
+                // asked of it.
                 let terminal = matches!(app.backend, crate::backend::Backend::Tty(_));
                 let mut switches: Vec<(String, stroma_config::ModeAsked)> = Vec::new();
-                let fits = heads.len() == app.heads.len()
+                let mut power: Vec<(String, bool)> = Vec::new();
+                let off: Vec<String> = app.output_management.off.iter().map(|o| o.spec.name.clone()).collect();
+                let fits = heads.len() == app.heads.len() + off.len()
+                    && heads.iter().any(|a| a.lock().unwrap().enabled)
                     && heads.iter().all(|a| {
                         let a = a.lock().unwrap();
+                        let is_off = off.contains(&a.name);
+                        if is_off == a.enabled {
+                            power.push((a.name.clone(), a.enabled));
+                        }
+                        if is_off || !a.enabled {
+                            return is_off || app.heads.iter().any(|h| h.name == a.name);
+                        }
                         app.heads.iter().find(|h| h.name == a.name).is_some_and(|h| {
                             let mode = match a.mode {
                                 None => true,
@@ -289,15 +404,14 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                                     has
                                 }
                             };
-                            a.enabled
-                                && mode
+                            mode
                                 && a.position.is_none_or(|p| p == h.at)
                                 && a.transform.is_none_or(|t| t == Transform::from(h.transform))
                                 && a.scale.is_none_or(|s| (s - h.scale).abs() < 1e-6)
                         })
                     });
                 if !fits {
-                    log::info!("output configuration refused: Stroma changes a monitor's mode alone ({:?})", heads.iter().map(|a| a.lock().unwrap().clone()).collect::<Vec<_>>());
+                    log::info!("output configuration refused: Stroma changes a monitor's mode, and switches it off and on ({:?})", heads.iter().map(|a| a.lock().unwrap().clone()).collect::<Vec<_>>());
                     config.failed();
                     return;
                 }
@@ -308,6 +422,13 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                         log::info!("{name}: mode {}x{} asked by a client", asked.size.0, asked.size.1);
                         t.want_mode(&name, Some(asked));
                     }
+                }
+                drop(heads);
+                // On first, so that one is always left on.
+                power.sort_by_key(|(_, on)| !on);
+                if applying && !power.iter().all(|(name, on)| app.switch_head(name, *on)) {
+                    config.failed();
+                    return;
                 }
                 config.succeeded();
             }

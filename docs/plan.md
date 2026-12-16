@@ -395,8 +395,9 @@ Progress (2026-12-01):
   table (Bioma's MONITORS page writes the refresh), else its preferred
   mode; changed between flips, the head resized when the size changes.
   wlr-output-management lists every mode a monitor has and takes a
-  configuration that changes modes alone; that choice stays until the
-  config asks another.
+  configuration that changes modes, or switches a monitor off or on; a
+  mode chosen so stays until the config asks another, a monitor switched
+  off until it is switched on, unplugged, or the only one left.
 - The session: `stroma --session` (a terminal's Stroma that tells systemd
   and D-Bus its WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP before its startup
   programs, and takes them back at its end); `scripts/stroma-session`
