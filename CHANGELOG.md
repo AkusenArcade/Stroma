@@ -33,6 +33,9 @@ marked **Breaking** with what to change.
 - **A desktop at rest costs the graphics card little.** A monitor's frame was
   drawn whole whenever anything on it moved, all the frosted glass included;
   now only what changed is drawn again.
+- The scratchpad's lens stays see-through over a window at full opacity: with
+  a frosted cell or organism of the shell behind it too, it showed that
+  window's dark ground instead.
 
 ## 0.1.0-beta.8 — 2026-12-15
 
