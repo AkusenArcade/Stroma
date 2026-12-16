@@ -5,6 +5,13 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.12 — 2026-12-16
+
+- **The pointer is there even when its theme is not.** With a cursor theme
+  that is not installed, or is broken, nothing was drawn at all: now the
+  system's default theme is taken, then Adwaita, and with neither an arrow of
+  Stroma's own.
+
 ## 0.1.0-beta.11 — 2026-12-16
 
 - **A monitor in HDR or with a colour profile costs the graphics card less.**
