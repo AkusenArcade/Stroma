@@ -25,6 +25,12 @@ marked **Breaking** with what to change.
 - A program that records the screen and stops taking frames gets the last
   picture once it takes them again, also when nothing moves on the screen.
 
+### Fixed
+
+- A window that keeps drawing (a page that animates, a video) redraws the
+  monitor it is on and no other: every monitor followed it at its full
+  rate. A floating window drawn again at the size it has moves nothing.
+
 ## 0.1.0-beta.10 — 2026-12-16
 
 - **See-through windows cost the graphics card far less.** What moves behind

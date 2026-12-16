@@ -1366,6 +1366,25 @@ impl App {
         Some((f64::from(size.0), f64::from(size.1)))
     }
 
+    /// Whether no head but its own can show any of a window: not while the
+    /// overview, a move by hand or the scratchpad may, nor one that reaches
+    /// another head's part of the plane.
+    fn seen_on_its_head_alone(&self, id: WindowId) -> bool {
+        if self.overview.open || self.moving.is_some() || self.pad_leaving.contains_key(&id) || self.space.room_of(id).is_none_or(|r| self.space.is_pad(r)) {
+            return false;
+        }
+        let win = &self.windows[&id];
+        let Some([x, y, w, h]) = self.scene.extent(win.frame.node) else { return false };
+        // Its surfaces may reach past its frame: a shadow of its own.
+        let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+        for p in &win.pictures {
+            (x0, y0) = (x0.min(x + p.at.0), y0.min(y + p.at.1));
+            (x1, y1) = (x1.max(x + p.at.0 + p.size.0), y1.max(y + p.at.1 + p.size.1));
+        }
+        let own = self.head_of_window(id);
+        self.heads.iter().enumerate().all(|(i, o)| i == own || x1 <= o.origin.0 || y1 <= o.origin.1 || x0 >= o.origin.0 + o.size.0 as f32 || y0 >= o.origin.1 + o.size.1 as f32)
+    }
+
     /// Something a surface shows changed: the head that shows it is to be
     /// drawn again. A layer surface or a window hidden under a fullscreen
     /// window touches nothing; a surface that is neither, every head.
@@ -1543,6 +1562,10 @@ impl App {
         if !parts.is_empty() && self.resizing.is_some() && self.windows[&id].mapped && !self.space.is_floating(id) {
             self.arrange();
         }
+        // Another picture in the same places, seen on one monitor: that one
+        // alone is drawn again (`touch`), not every one the scene is on.
+        let there = |p: &crate::surfaces::Part| (p.at, p.size);
+        let alone = !parts.is_empty() && self.windows[&id].mapped && parts.iter().map(there).eq(self.windows[&id].pictures.iter().map(there)) && self.seen_on_its_head_alone(id);
         if !parts.is_empty() {
             let win = self.windows.get_mut(&id).expect("found above");
             win.parts = parts.iter().map(|p| p.surface.clone()).collect();
@@ -1553,6 +1576,8 @@ impl App {
             // commit, a flicker while the pointer moved over it.
             self.window_drew(id);
         }
+        let alone = alone && self.windows[&id].images.len() >= parts.len();
+        let changed = self.scene.take_dirty();
         let win = self.windows.get_mut(&id).expect("found above");
         while win.images.len() < parts.len() {
             let n = self.scene.create(Kind::Image, Role::None);
@@ -1575,6 +1600,12 @@ impl App {
                     let _ = s.set(*n, Prop::Present, Value::Bool(false), None);
                 }
             }
+        }
+        if alone {
+            self.scene.take_dirty();
+        }
+        if changed {
+            self.scene.touch();
         }
         self.reshape_drawn(id);
         // A floating window is the size its client drew it.
@@ -1602,12 +1633,16 @@ impl App {
             if answered {
                 win.centre_after = None;
             }
-            if !win.mapped || answered {
+            let moved = if !win.mapped || answered {
                 self.space.recentre_floating(id, size);
+                true
             } else {
-                self.space.resize_floating(id, size);
+                self.space.resize_floating(id, size)
+            };
+            // Drawn at the size it has: every window stays where it is.
+            if moved {
+                self.arrange();
             }
-            self.arrange();
         }
         let win = self.windows.get_mut(&id).expect("found above");
         if !win.mapped && !parts.is_empty() {

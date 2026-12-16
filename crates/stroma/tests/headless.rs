@@ -1714,6 +1714,33 @@ fn a_bar_animating_on_one_monitor_leaves_the_other_at_rest() {
     assert!(after[0] - before[0] <= 3, "the other monitor drew {} frames", after[0] - before[0]);
 }
 
+/// A window drawing on one monitor leaves the other at rest, tiled or
+/// floating: a page that animates in a browser kept every monitor at its
+/// full rate (2026-12-16). In the overview, where it may show on more than
+/// its own, every monitor still follows it.
+#[test]
+fn a_window_drawing_on_one_monitor_leaves_the_other_at_rest() {
+    let mut s = Stroma::start_heads("1920x1080+1920x1080");
+    s.input(Input::Motion { x: 2500.0, y: 500.0 });
+    s.window();
+    s.input(Input::Motion { x: 500.0, y: 500.0 });
+    let frames = |s: &Stroma| s.monitors().iter().map(|m| m.frames).collect::<Vec<_>>();
+    for floating in [false, true] {
+        let page = s.client(&["--animate", "3"]);
+        if floating {
+            s.act(Action::ToggleFloating);
+        }
+        // Opened, and its neighbours in their places.
+        std::thread::sleep(Duration::from_millis(1200));
+        let before = frames(&s);
+        std::thread::sleep(Duration::from_secs(1));
+        let after = frames(&s);
+        assert!(after[0] - before[0] > 30, "floating {floating}: its monitor drew {} frames", after[0] - before[0]);
+        assert!(after[1] - before[1] <= 3, "floating {floating}: the other monitor drew {} frames", after[1] - before[1]);
+        page.wait_for("animated", Duration::from_secs(10));
+    }
+}
+
 /// A fullscreen window drawing draws its monitor, at its own pace.
 #[test]
 fn a_fullscreen_window_drawing_draws_its_monitor() {

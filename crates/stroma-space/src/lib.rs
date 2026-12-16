@@ -630,13 +630,16 @@ impl Space {
         Size { w: size.w.min(u.w).max(1.0), h: size.h.min(u.h).max(1.0) }
     }
 
-    pub fn resize_floating(&mut self, w: WindowId, size: Size) {
+    /// A floating window at another size, its corner kept. Whether it was
+    /// one: the same size again moves nothing.
+    pub fn resize_floating(&mut self, w: WindowId, size: Size) -> bool {
         let size = self.fit_floating(w, size);
-        let Some(room) = self.floating_room(w) else { return };
-        if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
-            r.w = size.w;
-            r.h = size.h;
-        }
+        let Some(room) = self.floating_room(w) else { return false };
+        let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) else { return false };
+        let changed = (r.w, r.h) != (size.w, size.h);
+        r.w = size.w;
+        r.h = size.h;
+        changed
     }
 
     // Named rooms.
