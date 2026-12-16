@@ -7,6 +7,12 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A monitor in HDR or with a colour profile costs the graphics card less.**
+  Its colours are converted only where the picture changed, not over the
+  whole screen at every frame.
+- The graphics card's memory held by a monitor's old frames is given back
+  when the monitors are powered on again: each time left some of it taken
+  until the session ended.
 - **Every window sent to a room goes into its tissue there**, not only the
   focused one: those selected with it, and those carried with it by hand or
   in the overview.
