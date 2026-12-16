@@ -196,6 +196,8 @@ pub struct Cast {
     in_flight: usize,
     /// A new picture of its window waits to be cast.
     pub dirty: bool,
+    /// Times in a row its consumer held every buffer.
+    starved: u32,
 }
 
 /// The renderer's owner (`keep_target`) a cast's buffers draw as.
@@ -210,6 +212,14 @@ pub fn owner(cast: u64) -> u32 {
 /// showed one twice every few.
 fn next_due(due: Option<Instant>, now: Instant, interval: Duration) -> Instant {
     due.map(|d| d + interval).filter(|d| *d > now).unwrap_or(now + interval)
+}
+
+/// How long to leave a consumer that holds every buffer, the `times`-th
+/// time in a row: its own pace at first, then twice as long each time, to
+/// half a second. A screen is drawn again to ask, and one at rest is not to
+/// be at every refresh for a program that has stopped taking frames.
+fn starved_for(times: u32, interval: Duration) -> Duration {
+    (interval.max(Duration::from_millis(16)) * (1 << times.saturating_sub(1).min(5))).min(Duration::from_millis(500))
 }
 
 /// What the consumer is offered: BGRx (the renderer's XRGB8888) at this
@@ -472,7 +482,7 @@ impl Cast {
         stream
             .connect(Direction::Output, None, StreamFlags::DRIVER | StreamFlags::ALLOC_BUFFERS, &mut params)
             .map_err(|e| format!("the stream not connected: {e}"))?;
-        Ok(Cast { id, session, source, cursor, meta_cursor, pointer: None, _listener: listener, stream, inner, due: None, sequence: 0, copied: 0, in_flight: 0, dirty: true })
+        Ok(Cast { id, session, source, cursor, meta_cursor, pointer: None, _listener: listener, stream, inner, due: None, sequence: 0, copied: 0, in_flight: 0, dirty: true, starved: 0 })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -496,6 +506,11 @@ impl Cast {
         self.due.map_or(Duration::ZERO, |d| d.saturating_duration_since(now)).max(Duration::from_millis(2))
     }
 
+    /// Whether its last frame found no buffer free, and when to try again.
+    pub fn starved(&self) -> Option<Duration> {
+        (self.starved > 0).then(|| starved_for(self.starved, self.inner.borrow().interval))
+    }
+
     /// Frames handed over so far.
     pub fn frames(&self) -> u64 {
         self.sequence
@@ -516,8 +531,12 @@ impl Cast {
         // SAFETY: the stream's own buffer, given back by queueing it.
         let buffer = unsafe { self.stream.dequeue_raw_buffer() };
         if buffer.is_null() {
+            // Still owed this picture: it may be the last before a rest.
+            self.dirty = true;
+            self.starved += 1;
             return false;
         }
+        self.starved = 0;
         let mut inner = self.inner.borrow_mut();
         let Some(b) = inner.buffers.get_mut(&(buffer as usize)) else {
             drop(inner);
@@ -705,6 +724,17 @@ unsafe fn write_cursor(spa: *mut spa_buffer, pointer: Option<&CursorMeta>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A consumer with no buffer free is asked at its own pace first, then
+    /// ever less often, and never less than twice a second.
+    #[test]
+    fn a_consumer_that_takes_no_frames_is_asked_less_and_less() {
+        let ms = Duration::from_millis;
+        let waits: Vec<Duration> = (1..=7).map(|n| starved_for(n, ms(20))).collect();
+        assert_eq!(waits, [20, 40, 80, 160, 320, 500, 500].map(ms));
+        assert_eq!(starved_for(1, ms(4)), ms(16));
+        assert_eq!((starved_for(u32::MAX, ms(16)), starved_for(u32::MAX, Duration::from_secs(1))), (ms(500), ms(500)));
+    }
 
     /// A screen's refreshes taken at a slower pace: as many a second as
     /// asked, whatever the two rates are; and after a rest, no burst.

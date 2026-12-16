@@ -400,6 +400,8 @@ impl App {
             self.point_cast(i);
             if self.casting.casts[i].draw(&self.renderer, list, from, &events, now) {
                 fed[way].push(crate::cast::owner(id));
+            } else if let Some(w) = self.casting.casts[i].starved() {
+                wait = Some(wait.map_or(w, |o| o.min(w)));
             }
         }
         if let Some(wait) = wait {
