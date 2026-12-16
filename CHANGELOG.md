@@ -5,6 +5,14 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.10 — 2026-12-16
+
+- **See-through windows cost the graphics card far less.** What moves behind
+  one is blurred again where it moved, not over the whole window: with two
+  of them side by side over a moving wallpaper the whole screen was drawn
+  again at every frame. On our test bench, 7.9% of the graphics card before,
+  2.4% now.
+
 ## 0.1.0-beta.9 — 2026-12-16
 
 - **Tissues by themselves.** Programs named in a `[[tissue]]` (`name`, and
