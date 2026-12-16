@@ -87,8 +87,11 @@ impl Space {
         if !changes.is_empty() {
             self.log.record(changes);
         }
-        if let Some(f) = lit {
-            self.focus(f);
+        // In a room no monitor shows (the overview's focus), none goes to it.
+        match lit {
+            Some(f) if self.in_sight(f) => self.focus(f),
+            Some(f) => self.focus_in_place(f),
+            None => {}
         }
         self.tidy();
         true
@@ -355,6 +358,24 @@ mod tests {
         assert_eq!(s.tissues().len(), 1);
         s.undo();
         assert_eq!(order(&s, 5), vec![1, 4, 2, 3, 5]);
+    }
+
+    /// Bound in a room no monitor shows, the focus there too (the
+    /// overview's): the monitor stays on the room it shows.
+    #[test]
+    fn windows_bound_out_of_sight_bring_no_room() {
+        // 3 stays, so the first room does.
+        let mut s = space(3);
+        s.focus(2);
+        s.send_to_room(1);
+        s.send_window_to(1, s.room_of(2).unwrap());
+        let m = s.monitors()[0].id;
+        s.go_to_room(m, 0);
+        let shown = s.active_room(m);
+        s.focus_in_place(2);
+        assert!(!s.in_sight(2) && s.active_room(m) == shown);
+        assert!(s.bind_beside(1, &[1, 2]));
+        assert_eq!((s.focused(), s.active_room(m)), (Some(2), shown));
     }
 
     #[test]

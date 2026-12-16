@@ -31,8 +31,9 @@ pub(crate) struct Apart {
 #[derive(Default)]
 pub(crate) struct Tissues {
     apart: Vec<Apart>,
-    /// The room the window moved by hand was lifted from.
-    pub(crate) lifted_from: Option<stroma_space::RoomId>,
+    /// Every window's room when one was last lifted to be moved by hand:
+    /// those that land in another are told from the rest by it.
+    pub(crate) before_lift: HashMap<WindowId, stroma_space::RoomId>,
     /// Each tray, by the first window of its run: its node, its windows,
     /// and where it was last put on the screens (x, y, width, height).
     trays: HashMap<WindowId, Tray>,
@@ -222,7 +223,13 @@ impl App {
     /// where the one there first lies. The second window of a program, a
     /// dialog, a floating window and a room that does not scroll stay out.
     pub(crate) fn tissue_wanted(&mut self, w: WindowId) {
-        if self.config.config().tissues.is_empty() || self.tissues.apart.iter().any(|a| a.windows.contains(&w)) {
+        self.tissue_wanted_among(w, &[]);
+    }
+
+    /// `tissue_wanted`, `arrived` the windows that came to the room with it:
+    /// they go to one that was there.
+    fn tissue_wanted_among(&mut self, w: WindowId, arrived: &[WindowId]) {
+        if self.config.config().tissues.is_empty() {
             return;
         }
         let Some(room) = self.space.room_of(w) else { return };
@@ -241,9 +248,12 @@ impl App {
         here.sort_unstable();
         let Some((_, app)) = here.iter().find(|(id, _)| *id == w) else { return };
         let Some(decl) = self.config.config().tissues.iter().find(|t| t.place_of(app).is_some()) else { return };
+        // Each window's place in it asked once: its patterns are compiled
+        // at every question.
+        let places: Vec<(WindowId, usize)> = here.iter().filter_map(|(id, a)| Some((*id, decl.place_of(a)?))).collect();
         let members: Vec<WindowId> = (0..decl.apps.len())
             .filter_map(|i| {
-                let of: Vec<WindowId> = here.iter().filter(|(_, a)| decl.place_of(a) == Some(i)).map(|(id, _)| *id).collect();
+                let of: Vec<WindowId> = places.iter().filter(|(_, at)| *at == i).map(|(id, _)| *id).collect();
                 // The one in a tissue already, else the first opened.
                 of.iter().find(|id| self.space.tissue_of(**id).is_some()).or(of.first()).copied()
             })
@@ -258,7 +268,7 @@ impl App {
         }
         self.tissues.apart.retain(|a| !a.windows.iter().any(|x| members.contains(x)));
         let others = members.iter().copied().filter(|x| *x != w);
-        let Some(anchor) = others.clone().find(|x| self.space.tissue_of(*x).is_some()).or(others.min()) else { return };
+        let Some(anchor) = others.clone().find(|x| self.space.tissue_of(*x).is_some()).or(others.clone().filter(|x| !arrived.contains(x)).min()).or(others.min()) else { return };
         let name = decl.name.clone();
         if self.space.bind_beside(anchor, &members) {
             log::info!("tissue {name}: {members:?}");
@@ -297,19 +307,26 @@ impl App {
         }
     }
 
-    /// The focused window sent to another room, by a key.
-    pub(crate) fn tissue_sent(&mut self) {
-        if let Some(f) = self.space.focused() {
-            self.tissue_wanted(f);
+    /// The room each window is in.
+    pub(crate) fn rooms_now(&self) -> HashMap<WindowId, stroma_space::RoomId> {
+        self.windows.keys().filter_map(|w| Some((*w, self.space.room_of(*w)?))).collect()
+    }
+
+    /// Windows sent to another room, by a key or in the overview: every one
+    /// that is not where it was `before`, the selected ones too, goes into
+    /// its tissue there.
+    pub(crate) fn tissue_sent(&mut self, before: &HashMap<WindowId, stroma_space::RoomId>) {
+        let mut moved: Vec<WindowId> = before.iter().filter(|(w, from)| self.space.room_of(**w).is_some_and(|r| r != **from)).map(|(w, _)| *w).collect();
+        moved.sort_unstable();
+        for w in &moved {
+            self.tissue_wanted_among(*w, &moved);
         }
     }
 
-    /// A window moved by hand let go: in another room, as one sent there.
-    pub(crate) fn tissue_landed(&mut self, w: WindowId) {
-        let from = self.tissues.lifted_from.take();
-        if from.is_some() && self.space.room_of(w) != from {
-            self.tissue_wanted(w);
-        }
+    /// What was moved by hand let go: in another room, as sent there.
+    pub(crate) fn tissue_landed(&mut self) {
+        let before = std::mem::take(&mut self.tissues.before_lift);
+        self.tissue_sent(&before);
     }
 
     /// A window closed or unmapped: those it was unbound from may be bound

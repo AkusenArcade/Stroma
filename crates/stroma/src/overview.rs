@@ -985,7 +985,7 @@ impl App {
             Press { window: Some(id), dragged: true, .. } if self.space.lifted() == Some(id) => {
                 self.space.drop_lifted();
                 self.space.gather(id);
-                self.tissue_landed(id);
+                self.tissue_landed();
                 self.faint = None;
                 self.let_carried_go();
                 self.ring_of(id);
@@ -996,11 +996,9 @@ impl App {
             }
             Press { window: Some(id), dragged: true, .. } => {
                 if let Some(room) = self.room_at(head, lx, ly) {
-                    let from = self.space.room_of(id);
+                    let before = self.rooms_now();
                     self.space.send_window_to(id, room);
-                    if from != Some(room) {
-                        self.tissue_wanted(id);
-                    }
+                    self.tissue_sent(&before);
                     self.focus_keyboard();
                 }
                 self.arrange();

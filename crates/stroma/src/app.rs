@@ -2769,8 +2769,9 @@ impl App {
                 self.space.switch_room(monitor, by as isize);
             }
             Action::SendToRoom(by) => {
+                let before = self.rooms_now();
                 self.space.send_to_room(by as isize);
-                self.tissue_sent();
+                self.tissue_sent(&before);
             }
             Action::Undo => {
                 self.space.undo();
@@ -2859,8 +2860,9 @@ impl App {
                 self.space.go_to_room(monitor, n.saturating_sub(1) as usize);
             }
             Action::TakeToRoom(n) => {
+                let before = self.rooms_now();
                 self.space.take_to_room(n.saturating_sub(1) as usize);
-                self.tissue_sent();
+                self.tissue_sent(&before);
             }
             Action::FocusMonitor(by) => self.focus_monitor(by),
             Action::SendToMonitor(by) => {
@@ -2869,8 +2871,9 @@ impl App {
                 if to != from
                     && let Some(room) = self.space.active_room(self.heads[to].monitor)
                 {
+                    let before = self.rooms_now();
                     self.space.send_to(room);
-                    self.tissue_sent();
+                    self.tissue_sent(&before);
                     // The pointer goes with it, the focus the same window:
                     // the active monitor is the pointer's.
                     self.arrange();

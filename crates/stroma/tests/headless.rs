@@ -6937,6 +6937,96 @@ fn a_declared_tissue_forms_only_in_one_scrolling_room() {
     assert!(!s.log().contains("tissue Work") && !s.log().contains("notice:"), "{}", s.log());
 }
 
+/// Several windows selected and sent together: each goes into its tissue
+/// in the room they come to, not the focused one alone, beside the window
+/// that was there.
+#[test]
+fn every_window_sent_to_a_room_goes_into_its_tissue() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.15\n[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^right$\"]\n[[tissue]]\nname = \"Talk\"\napps = [\"^chat$\", \"^mail$\"]\n");
+    let left = s.program("left");
+    let chat = s.program("chat");
+    s.act(Action::SwitchRoom(1));
+    let mail = s.program("mail");
+    let other = s.program("other");
+    let right = s.program("right");
+    s.act(Action::SwitchRoom(-1));
+    for w in [left, chat] {
+        s.act(Action::FocusWindow(w));
+        s.act(Action::ToggleSelected);
+    }
+    s.act(Action::SendToRoom(1));
+    s.settle();
+    assert_eq!(s.line(), [chat, mail, other, left, right], "{}", s.log());
+}
+
+/// Unbound by hand, then one of the two closed: the one left, moved to a
+/// room where the other's program is open again, is bound there.
+#[test]
+fn the_window_left_of_an_unbound_tissue_binds_again_when_moved() {
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.2\n[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^right$\"]\n");
+    let left = s.program("left");
+    let right = s.program("right");
+    s.act(Action::Unbind);
+    s.act(Action::CloseWindow(Some(right)));
+    s.gone(right);
+    s.act(Action::SwitchRoom(1));
+    let right = s.program("right");
+    let other = s.program("other");
+    s.act(Action::FocusWindow(left));
+    s.act(Action::SendToRoom(1));
+    s.settle();
+    assert_eq!(s.line(), [left, right, other], "{}", s.log());
+}
+
+/// A floating window tiled by hand in the room it floated in is not moved
+/// beside its tissue's other program, whatever was moved by hand before.
+#[test]
+fn a_floating_window_tiled_by_hand_in_its_room_stays_where_it_is_let_go() {
+    const SHIFT: u32 = 42;
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.2\n[[tissue]]\nname = \"Work\"\napps = [\"^left$\", \"^right$\"]\n[[rule]]\napp-id = \"^left$\"\nfloating = true\nsize = [300, 200]\n");
+    let place = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+    let drag = |s: &Stroma, from: (f64, f64), to: (f64, f64), shift: bool, cancel: bool| {
+        s.input(Input::Motion { x: from.0, y: from.1 });
+        s.key(SUPER, true);
+        if shift {
+            s.key(SHIFT, true);
+        }
+        s.input(Input::Button { button: 272, pressed: true });
+        for k in 1..=6 {
+            let f = f64::from(k) / 6.0;
+            s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f, y: from.1 + (to.1 - from.1) * f });
+        }
+        if cancel {
+            // Mod+Escape is another key.
+            s.key(SUPER, false);
+            s.key(1, true);
+            s.key(1, false);
+        }
+        s.input(Input::Button { button: 272, pressed: false });
+        if shift {
+            s.key(SHIFT, false);
+        }
+        s.key(SUPER, false);
+        s.settle();
+    };
+    // A window lifted in the first room, its move cancelled: the room it
+    // was lifted from stayed behind.
+    let first = s.program("first");
+    let p = place(&s, first);
+    drag(&s, (p[0] + 40.0, p[1] + 40.0), (p[0] + 300.0, p[1] + 60.0), false, true);
+    s.act(Action::SwitchRoom(1));
+    let right = s.program("right");
+    let other = s.program("other");
+    let left = s.program("left");
+    let (l, o) = (place(&s, left), place(&s, other));
+    drag(&s, (l[0] + 150.0, l[1] + 100.0), (o[0] + o[2] * 0.9, o[1] + o[3] / 2.0), true, false);
+    let now = s.windows().into_iter().find(|w| w.id == left).unwrap();
+    assert!(!now.floating, "tiled: {}", s.log());
+    let mut here: Vec<(usize, u64)> = s.windows().iter().filter(|w| w.room == now.room).map(|w| (w.column, w.id)).collect();
+    here.sort_unstable();
+    assert_eq!(here.into_iter().map(|(_, id)| id).collect::<Vec<_>>(), [right, other, left], "{}", s.log());
+}
+
 /// Moved by hand in its room, a declared window unbound stays apart; let
 /// go on the other monitor, where its tissue's other program is, it binds.
 #[test]

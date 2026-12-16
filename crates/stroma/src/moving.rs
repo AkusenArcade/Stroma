@@ -68,11 +68,11 @@ impl App {
         let placed = self.space.arrange();
         let rect = |w: WindowId| placed.iter().find(|p| p.window == w).map(|p| p.rect);
         let Some(from) = rect(id) else { return false };
-        let room = self.space.room_of(id);
+        let rooms = self.rooms_now();
         if !self.space.lift(id) {
             return false;
         }
-        self.tissues.lifted_from = room;
+        self.tissues.before_lift = rooms;
         self.carried = self.space.lifted_all().into_iter().skip(1).filter_map(|w| rect(w).map(|r| (w, ((r.x - from.x) as f32, (r.y - from.y) as f32)))).collect();
         self.carried_tray = if self.carried.is_empty() { None } else { self.tray_of(id).zip(self.tray_from(id, &placed)).map(|(n, (x, y, w, h))| (n, [x, y, w, h])) };
         true
@@ -124,9 +124,11 @@ impl App {
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);
         let grab = ((lx + view.x - rect.x) as f32, (ly + view.y - rect.y) as f32);
+        let rooms = self.rooms_now();
         if !self.space.lift_floating(id) {
             return false;
         }
+        self.tissues.before_lift = rooms;
         log::info!("window {id}: floating, to be tiled by hand");
         self.dragging = None;
         self.moving = Some(Moving { window: id, floating_from: Some((x, y)), grab, since: Instant::now() });
@@ -213,7 +215,7 @@ impl App {
         } else {
             // The windows selected with it come beside it.
             self.space.gather(m.window);
-            self.tissue_landed(m.window);
+            self.tissue_landed();
             self.arrange();
         }
     }
