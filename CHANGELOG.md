@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.11 — 2026-12-16
 
 - **A monitor in HDR or with a colour profile costs the graphics card less.**
   Its colours are converted only where the picture changed, not over the
