@@ -5,6 +5,20 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- **Every window sent to a room goes into its tissue there**, not only the
+  focused one: those selected with it, and those carried with it by hand or
+  in the overview.
+- The window left alone by an unbound tissue binds again when it is moved to
+  another room with the programs of its `[[tissue]]`.
+- A floating window tiled by hand in the room it is in stays where it is let
+  go, rather than being put into its tissue.
+- Windows bound in a room no monitor shows (from the overview) no longer
+  bring that room to the screen.
+- A program that records the screen and stops taking frames gets the last
+  picture once it takes them again, also when nothing moves on the screen.
+
 ## 0.1.0-beta.10 — 2026-12-16
 
 - **See-through windows cost the graphics card far less.** What moves behind
