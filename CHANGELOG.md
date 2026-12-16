@@ -30,6 +30,9 @@ marked **Breaking** with what to change.
   as it asked: 60 a second on a 165 Hz monitor were 55.
 - The pointer moves in a monitor's cast over a still desktop too, and the
   last change before the desktop goes still is always cast.
+- **A desktop at rest costs the graphics card little.** A monitor's frame was
+  drawn whole whenever anything on it moved, all the frosted glass included;
+  now only what changed is drawn again.
 
 ## 0.1.0-beta.8 — 2026-12-15
 
