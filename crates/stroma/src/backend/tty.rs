@@ -121,6 +121,44 @@ impl Seat {
     }
 }
 
+/// A monitor's buffers as the renderer keeps them, by the buffer's identity
+/// (its dma-buf's device and inode): imported once, not at every frame.
+#[derive(Default)]
+struct KeptBuffers {
+    /// Each one's key, and the frame it was last drawn for.
+    by_id: HashMap<(u64, u64), (u64, u64)>,
+    frames: u64,
+}
+
+impl KeptBuffers {
+    /// smithay's swapchain counts a buffer's age in a byte and drops it when
+    /// that is full, without saying so: one not drawn for longer is gone.
+    const OLDEST: u64 = 255;
+
+    /// Another frame: the keys of the buffers the swapchain has dropped.
+    fn next_frame(&mut self) -> Vec<u64> {
+        self.frames += 1;
+        let now = self.frames;
+        self.by_id.extract_if(|_, (_, last)| now - *last > Self::OLDEST).map(|(_, (key, _))| key).collect()
+    }
+
+    /// The key of the buffer this frame is drawn into, if it is kept.
+    fn key(&mut self, id: (u64, u64)) -> Option<u64> {
+        let (key, last) = self.by_id.get_mut(&id)?;
+        *last = self.frames;
+        Some(*key)
+    }
+
+    fn insert(&mut self, id: (u64, u64), key: u64) {
+        self.by_id.insert(id, (key, self.frames));
+    }
+
+    /// All of them, kept no more.
+    fn take(&mut self) -> Vec<u64> {
+        self.by_id.drain().map(|(_, (key, _))| key).collect()
+    }
+}
+
 /// One monitor driven: its CRTC and connector (set back to plain colour
 /// each time the seat comes back), its buffers, and where its frame is.
 struct Out {
@@ -133,9 +171,7 @@ struct Out {
     /// A frame on the render thread: the buffer it draws into is queued
     /// when the renderer says it is done (`drawn`).
     drawing: bool,
-    /// Its buffers as the renderer keeps them, by the buffer's identity
-    /// (its dma-buf's device and inode): imported once, not at every frame.
-    kept: HashMap<(u64, u64), u64>,
+    kept: KeptBuffers,
     /// Its cursor plane's buffer, the shape written into it, and where the
     /// cursor stands (None: hidden).
     cursor: Option<smithay::reexports::gbm::BufferObject<()>>,
@@ -423,7 +459,7 @@ impl Tty {
                             }
                             o.surface.reset_buffers();
                             // Buffers made again: the old ones let go of.
-                            for (_, key) in o.kept.drain() {
+                            for key in o.kept.take() {
                                 app.renderer.forget_target(key);
                             }
                             o.waiting = false;
@@ -535,7 +571,7 @@ impl Tty {
             let keep = connected.iter().any(|c| c.handle() == o.connector);
             if !keep {
                 log::info!("{} unplugged", o.screen.name);
-                gone.push((o.screen.name.clone(), o.kept.values().copied().collect()));
+                gone.push((o.screen.name.clone(), o.kept.take()));
                 off_screen.extend(o.let_go_direct());
             }
             keep
@@ -623,7 +659,7 @@ impl Tty {
             surface,
             waiting: false,
             drawing: false,
-            kept: HashMap::new(),
+            kept: KeptBuffers::default(),
             cursor: None,
             cursor_shape: None,
             cursor_at: None,
@@ -737,7 +773,7 @@ impl Tty {
         }
         let i = self.outs.iter().position(|o| o.redrive && o.free() && !o.dark)?;
         let mut old = self.outs.remove(i);
-        let kept: Vec<u64> = old.kept.values().copied().collect();
+        let kept = old.kept.take();
         self.off_screen.extend(old.let_go_direct());
         let (connector, vrr_wanted, mode_asked) = (old.connector, old.vrr_wanted, old.mode);
         drop(old);
@@ -791,7 +827,7 @@ impl Tty {
         let (w, h) = mode.size();
         let size = (u32::from(w), u32::from(h));
         if size != o.screen.size {
-            for (_, k) in o.kept.drain() {
+            for k in o.kept.take() {
                 renderer.forget_target(k);
             }
             o.cursor_shape = None;
@@ -935,7 +971,7 @@ impl Tty {
     /// The monitors powered off (their CRTCs disabled, as niri's
     /// `power-off-monitors` does: no signal, the monitor sleeps) or on again
     /// (the next frame sets their mode).
-    pub fn power(&mut self, on: bool) {
+    pub fn power(&mut self, on: bool, renderer: &genoma_render::Renderer) {
         if on == self.powered {
             return;
         }
@@ -945,6 +981,11 @@ impl Tty {
                 if o.dark {
                     o.dark = false;
                     o.surface.reset_buffers();
+                    // Made again, the old ones let go of: each power cycle
+                    // left a screen's worth of them in the GPU's memory.
+                    for k in o.kept.take() {
+                        renderer.forget_target(k);
+                    }
                     o.cursor_shape = None;
                     o.cursor_at = None;
                 }
@@ -1009,15 +1050,18 @@ impl Tty {
             let st = smithay::reexports::rustix::fs::fstat(fd).map_err(|e| e.to_string())?;
             (st.st_dev as u64, st.st_ino as u64)
         };
-        let key = match o.kept.get(&id) {
-            Some(k) => *k,
+        for k in o.kept.next_frame() {
+            renderer.forget_target(k);
+        }
+        let key = match o.kept.key(id) {
+            Some(k) => k,
             None => {
                 self.next_key += 1;
                 let k = (0x5754 << 48) | self.next_key;
                 // Its buffers one owner, apart from the other screens'.
                 renderer.keep_target(k, external(&buffer)?, owner)?;
                 o.kept.insert(id, k);
-                log::debug!("{name}: buffer {k:#x} kept ({} in all)", o.kept.len());
+                log::debug!("{name}: buffer {k:#x} kept ({} in all)", o.kept.by_id.len());
                 k
             }
         };
@@ -1573,5 +1617,31 @@ impl App {
             _ => return,
         };
         self.input(input);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The buffers in use stay; one the swapchain has dropped is let go of.
+    #[test]
+    fn a_buffer_not_drawn_for_long_is_let_go() {
+        let mut kept = KeptBuffers::default();
+        for id in 0..3 {
+            assert!(kept.next_frame().is_empty());
+            assert_eq!(kept.key((1, id)), None);
+            kept.insert((1, id), 100 + id);
+        }
+        let mut gone = Vec::new();
+        for n in 0..1000u64 {
+            gone.extend(kept.next_frame().into_iter().map(|k| (n, k)));
+            assert_eq!(kept.key((1, n % 2)), Some(100 + n % 2));
+        }
+        assert_eq!(gone, [(255, 102)]);
+        let mut rest = kept.take();
+        rest.sort_unstable();
+        assert_eq!(rest, [100, 101]);
+        assert!(kept.by_id.is_empty());
     }
 }

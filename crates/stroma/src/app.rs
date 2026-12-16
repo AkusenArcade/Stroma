@@ -1853,7 +1853,7 @@ impl App {
         // Powered off, the monitors wake at a press, a scroll or a move,
         // never at a release (the bind's own keys let go after it).
         if !self.backend.powered() && !matches!(input, Input::Key { pressed: false, .. } | Input::Button { pressed: false, .. }) {
-            self.backend.power(true);
+            self.backend.power(true, &self.renderer);
             self.layers_dirty = true;
             self.place_cursor();
         }
@@ -2723,7 +2723,7 @@ impl App {
                     }
                 }
             }
-            Action::PowerMonitors(on) => self.backend.power(on),
+            Action::PowerMonitors(on) => self.backend.power(on, &self.renderer),
             Action::SwitchLayout(to) => {
                 if let Some(k) = self.server.seat.get_keyboard() {
                     k.with_xkb_state(self, |mut c| match to.as_str() {

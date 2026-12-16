@@ -45,9 +45,9 @@ impl Backend {
 
     /// The monitors powered off or on; nested there are none of Stroma's
     /// own to power.
-    pub fn power(&mut self, on: bool) {
+    pub fn power(&mut self, on: bool, renderer: &genoma_render::Renderer) {
         match self {
-            Backend::Tty(t) => t.power(on),
+            Backend::Tty(t) => t.power(on, renderer),
             Backend::Headless(h) => h.power(on),
             Backend::Nested(_) => log::info!("power-monitors {}: no monitors of Stroma's own here", if on { "on" } else { "off" }),
         }
