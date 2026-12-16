@@ -2115,7 +2115,7 @@ impl App {
         }
         let from = std::mem::replace(&mut self.pointer, (x, y));
         self.own_question_hover(x, y);
-        self.casts_follow_pointer();
+        self.casts_follow_pointer(from);
         if let Some((id, _)) = self.dragging {
             self.space.move_floating_with(id, Point { x: x - from.0, y: y - from.1 });
             // Mod+Shift: over the tiles, to be tiled where it is let go.
@@ -3581,11 +3581,16 @@ impl App {
 
     // Frames.
 
-    /// A head's frame drawn where its backend shows it.
-    fn draw_head(&mut self, head: usize, now: Instant) {
+    /// A head's frame drawn where its backend shows it. Some: what its
+    /// casts may copy it from (crate::casting); none when it was not drawn
+    /// in a buffer of the renderer's keeping (a client's shown straight).
+    fn draw_head(&mut self, head: usize, now: Instant) -> Option<crate::casting::Shown> {
         let cursor = !self.cursor_on_planes;
         let started = Instant::now();
-        let list = self.seen(head, cursor);
+        // Cast: the pointer over the frame rather than in it, so the casts
+        // copy it whether they show the pointer or not.
+        let over = cursor && self.is_cast(head);
+        let list = if over { self.seen_under_pointer(head) } else { self.seen(head, cursor) };
         let pace = &mut self.heads[head].pace;
         pace.compose = pace.compose.max(started.elapsed());
         // Onto the panel as it stands: composed upright, turned there.
@@ -3594,8 +3599,9 @@ impl App {
         list.recolour = crate::access::recolour(self.config.config().accessibility.colour_filter);
         // A fullscreen window alone on it: its buffer shown straight.
         if self.scan_out(head, &list) {
-            return;
+            return None;
         }
+        let shown = |owner: u32| Some(crate::casting::Shown { owner, pointer: cursor && !over });
         let (w, h) = self.heads[head].mode;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();
@@ -3609,11 +3615,16 @@ impl App {
                 self.renderer.draw(target, w, h, list, Box::new(|_| {}));
                 // Buffers the GPU is done with are heard of between frames too.
                 self.renderer.when_done(|| {});
+                None
             }
             Backend::Tty(ref mut t) => {
                 let name = self.heads[head].name.clone();
-                if let Err(e) = t.draw(&name, &self.renderer, list) {
-                    log::error!("frame on {name}: {e}");
+                match t.draw(&name, &self.renderer, list) {
+                    Ok(owner) => shown(owner),
+                    Err(e) => {
+                        log::error!("frame on {name}: {e}");
+                        None
+                    }
                 }
             }
             Backend::Headless(_) if std::env::var_os("STROMA_HEADLESS_INTO").is_some() => {
@@ -3625,11 +3636,14 @@ impl App {
                         Err(e) => log::error!("buffers to draw into: {e}"),
                     }
                 }
-                if let Some(into) = into {
-                    into.draw(renderer, list, tell);
-                }
+                let into = into.as_mut()?;
+                into.draw(renderer, list, tell);
+                shown(into.owner)
             }
-            Backend::Headless(_) => self.renderer.draw(target, w, h, list, Box::new(move |_| tell())),
+            Backend::Headless(_) => {
+                self.renderer.draw(target, w, h, list, Box::new(move |_| tell()));
+                None
+            }
         }
     }
 
@@ -3696,12 +3710,12 @@ impl App {
                 h.pending = true;
             }
         }
-        if self.heads.iter().all(|h| !h.pending) {
+        if self.heads.iter().all(|h| !h.pending && !h.owed) {
             self.backend.idle();
             self.last_frame = None;
             return;
         }
-        let drawn: Vec<usize> = (0..self.heads.len()).filter(|&i| self.heads[i].pending && self.backend.head_free(now, &self.heads[i].name)).collect();
+        let drawn: Vec<usize> = (0..self.heads.len()).filter(|&i| (self.heads[i].pending || self.heads[i].owed) && self.backend.head_free(now, &self.heads[i].name)).collect();
         if drawn.is_empty() {
             // Waiting for a head's last frame: its end wakes the loop.
             return;
@@ -3714,9 +3728,11 @@ impl App {
         for &head in &drawn {
             self.heads[head].pace.moving = motion.moving;
             self.forget_popup_places_of(head);
-            self.draw_head(head, now);
-            self.cast_head(head, now);
+            let shown = self.draw_head(head, now);
+            let news = self.heads[head].pending;
+            self.cast_head(head, shown, news, now);
             self.heads[head].pending = false;
+            self.heads[head].owed = false;
             self.heads[head].frames += 1;
         }
         self.scene.end_parts();

@@ -140,6 +140,9 @@ pub struct Head {
     pub into: Option<crate::into::Into>,
     /// Something changed that it has not shown yet.
     pub pending: bool,
+    /// Nothing changed on it since its last frame, but a cast was not due
+    /// then: drawn again for that cast alone (crate::casting).
+    pub owed: bool,
     /// How far it has arrived from the greeter (crate::arrival).
     pub arrival: crate::arrival::Arrival,
     /// Frames drawn on it.
@@ -415,6 +418,7 @@ impl App {
             black_node,
             into: None,
             pending: true,
+            owed: false,
             arrival: Default::default(),
             frames: 0,
             feedback: None,

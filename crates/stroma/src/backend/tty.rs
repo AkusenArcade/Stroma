@@ -991,7 +991,8 @@ impl Tty {
     /// large surface opening (the launcher) input fell behind ("your system
     /// is too slow") and the GPU ran out of memory; the render thread did
     /// until explicit sync, holding every other monitor's frame behind it.
-    pub fn draw(&mut self, name: &str, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<(), String> {
+    /// Ok: the renderer's owner it was drawn as, for its casts to copy it.
+    pub fn draw(&mut self, name: &str, renderer: &genoma_render::Renderer, list: genoma_render::DrawList) -> Result<u32, String> {
         let Some(o) = self.outs.iter_mut().find(|o| o.screen.name == name) else { return Err(format!("no monitor {name}")) };
         // Its last flip is done: a change of refresh goes in now.
         if o.vrr_capable && o.vrr_on != o.vrr_wanted {
@@ -1026,7 +1027,7 @@ impl Tty {
         renderer.draw_kept_fenced(key, list, move |r| {
             let _ = drawn.send((name, r));
         });
-        Ok(())
+        Ok(owner)
     }
 
     /// Clients' buffers no monitor shows any more, since last asked.

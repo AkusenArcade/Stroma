@@ -52,7 +52,8 @@
 //! `--consume` takes a PipeWire video stream (a screen cast) instead,
 //! linked to NODE by itself, as linear DMA-BUFs with `--dmabuf`, else in
 //! shared memory: it says `format W H WAY`, then `frames N MS R G B` once
-//! FRAMES have come (how long they took, the first's middle pixel).
+//! FRAMES have come (how long they took, the first's middle pixel). At
+//! most `--fps N` a second, when it says.
 //!
 //! `--x11` is an X11 window instead (on DISPLAY, through Xwayland): one
 //! colour, its class `stroma-x11`, closing on WM_DELETE_WINDOW (`closed`).
@@ -904,7 +905,8 @@ fn main() {
         let node = args.get(i + 1).and_then(|n| n.parse().ok()).expect("a node");
         let frames = args.get(i + 2).and_then(|n| n.parse().ok()).unwrap_or(60);
         let save = args.iter().position(|a| a == "--save").and_then(|i| args.get(i + 1)).cloned();
-        consume(node, frames, args.iter().any(|a| a == "--dmabuf"), save, args.iter().any(|a| a == "--cursor-meta"));
+        let fps = args.iter().position(|a| a == "--fps").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok());
+        consume(node, frames, args.iter().any(|a| a == "--dmabuf"), save, args.iter().any(|a| a == "--cursor-meta"), fps);
         return;
     }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -1631,7 +1633,7 @@ impl ProvidesRegistryState for Client {
 smithay_client_toolkit::delegate_dispatch2!(Client);
 
 /// `--consume`: a screen cast's frames taken and counted.
-fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>, cursor_meta: bool) {
+fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>, cursor_meta: bool, fps: Option<u32>) {
     use pipewire as pw;
     use pw::spa::{
         param::{
@@ -1769,6 +1771,9 @@ fn consume(node: u32, frames: u32, dmabuf: bool, save: Option<String>, cursor_me
             pod::property!(FormatProperties::VideoSize, Choice, Range, Rectangle, Rectangle { width: 1, height: 1 }, Rectangle { width: 1, height: 1 }, Rectangle { width: 8192, height: 8192 }),
             pod::property!(FormatProperties::VideoFramerate, Choice, Range, Fraction, Fraction { num: 0, denom: 1 }, Fraction { num: 0, denom: 1 }, Fraction { num: 1000, denom: 1 }),
         ];
+        if let Some(num) = fps {
+            props.push(pod::property!(FormatProperties::VideoMaxFramerate, Fraction, Fraction { num, denom: 1 }));
+        }
         if modifier {
             props.push(Property {
                 key: FormatProperties::VideoModifier.as_raw(),

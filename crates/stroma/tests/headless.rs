@@ -3079,6 +3079,121 @@ fn a_window_drawing_all_the_time_is_cast_without_black_frames() {
     assert_eq!(black, 0, "{black} of {n} frames black");
 }
 
+/// A monitor cast four times at once (OBS with it in several scenes) is
+/// drawn once, for the screen: every cast's frame is copied from it. Each
+/// takes the pace it asked on a faster screen (60 of 165, where counting
+/// from each frame gave 55), and the last picture before a rest comes to
+/// one too slow to have taken it. Needs PipeWire.
+#[test]
+fn a_monitors_casts_are_copied_from_its_frames_at_their_pace() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let env: [(&str, &std::ffi::OsStr); 5] = [
+        ("DBUS_SESSION_BUS_ADDRESS", &address),
+        ("STROMA_PORTAL", "1".as_ref()),
+        ("PIPEWIRE_RUNTIME_DIR", &runtime),
+        ("STROMA_HEADLESS_INTO", "1".as_ref()),
+        ("STROMA_HEADLESS_HZ", "165".as_ref()),
+    ];
+    let mut s = Stroma::start_full(&env, "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let session = |n: &str| format!("/org/freedesktop/portal/desktop/session/1_1/{n}");
+    // One frame a second, over a still desktop: the first at once, the
+    // second as a window begins to open, the third once it is whole.
+    let slow = cast(&bus.address, &session("slow"), 1, Some("monitor:STROMA-1"));
+    let shot = s.dir.join("last.ppm");
+    let consumer = Command::new(env!("CARGO_BIN_EXE_stroma-test-client"))
+        .args(["--consume", &slow.to_string(), "3", "--fps", "1", "--save", &shot.to_string_lossy()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the consumer");
+    std::thread::sleep(Duration::from_millis(2500));
+    s.client(&["--colour", "c06040"]);
+    let out = consumer.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("frames 3"), "the last picture never came: {}\n{}", String::from_utf8_lossy(&out.stdout), s.log());
+    let bytes = std::fs::read(&shot).expect("the frame");
+    let body = &bytes[bytes.len() - 1920 * 1080 * 3..];
+    let at = (540 * 1920 + 960) * 3;
+    assert_eq!(body[at..at + 3], [0xc0, 0x60, 0x40], "the window whole in the last frame");
+    // Two at one pace, begun apart while a window draws so their beats never
+    // fall together, then the desktop goes still: each gets its last
+    // picture, and the screen rests (each was owed the frame drawn again
+    // for the other, for ever).
+    s.client(&["--colour", "80c040", "--animate", "3"]);
+    let mut paced: Vec<Child> = ["a", "b"]
+        .map(|n| {
+            let node = cast(&bus.address, &session(n), 1, Some("monitor:STROMA-1"));
+            let c = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "9999", "--dmabuf", "--fps", "3"]).stdout(Stdio::null()).spawn().expect("a consumer");
+            std::thread::sleep(Duration::from_millis(450));
+            c
+        })
+        .into();
+    std::thread::sleep(Duration::from_millis(3500));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_secs(1));
+    let after = s.frames();
+    paced.iter_mut().for_each(|c| {
+        let _ = c.kill();
+        let _ = c.wait();
+    });
+    assert_eq!(after, before, "a still screen kept drawing for its casts");
+    // Four at 60 a second while a window draws all the time.
+    s.client(&["--colour", "4080c0", "--animate", "60"]);
+    std::thread::sleep(Duration::from_millis(800));
+    // Two with the pointer in the picture, two with it as metadata, as OBS
+    // asks: the screen draws it over its frame, and all copy what is under.
+    let nodes: Vec<u32> = (0..4).map(|n| cast_with(&bus.address, &session(&format!("m{n}")), 1, Some("monitor:STROMA-1"), if n % 2 == 0 { 2 } else { 4 })).collect();
+    let taken: Vec<_> = nodes
+        .into_iter()
+        .map(|n| {
+            std::thread::spawn(move || {
+                let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &n.to_string(), "241", "--dmabuf", "--fps", "60"]).output().expect("the consumer");
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                let line = text.lines().find(|l| l.starts_with("frames ")).unwrap_or_else(|| panic!("no frames: {text}")).to_owned();
+                line.split_whitespace().nth(2).unwrap().parse::<u64>().unwrap()
+            })
+        })
+        .collect();
+    for t in taken {
+        let ms = t.join().unwrap();
+        assert!((3900..4200).contains(&ms), "240 frames at 60 a second in {ms} ms");
+    }
+    let log = s.log();
+    let copied: Vec<&str> = log.lines().filter(|l| l.contains(": frame 200, ")).collect();
+    assert_eq!(copied.len(), 4, "{copied:?}");
+    assert!(copied.iter().all(|l| l.contains("frame 200, 200 copied")), "every frame copied: {copied:?}");
+    // The pointer is in the picture that asked for it, not in the other,
+    // nor gone from the screen.
+    s.input(Input::Motion { x: 700.0, y: 400.0 });
+    let around = |path: &Path| {
+        let bytes = std::fs::read(path).expect("the frame");
+        let body = &bytes[bytes.len() - 1920 * 1080 * 3..];
+        let mut other = 0;
+        for y in 402..412 {
+            for x in 701..709 {
+                other += usize::from(body[(y * 1920 + x) * 3..][..3] != body[(390 * 1920 + 690) * 3..][..3]);
+            }
+        }
+        other
+    };
+    for (n, mode, seen) in [(5, 2, true), (6, 4, false)] {
+        let node = cast_with(&bus.address, &session(&format!("m{n}")), 1, Some("monitor:STROMA-1"), mode);
+        let shot = s.dir.join(format!("pointer-{n}.ppm"));
+        let out = Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "10", "--save", &shot.to_string_lossy()]).output().expect("the consumer");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("frames 10"), "no frames");
+        assert_eq!(around(&shot) > 5, seen, "cursor mode {mode}: {} pixels of a pointer", around(&shot));
+    }
+}
+
 /// On a head at scale 1.5, a window's cast and the monitor's are in its
 /// pixels: the window's logical size half as large again, the monitor's
 /// mode. Needs PipeWire.

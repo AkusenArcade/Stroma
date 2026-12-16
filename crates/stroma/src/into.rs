@@ -48,6 +48,8 @@ pub fn read(buffer: &mut GbmBuffer, w: u32, h: u32) -> Result<Vec<u8>, String> {
 
 pub struct Into {
     size: (u32, u32),
+    /// Whose its buffers are to the renderer.
+    pub owner: u32,
     buffers: Vec<(GbmBuffer, u64)>,
     next: usize,
     /// The last buffer finished, plus one (0: none yet).
@@ -81,7 +83,7 @@ impl Into {
             renderer.keep_target(key, crate::backend::tty::external(&buffer.export().map_err(|e| e.to_string())?)?, owner)?;
             buffers.push((buffer, key));
         }
-        Ok(Into { size, buffers, next: 0, last: Arc::new(AtomicUsize::new(0)) })
+        Ok(Into { size, owner, buffers, next: 0, last: Arc::new(AtomicUsize::new(0)) })
     }
 
     /// `list` into the next buffer; `done` once the GPU has drawn it.

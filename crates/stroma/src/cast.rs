@@ -5,9 +5,14 @@
 //! not: a window being cast is told to draw at the stream's pace even when
 //! no monitor shows it (questions.md, round 7: hidden windows at 60 fps).
 //!
-//! Frames are drawn by Genoma's renderer into linear GBM buffers kept as
-//! its targets, as a terminal's monitor's are (crate::into), and handed to
-//! PipeWire once the GPU has finished them: as DMA-BUFs to who takes them
+//! A monitor's frame is copied from the one its screen was just sent, and
+//! several casts of one source share one drawing: what OBS does with a
+//! monitor in four scenes costs four copies, not the desktop drawn five
+//! times over (crate::casting). What has no frame to copy is drawn.
+//!
+//! Frames go into linear GBM buffers kept as the renderer's targets, as a
+//! terminal's monitor's are (crate::into), and are handed to PipeWire once
+//! the GPU has finished them: as DMA-BUFs to who takes them
 //! (OBS, browsers), else copied into shared memory.
 
 use std::{
@@ -76,8 +81,9 @@ pub enum Event {
     /// Its consumer went, or it broke.
     Stop { cast: u64 },
     /// A frame drawn on the render thread: queued once the GPU has done
-    /// (`fence`), or copied first (shared memory).
-    Drawn { cast: u64, buffer: usize, fence: Option<OwnedFd> },
+    /// (`fence`), or copied first (shared memory). `copied`: from a frame
+    /// drawn for somebody else, not drawn for it.
+    Drawn { cast: u64, buffer: usize, fence: Option<OwnedFd>, copied: bool },
 }
 
 /// PipeWire, connected once the first cast starts, its loop run inside
@@ -180,12 +186,30 @@ pub struct Cast {
     _listener: StreamListener<()>,
     stream: StreamRc,
     inner: Rc<RefCell<Inner>>,
-    pub last: Option<Instant>,
+    /// When its next frame is due, at the pace its consumer asked; none:
+    /// now.
+    due: Option<Instant>,
     sequence: u64,
+    /// Frames handed over that were copied (`Event::Drawn`).
+    pub copied: u64,
     /// Frames drawn and not yet handed over.
     in_flight: usize,
     /// A new picture of its window waits to be cast.
     pub dirty: bool,
+}
+
+/// The renderer's owner (`keep_target`) a cast's buffers draw as.
+pub fn owner(cast: u64) -> u32 {
+    0x02_0000 | (cast as u32 & 0xffff)
+}
+
+/// When the frame after one drawn `now` is due. The beat is kept, not
+/// counted from each frame: a screen at 165 Hz cast at 60 takes a frame
+/// each third refresh, or each second one, 60 in a second; counted from
+/// the last it was always the third, 55 of them, and a recording at 60
+/// showed one twice every few.
+fn next_due(due: Option<Instant>, now: Instant, interval: Duration) -> Instant {
+    due.map(|d| d + interval).filter(|d| *d > now).unwrap_or(now + interval)
 }
 
 /// What the consumer is offered: BGRx (the renderer's XRGB8888) at this
@@ -448,23 +472,46 @@ impl Cast {
         stream
             .connect(Direction::Output, None, StreamFlags::DRIVER | StreamFlags::ALLOC_BUFFERS, &mut params)
             .map_err(|e| format!("the stream not connected: {e}"))?;
-        Ok(Cast { id, session, source, cursor, meta_cursor, pointer: None, _listener: listener, stream, inner, last: None, sequence: 0, in_flight: 0, dirty: true })
+        Ok(Cast { id, session, source, cursor, meta_cursor, pointer: None, _listener: listener, stream, inner, due: None, sequence: 0, copied: 0, in_flight: 0, dirty: true })
     }
 
     pub fn size(&self) -> (u32, u32) {
         self.inner.borrow().size
     }
 
-    /// Whether a frame may be drawn now: streaming, a buffer to spare, and
-    /// the consumer's least interval since the last.
-    pub fn wants_frame(&self, now: Instant) -> bool {
+    /// Whether its consumer takes frames now.
+    pub fn streaming(&self) -> bool {
         let inner = self.inner.borrow();
-        inner.streaming && inner.way.is_some() && self.in_flight < 2 && self.last.is_none_or(|l| now.duration_since(l) + Duration::from_micros(500) >= inner.interval)
+        inner.streaming && inner.way.is_some()
     }
 
-    /// `list` drawn into a free buffer of the stream's; told back to
-    /// Stroma's loop once submitted (crate::cast::Event::Drawn).
-    pub fn draw(&mut self, renderer: &genoma_render::Renderer, list: DrawList, events: &Sender<Event>, now: Instant) -> bool {
+    /// Whether a frame may be drawn now: streaming, a buffer to spare, and
+    /// due at the consumer's pace.
+    pub fn wants_frame(&self, now: Instant) -> bool {
+        self.streaming() && self.in_flight < 2 && self.due.is_none_or(|d| now + Duration::from_micros(500) >= d)
+    }
+
+    /// How long until a frame it could not take may be drawn.
+    pub fn wait(&self, now: Instant) -> Duration {
+        self.due.map_or(Duration::ZERO, |d| d.saturating_duration_since(now)).max(Duration::from_millis(2))
+    }
+
+    /// Frames handed over so far.
+    pub fn frames(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Its stream begins again: a frame wanted at once.
+    pub fn start_over(&mut self) {
+        self.dirty = true;
+        self.due = None;
+    }
+
+    /// `list` put into a free buffer of the stream's: copied from the last
+    /// frame of the first of the owners `from` that has it, drawn if none
+    /// does (`Renderer::copy_kept`). Told back to Stroma's loop once
+    /// submitted (crate::cast::Event::Drawn).
+    pub fn draw(&mut self, renderer: &genoma_render::Renderer, list: DrawList, from: Vec<u32>, events: &Sender<Event>, now: Instant) -> bool {
         self.let_go(renderer);
         // SAFETY: the stream's own buffer, given back by queueing it.
         let buffer = unsafe { self.stream.dequeue_raw_buffer() };
@@ -479,7 +526,7 @@ impl Cast {
             return false;
         };
         if !b.kept {
-            let kept = b.gbm.export().map_err(|e| e.to_string()).and_then(|d| crate::backend::tty::external(&d)).and_then(|d| renderer.keep_target(b.key, d, 0x02_0000 | (self.id as u32 & 0xffff)));
+            let kept = b.gbm.export().map_err(|e| e.to_string()).and_then(|d| crate::backend::tty::external(&d)).and_then(|d| renderer.keep_target(b.key, d, owner(self.id)));
             if let Err(e) = kept {
                 log::warn!("cast {}: a buffer not drawn into: {e}", self.id);
                 drop(inner);
@@ -492,24 +539,16 @@ impl Cast {
         let (key, way) = (b.key, inner.way);
         let (cast, events) = (self.id, events.clone());
         let at = buffer as usize;
-        match way {
-            Some(Way::Dmabuf) => renderer.draw_kept_fenced(key, list, move |r| {
-                let fence = r.unwrap_or_else(|e| {
-                    log::warn!("cast {cast}: {e}");
-                    None
-                });
-                let _ = events.send(Event::Drawn { cast, buffer: at, fence });
-            }),
-            _ => renderer.draw_kept(key, list, move |r| {
-                if let Err(e) = r {
-                    log::warn!("cast {cast}: {e}");
-                }
-                let _ = events.send(Event::Drawn { cast, buffer: at, fence: None });
-            }),
-        }
+        renderer.copy_kept(key, from, list, way == Some(Way::Dmabuf), move |r| {
+            let (fence, copied) = r.unwrap_or_else(|e| {
+                log::warn!("cast {cast}: {e}");
+                (None, false)
+            });
+            let _ = events.send(Event::Drawn { cast, buffer: at, fence, copied });
+        });
+        self.due = Some(next_due(self.due, now, inner.interval));
         drop(inner);
         self.in_flight += 1;
-        self.last = Some(now);
         self.dirty = false;
         true
     }
@@ -573,8 +612,8 @@ impl Cast {
         drop(inner);
         // SAFETY: as above.
         unsafe { self.stream.queue_raw_buffer(ptr) };
-        if self.sequence % 300 == 1 {
-            log::debug!("cast {}: frame {}", self.id, self.sequence);
+        if self.sequence % 100 == 0 {
+            log::debug!("cast {}: frame {}, {} copied", self.id, self.sequence, self.copied);
         }
     }
 
@@ -660,5 +699,32 @@ unsafe fn write_cursor(spa: *mut spa_buffer, pointer: Option<&CursorMeta>) {
                 (*bitmap).offset = 0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A screen's refreshes taken at a slower pace: as many a second as
+    /// asked, whatever the two rates are; and after a rest, no burst.
+    #[test]
+    fn a_slower_pace_is_kept_on_a_fast_screen() {
+        for (hz, asked) in [(165.0, 60.0), (165.0, 120.0), (144.0, 60.0), (120.0, 30.0), (60.0, 60.0)] {
+            let start = Instant::now();
+            let interval = Duration::from_secs_f64(1.0 / asked);
+            let (mut due, mut taken) = (None::<Instant>, 0);
+            for n in 0..(hz as u32 * 10) {
+                let now = start + Duration::from_secs_f64(f64::from(n) / hz);
+                if due.is_none_or(|d| now + Duration::from_micros(500) >= d) {
+                    due = Some(next_due(due, now, interval));
+                    taken += 1;
+                }
+            }
+            assert!((f64::from(taken) - asked * 10.0).abs() <= 2.0, "{taken} in 10 s at {asked} of {hz}");
+        }
+        let now = Instant::now();
+        let rested = now + Duration::from_secs(5);
+        assert_eq!(next_due(Some(now), rested, Duration::from_millis(16)), rested + Duration::from_millis(16));
     }
 }

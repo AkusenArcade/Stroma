@@ -275,3 +275,157 @@ fn a_fenced_frame_is_there_once_its_fence_is_signalled() {
     eprintln!("{fenced} of 3 frames fenced");
     t.renderer.forget_target(key);
 }
+
+/// A buffer of the renderer's keeping, and its pixels once told it is done.
+struct Kept {
+    buffer: GbmBuffer,
+    key: u64,
+}
+
+impl Kept {
+    fn new(t: &mut Into, key: u64, owner: u32) -> Kept {
+        let buffer: GbmBuffer = t.allocator.create_buffer(W, H, Fourcc::Xrgb8888, &[Modifier::Linear]).expect("a linear buffer");
+        let dmabuf: Dmabuf = buffer.export().expect("exported");
+        let into = external::Dmabuf {
+            fd: dmabuf.handles().next().unwrap().try_clone_to_owned().unwrap(),
+            width: W,
+            height: H,
+            fourcc: Fourcc::Xrgb8888 as u32,
+            modifier: Modifier::Linear.into(),
+            stride: dmabuf.strides().next().unwrap(),
+            offset: dmabuf.offsets().next().unwrap(),
+        };
+        t.renderer.keep_target(key, into, owner).expect("kept");
+        Kept { buffer, key }
+    }
+
+    fn drawn(&mut self, t: &Into, list: DrawList) -> Vec<u8> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.renderer.draw_kept(self.key, list, move |r| {
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told").expect("drawn");
+        self.pixels()
+    }
+
+    /// `copy_kept` from these owners: its pixels, and whether it copied.
+    fn copied(&mut self, t: &Into, from: &[u32], list: DrawList) -> (Vec<u8>, bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.renderer.copy_kept(self.key, from.to_vec(), list, false, move |r| {
+            let _ = tx.send(r);
+        });
+        let (_, copied) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told").expect("copied or drawn");
+        (self.pixels(), copied)
+    }
+
+    fn pixels(&mut self) -> Vec<u8> {
+        let stride = self.buffer.export().unwrap().strides().next().unwrap() as usize;
+        let bo: &mut smithay::reexports::gbm::BufferObject<()> = &mut self.buffer;
+        bo.map(0, 0, W, H, |m| {
+            let b = m.buffer();
+            (0..H as usize).flat_map(|y| b[y * stride..y * stride + W as usize * 4].to_vec()).collect()
+        })
+        .expect("mapped")
+    }
+}
+
+/// A monitor's profile far from sRGB: its primaries, a gamma of 1.1.
+fn profile() -> Arc<genoma_render::Profile> {
+    let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+    let mut tags: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    for (tag, xyz) in [(b"rXYZ", [0.4361, 0.2225, 0.0139]), (b"gXYZ", [0.3851, 0.7169, 0.0971]), (b"bXYZ", [0.1431, 0.0606, 0.7139]), (b"wtpt", [0.9642, 1.0, 0.8249])] {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        xyz.iter().for_each(|v| t.extend(fixed(*v)));
+        tags.push((*tag, t));
+    }
+    for tag in [b"rTRC", b"gTRC", b"bTRC"] {
+        tags.push((*tag, b"curv\0\0\0\0\0\0\0\x01\x01\x19\0\0".to_vec()));
+    }
+    let mut out = vec![0u8; 128];
+    out[8..10].copy_from_slice(&[2, 0x40]);
+    out[12..24].copy_from_slice(b"mntrRGB XYZ ");
+    out[36..40].copy_from_slice(b"acsp");
+    out[68..80].copy_from_slice(&[fixed(0.9642), fixed(1.0), fixed(0.8249)].concat());
+    out.extend((tags.len() as u32).to_be_bytes());
+    let mut at = 132 + tags.len() * 12;
+    for (tag, t) in &tags {
+        out.extend(tag);
+        out.extend((at as u32).to_be_bytes());
+        out.extend((t.len() as u32).to_be_bytes());
+        at += t.len();
+    }
+    tags.iter().for_each(|(_, t)| out.extend(t));
+    let len = out.len() as u32;
+    out[..4].copy_from_slice(&len.to_be_bytes());
+    Arc::new(genoma_render::Profile::read(&out).expect("a profile"))
+}
+
+/// The furthest two pictures are from each other, a channel (BGR).
+fn apart(a: &[u8], b: &[u8]) -> u8 {
+    a.chunks_exact(4).zip(b.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c])).collect::<Vec<_>>()).max().unwrap()
+}
+
+/// A cast's frame copied from its screen's (`copy_kept`) is the picture it
+/// would have drawn: of an SDR screen, and of one with an ICC profile,
+/// whose own buffer is in the panel's colours; zoomed, its part of it with
+/// the pointer above. From a screen in HDR, or one never drawn, it is
+/// drawn, not copied.
+#[test]
+fn a_casts_frame_copied_from_the_screens_is_what_it_would_draw() {
+    let Some(mut t) = Into::open() else {
+        eprintln!("no GPU: skipped");
+        return;
+    };
+    const SCREEN: u32 = 0x01_0000;
+    const CAST: u32 = 0x02_0001;
+    const OTHER: u32 = 0x02_0002;
+    let mut screen = Kept::new(&mut t, 0x5157_0c01, SCREEN);
+    let mut cast = Kept::new(&mut t, 0x5157_0c02, CAST);
+    let mut other = Kept::new(&mut t, 0x5157_0c03, OTHER);
+    let shown = |t: &Into, rgb: [u8; 3]| {
+        let mut list = t.red();
+        list.split();
+        let key = 0x5157_0000_0000 | u64::from(rgb[0]) << 16 | u64::from(rgb[1]) << 8 | u64::from(rgb[2]);
+        list.push_image(blue(key, Some(Arc::new(vec![rgb[0], rgb[1], rgb[2], 255]))));
+        list
+    };
+    // Never drawn: nothing to copy.
+    let (px, copied) = cast.copied(&t, &[SCREEN], shown(&t, [200, 120, 60]));
+    assert!(!copied, "copied from a screen never drawn");
+    assert_eq!(at(&px, 32, 32)[..3], [60, 120, 200], "drawn instead");
+    // An SDR screen: the same picture. What the list says is not drawn
+    // (another colour), so it was the screen's.
+    let on_screen = screen.drawn(&t, shown(&t, [10, 200, 90]));
+    let (px, copied) = cast.copied(&t, &[SCREEN], shown(&t, [200, 120, 60]));
+    assert!(copied, "not copied from the screen");
+    assert_eq!(apart(&px, &on_screen), 0, "not the screen's picture");
+    // With a profile: the screen's buffer is in the panel's colours, its
+    // cast in sRGB, as one drawn for itself.
+    let plain = other.drawn(&t, shown(&t, [200, 120, 60]));
+    t.renderer.encode(SCREEN, genoma_render::Encoding::Profile { profile: profile(), srgb: false });
+    let on_screen = screen.drawn(&t, shown(&t, [200, 120, 60]));
+    assert!(apart(&on_screen, &plain) > 20, "the profile changes nothing: no test of it");
+    let (px, copied) = cast.copied(&t, &[SCREEN], shown(&t, [200, 120, 60]));
+    assert!(copied, "not copied from a screen with a profile");
+    assert!(apart(&px, &plain) <= 1, "{} from sRGB, {:?} for {:?}", apart(&px, &plain), at(&px, 32, 32), at(&plain, 32, 32));
+    // Its middle half zoomed, the pointer (green) above it.
+    let mut zoomed = shown(&t, [200, 120, 60]);
+    zoomed.part = Some([0.25, 0.25, 0.75, 0.75]);
+    let mut pointer = blue(0x5157_0c10, Some(Arc::new(vec![0, 255, 0, 255])));
+    (pointer.origin, pointer.size) = ([40.0, 40.0], [8.0, 8.0]);
+    zoomed.above = vec![pointer];
+    let drawn = other.drawn(&t, zoomed.clone());
+    let (px, copied) = cast.copied(&t, &[SCREEN], zoomed);
+    assert!(copied, "not copied zoomed");
+    assert_eq!(at(&px, 44, 44)[..3], [0, 255, 0], "the pointer over it");
+    assert_eq!(at(&px, 4, 4)[..3], [60, 120, 200], "its part, grown to the edge");
+    assert!(apart(&px, &drawn) <= 1, "zoomed, {} from one drawn", apart(&px, &drawn));
+    // In HDR the screen's canvas is no SDR picture: the next owner's that
+    // has one is copied, and with none it is drawn.
+    t.renderer.encode(SCREEN, genoma_render::Encoding::Pq { sdr_white: 203.0, srgb: false });
+    screen.drawn(&t, shown(&t, [200, 120, 60]));
+    let (px, copied) = cast.copied(&t, &[SCREEN], shown(&t, [200, 120, 60]));
+    assert!(!copied && apart(&px, &plain) == 0, "drawn for a screen in HDR");
+    let (px, copied) = other.copied(&t, &[SCREEN, CAST], shown(&t, [1, 2, 3]));
+    assert!(copied && apart(&px, &plain) == 0, "the second cast copied from the first");
+}

@@ -19,6 +19,17 @@ marked **Breaking** with what to change.
   it is in: a key that closes it, or does anything else to it, no longer
   goes to a window of the room shown. With `focus-follows-mouse` off the
   focus stays where it is, as before.
+- **Recording costs what it should.** Each screen cast of a monitor drew the
+  whole desktop again, at the monitor's rate: OBS with the same monitor in
+  four scenes had the graphics card draw it five times over, and with enough
+  windows open both the recording and the desktop dropped frames. A cast is
+  now a copy of the frame the monitor was just sent, and casts of the same
+  window or room share one drawing. With an ICC profile the cast stays in
+  sRGB, as it was.
+- A program that asks for fewer frames than the monitor shows gets as many
+  as it asked: 60 a second on a 165 Hz monitor were 55.
+- The pointer moves in a monitor's cast over a still desktop too, and the
+  last change before the desktop goes still is always cast.
 
 ## 0.1.0-beta.8 — 2026-12-15
 

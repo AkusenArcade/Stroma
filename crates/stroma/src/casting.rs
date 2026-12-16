@@ -55,6 +55,14 @@ impl From<oneshot::Sender<Result<Started, u32>>> for Reply {
     }
 }
 
+/// A head's frame just drawn, for its casts to copy.
+pub struct Shown {
+    /// The renderer's owner it was drawn as.
+    pub owner: u32,
+    /// The pointer is in it, not on a plane of the screen's.
+    pub pointer: bool,
+}
+
 /// Casting's own state in Stroma.
 #[derive(Default)]
 pub struct Casting {
@@ -72,6 +80,8 @@ pub struct Casting {
     /// A window cast's pace kept: the timer that asks its window to draw
     /// while no monitor shows it.
     ticking: bool,
+    /// A cast not due yet when its monitor drew is waited for (`cast_owed`).
+    owing: bool,
 }
 
 /// A window's cast, its frames at most this often while hidden.
@@ -297,18 +307,22 @@ impl App {
             }
             Event::Streaming { cast } => {
                 if let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
-                    c.dirty = true;
-                    c.last = None;
+                    c.start_over();
                 }
                 self.layers_dirty = true;
                 self.backend.redraw();
                 self.cast_windows(Instant::now());
             }
             Event::Stop { cast } => self.stop_casts(|c| c.id == cast, true),
-            Event::Drawn { cast, buffer, fence } => match fence {
-                Some(fence) => crate::cast::after_fence(&self.server.events, fence, cast, buffer),
-                None => self.cast_handed(cast, buffer),
-            },
+            Event::Drawn { cast, buffer, fence, copied } => {
+                if copied && let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
+                    c.copied += 1;
+                }
+                match fence {
+                    Some(fence) => crate::cast::after_fence(&self.server.events, fence, cast, buffer),
+                    None => self.cast_handed(cast, buffer),
+                }
+            }
         }
     }
 
@@ -324,7 +338,7 @@ impl App {
         let (gone, kept): (Vec<Cast>, Vec<Cast>) = std::mem::take(&mut self.casting.casts).into_iter().partition(|c| which(c));
         self.casting.casts = kept;
         for c in gone {
-            log::info!("cast {}: stopped", c.id);
+            log::info!("cast {}: stopped, {} frames, {} of them copied", c.id, c.frames(), c.copied);
             if let Some((pending, _)) = self.casting.waiting.remove(&c.id) {
                 let _ = pending.reply.send(Err(portal::FAILED));
             }
@@ -339,29 +353,115 @@ impl App {
     }
 
     /// A head just drawn: its casts fed, at their pace, with what it shows
-    /// (the pointer in it when asked).
-    pub(crate) fn cast_head(&mut self, head: usize, now: Instant) {
+    /// (the pointer in it when asked): copied from the frame it was sent
+    /// (`shown`), or drawn once for all of them when it has none to copy.
+    /// Without `news` it was drawn again only for the casts still owed its
+    /// last picture: the others have it, and one of those not due now is
+    /// not owed it in turn (two casts at two paces would have kept a still
+    /// screen drawing for ever).
+    pub(crate) fn cast_head(&mut self, head: usize, shown: Option<Shown>, news: bool, now: Instant) {
+        if self.casting.casts.is_empty() {
+            return;
+        }
+        let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
         let name = self.heads[head].name.clone();
-        let wanted: Vec<usize> = (0..self.casting.casts.len()).filter(|&i| self.casting.casts[i].source == Source::Monitor(name.clone()) && self.casting.casts[i].wants_frame(now)).collect();
-        for i in wanted {
-            let cursor = self.casting.casts[i].cursor;
-            let list = self.seen(head, cursor);
-            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+        let zoomed = self.heads[head].zoom.is_on();
+        // Its list without the pointer and with it, made once; and the
+        // casts fed so far, the same two ways.
+        let mut lists: [Option<DrawList>; 2] = [None, None];
+        let mut fed: [Vec<u32>; 2] = Default::default();
+        let mut wait = None::<std::time::Duration>;
+        for i in 0..self.casting.casts.len() {
+            let c = &mut self.casting.casts[i];
+            if !matches!(&c.source, Source::Monitor(n) if *n == name) || !c.streaming() || !(news || c.dirty) {
+                continue;
+            }
+            if !c.wants_frame(now) {
+                // Too soon for it: if this frame is the last for a while,
+                // it is sent when due (`cast_owed`).
+                c.dirty = true;
+                let w = c.wait(now);
+                wait = Some(wait.map_or(w, |o| o.min(w)));
+                continue;
+            }
+            let (id, cursor) = (c.id, c.cursor);
+            // The pointer in no frame (on a plane, or put over the screen's
+            // own): put over the copy.
+            let over = cursor && !zoomed && shown.as_ref().is_some_and(|s| !s.pointer);
+            let way = usize::from(cursor);
+            if lists[way].is_none() {
+                lists[way] = Some(if over { self.seen_under_pointer(head) } else { self.seen(head, cursor) });
+            }
+            let list = lists[way].clone().expect("made above");
+            // Zoomed, the pointer is over the part shown, in no frame
+            // either: every cast puts its own.
+            let mut from: Vec<u32> = shown.as_ref().filter(|s| zoomed || over || s.pointer == cursor).map(|s| s.owner).into_iter().collect();
+            from.extend_from_slice(&fed[way]);
             self.point_cast(i);
-            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+            if self.casting.casts[i].draw(&self.renderer, list, from, &events, now) {
+                fed[way].push(crate::cast::owner(id));
+            }
+        }
+        if let Some(wait) = wait {
+            self.cast_owed(wait);
         }
         // The rooms of its monitor shared: drawn in the same frame, so
         // Bioma moves in them as it does on the screen.
         let monitor = self.heads[head].monitor;
-        let rooms: Vec<usize> = (0..self.casting.casts.len())
-            .filter(|&i| matches!(self.casting.casts[i].source, Source::Room(r) if self.space.monitor_of_room(r) == Some(monitor)) && self.casting.casts[i].wants_frame(now))
-            .collect();
-        for i in rooms {
+        let mut fed: Vec<(Source, u32)> = Vec::new();
+        for i in 0..self.casting.casts.len() {
             let Source::Room(room) = self.casting.casts[i].source else { continue };
+            if self.space.monitor_of_room(room) != Some(monitor) || !self.casting.casts[i].wants_frame(now) {
+                continue;
+            }
             let Some(list) = self.room_list(room) else { continue };
-            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
-            self.point_cast(i);
-            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+            self.feed(i, list, &mut fed, now);
+        }
+    }
+
+    /// Whether a program is taking this head's frames.
+    pub(crate) fn is_cast(&self, head: usize) -> bool {
+        self.casting.casts.iter().any(|c| matches!(&c.source, Source::Monitor(n) if *n == self.heads[head].name) && c.streaming())
+    }
+
+    /// A head's frame with the pointer over it, not in it: what is drawn
+    /// before the pointer is the same for who shows it and who does not.
+    /// (Zoomed, `seen` does so by itself.)
+    pub(crate) fn seen_under_pointer(&mut self, head: usize) -> DrawList {
+        const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        if self.heads[head].zoom.is_on() {
+            return self.seen(head, true);
+        }
+        let mut list = self.seen(head, false);
+        list.above = self.cursor_above(head, WHOLE);
+        if !list.above.is_empty() {
+            list.part = Some(WHOLE);
+        }
+        list
+    }
+
+    /// Casts of monitors that were not due when their monitor last drew:
+    /// asked again in `wait`, so the last picture before a rest is cast
+    /// too. Nothing to do if a frame has come meanwhile.
+    fn cast_owed(&mut self, wait: std::time::Duration) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        if std::mem::replace(&mut self.casting.owing, true) {
+            return;
+        }
+        let r = self.server.events.insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+            app.casting.owing = false;
+            let owed: Vec<String> = app.casting.casts.iter().filter(|c| c.dirty && c.streaming()).filter_map(|c| if let Source::Monitor(n) = &c.source { Some(n.clone()) } else { None }).collect();
+            for h in app.heads.iter_mut().filter(|h| owed.contains(&h.name)) {
+                h.owed = true;
+            }
+            if !owed.is_empty() {
+                app.backend.redraw();
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(e) = r {
+            log::warn!("cast: a last frame not waited for: {e}");
+            self.casting.owing = false;
         }
     }
 
@@ -392,9 +492,31 @@ impl App {
         self.casting.casts[i].pointer = pointer;
     }
 
-    /// The pointer moved: the window casts that send it as metadata have a
-    /// frame to send (a monitor's follows its head's own frame).
-    pub(crate) fn casts_follow_pointer(&mut self) {
+    /// The pointer moved, from `from`: the window casts that send it as
+    /// metadata have a frame to send. A monitor's follows its head's own
+    /// frame, and with the pointer on a plane a motion asks for none: it is
+    /// asked for here, or over a still desktop the pointer stands still in
+    /// a recording.
+    pub(crate) fn casts_follow_pointer(&mut self, from: (f64, f64)) {
+        if self.casting.casts.is_empty() {
+            return;
+        }
+        if self.cursor_on_planes {
+            let heads = [self.head_at(from.0, from.1), self.pointer_head()].map(|i| self.heads[i].name.clone());
+            let shown: Vec<String> = self
+                .casting
+                .casts
+                .iter()
+                .filter(|c| (c.cursor || c.meta_cursor) && c.streaming())
+                .filter_map(|c| if let Source::Monitor(n) = &c.source { heads.contains(n).then(|| n.clone()) } else { None })
+                .collect();
+            for h in self.heads.iter_mut().filter(|h| shown.contains(&h.name)) {
+                h.pending = true;
+            }
+            if !shown.is_empty() {
+                self.backend.redraw();
+            }
+        }
         let mut any = false;
         for c in &mut self.casting.casts {
             if c.meta_cursor && matches!(c.source, Source::Window(_)) {
@@ -426,6 +548,8 @@ impl App {
     /// The window casts with a new picture sent, as their pace allows; a
     /// resized window's stream offered its new size first.
     fn cast_windows(&mut self, now: Instant) {
+        // Those fed in this pass: another of the same source copies them.
+        let mut fed: Vec<(Source, u32)> = Vec::new();
         let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
         for i in 0..self.casting.casts.len() {
             if let Source::Room(room) = self.casting.casts[i].source {
@@ -438,9 +562,7 @@ impl App {
                 let list = self.room_list(room);
                 self.scene.end_parts();
                 let Some(list) = list else { continue };
-                let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
-                self.point_cast(i);
-                self.casting.casts[i].draw(&self.renderer, list, &events, now);
+                self.feed(i, list, &mut fed, now);
                 continue;
             }
             let Source::Window(id) = self.casting.casts[i].source else { continue };
@@ -466,9 +588,19 @@ impl App {
             }
             let k = self.heads.get(self.head_of_window(id)).map_or(1.0, |h| h.scale) as f32;
             let list = list.scaled(k);
-            let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
-            self.point_cast(i);
-            self.casting.casts[i].draw(&self.renderer, list, &events, now);
+            self.feed(i, list, &mut fed, now);
+        }
+    }
+
+    /// A window's or a room's cast given its frame: copied from a cast of
+    /// the same source `fed` before it in this pass, or drawn.
+    fn feed(&mut self, i: usize, list: DrawList, fed: &mut Vec<(Source, u32)>, now: Instant) {
+        let Some(events) = self.casting.pipewire.as_ref().map(|p| p.events.clone()) else { return };
+        let source = self.casting.casts[i].source.clone();
+        let from = fed.iter().filter(|(s, _)| *s == source).map(|(_, o)| *o).collect();
+        self.point_cast(i);
+        if self.casting.casts[i].draw(&self.renderer, list, from, &events, now) {
+            fed.push((source, crate::cast::owner(self.casting.casts[i].id)));
         }
     }
 
