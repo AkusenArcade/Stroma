@@ -194,7 +194,9 @@ fn run(o: Options) -> Result<(), String> {
             // A faster refresh than any frame can keep: how the tests make
             // sure a late frame is seen.
             let hz = std::env::var("STROMA_HEADLESS_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
-            let heads = sizes.iter().enumerate().map(|(i, s)| heads::HeadSpec::virtual_screen(i + 1, *s)).collect();
+            // Their rate told as it is, so what is paced by it is.
+            let refresh = (hz * 1000.0f64).round().max(1000.0) as i32;
+            let heads = sizes.iter().enumerate().map(|(i, s)| heads::HeadSpec { refresh, ..heads::HeadSpec::virtual_screen(i + 1, *s) }).collect();
             (backend::Backend::Headless(backend::headless::Headless::new(sizes, hz)), heads)
         }
         (None, None) => (backend::Backend::Nested(Box::new(backend::nested::Nested::open(events.handle(), &renderer)?)), vec![heads::HeadSpec::virtual_screen(1, (1280, 720))]),

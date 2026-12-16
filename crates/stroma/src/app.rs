@@ -195,6 +195,10 @@ pub struct App {
     /// at the pace of what it shows (variable refresh follows the game),
     /// not at every change on the other heads or under that window.
     pub touched: HashSet<usize>,
+    /// Asked to draw again once a head has waited `GATHER`.
+    gathering: bool,
+    /// The heads a shell's surface (a layer's) changed on.
+    pub touched_by_shell: HashSet<usize>,
     /// What layer surfaces drawing their own buffers show.
     pub layer_parts: HashMap<smithay::reexports::wayland_server::backend::ObjectId, Vec<crate::surfaces::Part>>,
     /// The layer surface holding the keyboard because it was pressed or
@@ -393,6 +397,12 @@ type PointerTarget = (WlSurface, (f64, f64));
 /// as its parent before it is placed without one (App::hold_for_parent):
 /// GTK's portal names it a moment after its first commit.
 const PARENT_WAIT: Duration = Duration::from_millis(60);
+/// How long the first frame of a head at rest waits for the rest of what its
+/// shell draws: a shell's surfaces that move of themselves (a wallpaper's
+/// light, a widget) keep one beat and commit within this of each other, and
+/// a frame begun at the first was made again for the second. A window's
+/// frame, the pointer's, and any frame that follows another wait for nothing.
+const GATHER: Duration = Duration::from_millis(1);
 /// How long at rest before the renderer lets its waiting textures go.
 const TRIM_AFTER: Duration = Duration::from_secs(1);
 
@@ -478,6 +488,8 @@ impl App {
             scene_protocol,
             layers_dirty: false,
             touched: HashSet::new(),
+            touched_by_shell: HashSet::new(),
+            gathering: false,
             layer_parts: HashMap::new(),
             layer_keys: None,
             layer_wants: HashMap::new(),
@@ -1400,7 +1412,7 @@ impl App {
                 .layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL)
                 .is_some_and(|l| l.layer() == Layer::Overlay);
             if over || !self.fullscreen_on(head) {
-                self.touched.insert(head);
+                self.touched_by_shell.insert(head);
             }
         } else {
             self.layers_dirty = true;
@@ -1585,9 +1597,10 @@ impl App {
             self.scene.append(win.frame.content, n);
             win.images.push(n);
         }
+        let hidden = crate::surfaces::hidden(&parts, win.toplevel.geometry_size().map(|g| (g.0 as f32, g.1 as f32)));
         for (k, n) in win.images.iter().enumerate() {
             let s = &mut self.scene;
-            match parts.get(k) {
+            match parts.get(k).filter(|_| !hidden[k]) {
                 Some(p) => {
                     num(s, *n, Prop::OffsetX, p.at.0, None);
                     num(s, *n, Prop::OffsetY, p.at.1, None);
@@ -3707,6 +3720,28 @@ impl App {
         });
     }
 
+    /// A head holds its frame for the rest of what its shell draws
+    /// (`GATHER`): the frame asked again then.
+    fn wait_for_the_rest(&mut self) {
+        if std::mem::replace(&mut self.gathering, true) {
+            return;
+        }
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(GATHER);
+        let set = self.server.events.insert_source(timer, |_, _, app: &mut App| {
+            app.gathering = false;
+            app.backend.redraw();
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+        if let Err(e) = set {
+            log::warn!("a frame not held for the shell's other surfaces: {e}");
+            self.gathering = false;
+            self.backend.redraw();
+            for h in &mut self.heads {
+                h.gather = None;
+            }
+        }
+    }
+
     /// A frame, if anything changed: transitions stepped, the one scene
     /// drawn, the clients told they may draw again. Nothing changed is no
     /// frame, and the loop goes back to sleep.
@@ -3729,9 +3764,10 @@ impl App {
         let all = std::mem::take(&mut self.layers_dirty) | lens_moving;
         let scene = self.scene.take_dirty();
         let touched = std::mem::take(&mut self.touched);
+        let by_shell = std::mem::take(&mut self.touched_by_shell);
         let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();
         let fullscreen: Vec<bool> = (0..self.heads.len()).map(|i| self.fullscreen_on(i)).collect();
-        log::trace!("frame: all {all}, scene {scene}, touched {touched:?}, moving {}", motion.moving);
+        log::trace!("frame: all {all}, scene {scene}, touched {touched:?}, by the shell {by_shell:?}, moving {}", motion.moving);
         // Each head shows what changed on it, when it can take a frame: on a
         // terminal at its own vertical blank, so a 60 Hz monitor does not
         // hold back a 165 Hz one. A surface's change is its head's alone
@@ -3745,6 +3781,11 @@ impl App {
             let own = all || motion.moving || grounds[i] || touched.contains(&i) || matches!(h.arrival, crate::arrival::Arrival::Since(_));
             let wanted = if fullscreen[i] { own } else { own || scene };
             if wanted {
+                h.gather = None;
+            } else if by_shell.contains(&i) && !h.pending && h.rested(now) {
+                h.gather = Some(now + GATHER);
+            }
+            if wanted || by_shell.contains(&i) {
                 h.pending = true;
             }
         }
@@ -3753,7 +3794,16 @@ impl App {
             self.last_frame = None;
             return;
         }
-        let drawn: Vec<usize> = (0..self.heads.len()).filter(|&i| (self.heads[i].pending || self.heads[i].owed) && self.backend.head_free(now, &self.heads[i].name)).collect();
+        let drawn: Vec<usize> = (0..self.heads.len())
+            .filter(|&i| (self.heads[i].pending || self.heads[i].owed) && self.heads[i].gather.is_none_or(|g| now >= g) && self.backend.head_free(now, &self.heads[i].name))
+            .collect();
+        if self.heads.iter().any(|h| h.gather.is_some_and(|g| now < g)) {
+            self.wait_for_the_rest();
+            if drawn.is_empty() {
+                self.backend.idle();
+                return;
+            }
+        }
         if drawn.is_empty() {
             // Waiting for a head's last frame: its end wakes the loop.
             return;
@@ -3771,6 +3821,8 @@ impl App {
             self.cast_head(head, shown, news, now);
             self.heads[head].pending = false;
             self.heads[head].owed = false;
+            self.heads[head].gather = None;
+            self.heads[head].drawn_at = Some(now);
             self.heads[head].frames += 1;
         }
         self.scene.end_parts();

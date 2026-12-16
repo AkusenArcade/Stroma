@@ -1714,6 +1714,25 @@ fn a_bar_animating_on_one_monitor_leaves_the_other_at_rest() {
     assert!(after[0] - before[0] <= 3, "the other monitor drew {} frames", after[0] - before[0]);
 }
 
+/// What a shell's surfaces draw on one beat is one frame of their monitor,
+/// though they commit one after the other: the frame begun at the first's
+/// commit was made again for the second's.
+#[test]
+fn a_shells_surfaces_on_one_beat_are_drawn_in_one_frame() {
+    let mut s = Stroma::start_with(&[("STROMA_HEADLESS_HZ", "165".as_ref())]);
+    let a = s.client(&["--bar", "40", "--animate", "4", "--beat", "50"]);
+    let b = s.client(&["--bar", "30", "--animate", "4", "--beat", "50", "--behind", "700"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_secs(2));
+    let drawn = s.frames() - before;
+    for c in [a, b] {
+        c.wait_for("animated", Duration::from_secs(10));
+    }
+    // Forty beats; a busy machine may part a few.
+    assert!((36..=56).contains(&drawn), "{drawn} frames for forty beats of two bars");
+}
+
 /// A window drawing on one monitor leaves the other at rest, tiled or
 /// floating: a page that animates in a browser kept every monitor at its
 /// full rate (2026-12-16). In the overview, where it may show on more than

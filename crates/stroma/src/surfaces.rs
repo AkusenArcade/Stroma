@@ -9,10 +9,14 @@ use smithay::{
     backend::allocator::{Buffer as _, dmabuf::Dmabuf},
     reexports::{
         calloop::channel,
-        wayland_server::{Resource, backend::ObjectId, protocol::wl_buffer::WlBuffer, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Resource,
+            backend::ObjectId,
+            protocol::{wl_buffer::WlBuffer, wl_output::Transform, wl_surface::WlSurface},
+        },
     },
     wayland::{
-        compositor::{BufferAssignment, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states, with_surface_tree_upward},
+        compositor::{BufferAssignment, Damage, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states, with_surface_tree_upward},
         dmabuf::get_dmabuf,
         drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState},
         shm::with_buffer_contents,
@@ -37,6 +41,37 @@ pub struct Shown {
     import: Option<u64>,
     /// When it was committed.
     at: std::time::Instant,
+    /// Its buffer's pixels, and what they were said to be: a next picture
+    /// that differs only here and there is one as large, decoded alike.
+    pixels: [u32; 2],
+    colour: Option<genoma_render::Colour>,
+}
+
+/// Where a commit changed its surface's picture, in the pixels of its
+/// buffer (`pixels` large): what its client said, on the surface or on the
+/// buffer. `None`: not said in a way that is certain, all of it.
+fn changed(damage: &[Damage], pixels: [u32; 2], scale: i32, upright: bool, view: ([f32; 4], Option<(i32, i32)>)) -> Option<Vec<[u32; 4]>> {
+    if damage.is_empty() || !upright {
+        return None;
+    }
+    let scale = f64::from(scale.max(1));
+    let ([sx, sy, sw, sh], dst) = view;
+    // A surface's unit in the buffer's pixels, where a viewport stretches it.
+    let (kx, ky) = dst.map_or((1.0, 1.0), |(w, h)| (f64::from(sw) / f64::from(w.max(1)), f64::from(sh) / f64::from(h.max(1))));
+    let out = damage.iter().filter_map(|d| {
+        let [x0, y0, x1, y1] = match d {
+            Damage::Buffer(r) => [r.loc.x, r.loc.y, r.loc.x.saturating_add(r.size.w), r.loc.y.saturating_add(r.size.h)].map(f64::from),
+            Damage::Surface(r) => {
+                let [x0, y0, x1, y1] = [r.loc.x, r.loc.y, r.loc.x.saturating_add(r.size.w), r.loc.y.saturating_add(r.size.h)].map(f64::from);
+                [(f64::from(sx) + x0 * kx) * scale, (f64::from(sy) + y0 * ky) * scale, (f64::from(sx) + x1 * kx) * scale, (f64::from(sy) + y1 * ky) * scale]
+            }
+        };
+        let (w, h) = (f64::from(pixels[0]), f64::from(pixels[1]));
+        let (x0, y0) = (x0.floor().clamp(0.0, w) as u32, y0.floor().clamp(0.0, h) as u32);
+        let (x1, y1) = (x1.ceil().clamp(0.0, w) as u32, y1.ceil().clamp(0.0, h) as u32);
+        (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+    });
+    Some(out.collect())
 }
 
 /// Pictures a leaving window keeps until it has left (`Surfaces::detach`),
@@ -346,15 +381,19 @@ impl Surfaces {
 
     /// What a surface has attached, taken in.
     fn take(&mut self, renderer: &Renderer, surface: &WlSurface) {
-        let (assigned, scale, release) = with_states(surface, |s| {
+        let (assigned, scale, release, damage, upright) = with_states(surface, |s| {
             let mut a = s.cached_state.get::<SurfaceAttributes>();
             let a = a.current();
             let release = s.cached_state.get::<DrmSyncobjCachedState>().current().release_point.take();
-            (a.buffer.take(), a.buffer_scale, release)
+            // Taken at every commit: left there, they pile up for as long as
+            // the surface lives.
+            let damage = std::mem::take(&mut a.damage);
+            (a.buffer.take(), a.buffer_scale, release, damage, a.buffer_transform == Transform::Normal)
         });
         let Some(assigned) = assigned else { return };
         let id = surface.id();
         let before = self.shown.remove(&id);
+        let was = before.as_ref().map(|b| (b.key, b.pixels, b.colour, b.opaque));
         let was_blank = self.blank.remove(&id);
         let BufferAssignment::NewBuffer(buffer) = assigned else {
             // Taken away: kept aside, for the window's leaving.
@@ -403,6 +442,8 @@ impl Surfaces {
                         copied: None,
                         import: Some(b),
                         at: std::time::Instant::now(),
+                        pixels: [d.width(), d.height()],
+                        colour: crate::colour::of_surface(surface),
                     }
                 }
                 Err(e) => {
@@ -426,7 +467,7 @@ impl Surfaces {
             if let Some(c) = crate::colour::of_surface(surface) {
                 renderer.describe(key, Some(c));
             }
-            Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None, at: std::time::Instant::now() }
+            Shown { key, size: (1.0, 1.0), opaque: a == 255, held: None, release: None, copied: Some(b), import: None, at: std::time::Instant::now(), pixels: [1, 1], colour: crate::colour::of_surface(surface) }
         } else {
             let got = with_buffer_contents(&buffer, |ptr, len, data| {
                 let (w, h) = (data.width as usize, data.height as usize);
@@ -462,8 +503,28 @@ impl Surfaces {
                 copied: Some(b),
                 import: None,
                 at: std::time::Instant::now(),
+                pixels: [w, h],
+                colour: crate::colour::of_surface(surface),
             }
         };
+        // Only here and there another picture than the last: drawn again
+        // there alone, with what lies over it.
+        if let Some((last, pixels, colour, opaque)) = was
+            && (pixels, colour, opaque) == (shown.pixels, shown.colour, shown.opaque)
+        {
+            let view = with_states(surface, |st| {
+                let mut v = st.cached_state.get::<ViewportCachedState>();
+                let v = v.current();
+                let whole = [0.0, 0.0, pixels[0] as f32 / scale.max(1) as f32, pixels[1] as f32 / scale.max(1) as f32];
+                (v.src.map_or(whole, |r| [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]), v.dst.map(|d| (d.w, d.h)))
+            });
+            // What an X11 program says is scaled on its way (`client_scale`):
+            // trusted only where it says it of the buffer.
+            let certain = client_scale(surface) == 1.0 || damage.iter().all(|d| matches!(d, Damage::Buffer(_)));
+            if certain && let Some(parts) = changed(&damage, pixels, scale, upright, view) {
+                renderer.changed(shown.key, last, pixels, &parts);
+            }
+        }
         if let Some(b) = before {
             if keep {
                 if let Some(older) = self.earlier.insert(id.clone(), b) {
@@ -535,6 +596,19 @@ impl Surfaces {
             })
             .collect()
     }
+}
+
+/// Which of a window's parts, back to front, show nothing: all of one that
+/// lies in the window (`size` large, where its client says) is under a
+/// later one, opaque. A browser's own window under the surface it draws
+/// its pages on is: it was blended under it at every frame.
+pub fn hidden(parts: &[Part], size: Option<(f32, f32)>) -> Vec<bool> {
+    let inside = |p: &Part| {
+        let (x0, y0, x1, y1) = (p.at.0, p.at.1, p.at.0 + p.size.0, p.at.1 + p.size.1);
+        size.map_or([x0, y0, x1, y1], |(w, h)| [x0.max(0.0), y0.max(0.0), x1.min(w), y1.min(h)])
+    };
+    let covers = |over: &Part, b: [f32; 4]| over.opaque && over.at.0 <= b[0] && over.at.1 <= b[1] && over.at.0 + over.size.0 >= b[2] && over.at.1 + over.size.1 >= b[3];
+    parts.iter().enumerate().map(|(k, p)| parts[k + 1..].iter().any(|over| covers(over, inside(p)))).collect()
 }
 
 /// Whether an X11 surface keeps the picture a commit replaces: when there
@@ -620,7 +694,48 @@ fn covers(region: Option<&smithay::wayland::compositor::RegionAttributes>, size:
 
 #[cfg(test)]
 mod tests {
-    use super::{keeps_before, may_be_blank};
+    use smithay::{utils::Rectangle, wayland::compositor::Damage};
+
+    use super::{Part, WHOLE, changed, hidden, keeps_before, may_be_blank};
+
+    /// A part under an opaque one over all of it, or over all of it the
+    /// window shows, is not drawn; under one see-through or smaller, it is.
+    #[test]
+    fn a_part_under_an_opaque_one_is_not_drawn() {
+        let surface = smithay::reexports::wayland_server::backend::ObjectId::null();
+        let part = |at, size, opaque| Part { surface: surface.clone(), at, size, key: 1, opaque, uv: WHOLE };
+        let page = |opaque| part((0.0, 0.0), (100.0, 80.0), opaque);
+        assert_eq!(hidden(&[page(true), page(true)], None), [true, false]);
+        assert_eq!(hidden(&[page(true), page(false)], None), [false, false]);
+        assert_eq!(hidden(&[page(true), part((0.0, 10.0), (100.0, 70.0), true)], None), [false, false]);
+        // Its shadow is past the window's edges, where nothing is shown.
+        let shadowed = part((-20.0, -20.0), (140.0, 120.0), false);
+        assert_eq!(hidden(&[shadowed.clone(), page(true)], Some((100.0, 80.0))), [true, false]);
+        assert_eq!(hidden(&[shadowed, page(true)], None), [false, false]);
+    }
+
+    /// What a client says changed, in its buffer's pixels: said of the
+    /// buffer, of the surface at its scale or stretched by a viewport, past
+    /// the edges; unsaid, or of a turned buffer, not known.
+    #[test]
+    fn what_changed_is_told_in_the_buffers_pixels() {
+        let surface = |x, y, w, h| Damage::Surface(Rectangle::new((x, y).into(), (w, h).into()));
+        let buffer = |x, y, w, h| Damage::Buffer(Rectangle::new((x, y).into(), (w, h).into()));
+        let whole = ([0.0, 0.0, 100.0, 50.0], None);
+        assert_eq!(changed(&[buffer(10, 5, 20, 8)], [200, 100], 2, true, whole), Some(vec![[10, 5, 20, 8]]));
+        assert_eq!(changed(&[surface(10, 5, 20, 8)], [200, 100], 2, true, whole), Some(vec![[20, 10, 40, 16]]));
+        // Shown at two thirds of its pixels, as a fractional scale does.
+        let stretched = ([0.0, 0.0, 300.0, 150.0], Some((200, 100)));
+        assert_eq!(changed(&[surface(1, 1, 3, 2)], [300, 150], 1, true, stretched), Some(vec![[1, 1, 5, 4]]));
+        // The half on the right of it alone.
+        let cut = ([150.0, 0.0, 150.0, 150.0], Some((150, 150)));
+        assert_eq!(changed(&[surface(0, 0, 10, 10)], [300, 150], 1, true, cut), Some(vec![[150, 0, 10, 10]]));
+        // EGL and Vulkan say "all" with the largest number there is.
+        assert_eq!(changed(&[surface(0, 0, i32::MAX, i32::MAX)], [200, 100], 1, true, whole), Some(vec![[0, 0, 200, 100]]));
+        assert_eq!(changed(&[buffer(500, 0, 10, 10)], [200, 100], 1, true, whole), Some(Vec::new()));
+        assert_eq!(changed(&[], [200, 100], 1, true, whole), None);
+        assert_eq!(changed(&[buffer(10, 5, 20, 8)], [200, 100], 1, false, whole), None);
+    }
 
     /// Only Steam's turn (opaque content, then its window clear) and the
     /// commits of a window already blank are read back.

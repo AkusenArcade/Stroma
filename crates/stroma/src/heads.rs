@@ -147,6 +147,11 @@ pub struct Head {
     pub arrival: crate::arrival::Arrival,
     /// Frames drawn on it.
     pub frames: u64,
+    /// When its last was.
+    pub drawn_at: Option<std::time::Instant>,
+    /// Its shell began to draw on it while it rested: its frame waits until
+    /// then for the shell's other surfaces (crate::app::GATHER).
+    pub gather: Option<std::time::Instant>,
     /// The presentation feedback of what its last frame drew, told when
     /// that frame is on screen (crate::presentation).
     pub feedback: Option<smithay::desktop::utils::OutputPresentationFeedback>,
@@ -174,6 +179,13 @@ impl Head {
     /// (`turn`), at its mode.
     pub fn pixels(&self) -> (u32, u32) {
         turned(self.mode, self.transform)
+    }
+
+    /// Whether a refresh went by with no frame since its last: nothing is in
+    /// motion on it.
+    pub fn rested(&self, now: std::time::Instant) -> bool {
+        let refresh = std::time::Duration::from_secs_f64(1000.0 / f64::from(self.refresh.max(1000)));
+        self.drawn_at.is_none_or(|d| now.saturating_duration_since(d) > refresh.mul_f32(1.5))
     }
 
     /// How its frames are turned onto its panel (Genoma's `DrawList::turn`).
@@ -421,6 +433,8 @@ impl App {
             owed: false,
             arrival: Default::default(),
             frames: 0,
+            drawn_at: None,
+            gather: None,
             feedback: None,
             pace: Default::default(),
             shown: Vec::new(),

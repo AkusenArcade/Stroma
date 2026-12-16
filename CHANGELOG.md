@@ -10,6 +10,14 @@ marked **Breaking** with what to change.
 - **A monitor in HDR or with a colour profile costs the graphics card less.**
   Its colours are converted only where the picture changed, not over the
   whole screen at every frame.
+- **A window that changes in one place is drawn again in that place.** A
+  counter in a terminal, a cursor that blinks, a spinner in a page: the
+  whole window was drawn again for it, and the glass behind it blurred
+  again. On our test bench, 24.2% of the graphics card before, 5.7% now. A
+  surface of a window that lies whole under an opaque one is not drawn.
+- The small movements of the shell on a monitor at rest are drawn together,
+  in one frame rather than one each. Windows, the pointer and everything
+  moved by hand wait for nothing and keep the monitor's full rate.
 - The graphics card's memory held by a monitor's old frames is given back
   when the monitors are powered on again: each time left some of it taken
   until the session ended.
@@ -30,6 +38,8 @@ marked **Breaking** with what to change.
 - A window that keeps drawing (a page that animates, a video) redraws the
   monitor it is on and no other: every monitor followed it at its full
   rate. A floating window drawn again at the size it has moves nothing.
+- The memory Stroma holds no longer grows with every frame a program draws:
+  the list of what each had changed was never emptied.
 
 ## 0.1.0-beta.10 — 2026-12-16
 

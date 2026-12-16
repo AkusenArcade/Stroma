@@ -78,7 +78,10 @@
 //!
 //! It says on stdout what happened, a line each: `configured W H` at each
 //! configure, `animated N` when its animation ends (frames drawn in it),
-//! `closed` when asked to close, after which it ends.
+//! `closed` when asked to close, after which it ends. With `--beat MS` its
+//! animation draws at the wall clock's multiples of MS, not at every
+//! refresh: two clients of one beat draw at the same time, or `--behind US`
+//! one after the other.
 
 use std::time::{Duration, Instant};
 
@@ -380,6 +383,10 @@ struct Client {
     /// the frames drawn in it.
     animate_for: Option<Duration>,
     animate: Option<Instant>,
+    /// The beat its animation keeps (`--beat`), instead of every refresh.
+    beat: Option<Duration>,
+    /// How long after it (`--behind`).
+    behind: Duration,
     animated: u64,
     /// `--input-later`: no input region while animating, the whole surface
     /// after (Bioma's input surfaces grow so to find the pointer).
@@ -1014,6 +1021,8 @@ fn main() {
         colour,
         animate_for: animate,
         animate: None,
+        beat: value("--beat").and_then(|v| v.parse().ok()).map(Duration::from_millis),
+        behind: Duration::from_micros(value("--behind").and_then(|v| v.parse().ok()).unwrap_or(0)),
         animated: 0,
         input_later: args.iter().any(|a| a == "--input-later"),
         remap: args.iter().any(|a| a == "--remap"),
@@ -1312,6 +1321,12 @@ impl CompositorHandler for Client {
                 surface.commit();
             }
             return;
+        }
+        // Drawn when the clock on the wall says, as everything else that
+        // keeps the same beat.
+        if let Some(beat) = self.beat {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            std::thread::sleep(Duration::from_nanos((beat.as_nanos() - t % beat.as_nanos()) as u64) + self.behind);
         }
         self.animated += 1;
         self.draw(qh);
