@@ -1164,9 +1164,10 @@ The candidate killer feature.
   others beside), go to a room together, and a column resized resizes the
   others by as much, one step to undo. His notes of 2026-12-14 redrew it:
   the windows of a tissue side by side are held in one tray, as a Bioma
-  tissue holds its cells: Bioma's tissue fill (`--tissue`: the background a
-  step toward the primary, at 0.5, not blurred), the windows drawn in from
-  their places by the margin (Bioma's tissue padding, 2) and twice that
+  tissue holds its cells: its fill the theme's primary, at Bioma's tissue
+  opacity, not blurred (Bioma's own `--tissue`, the background a step
+  lighter, was lost on the wallpaper: Akusen 2026-12-16), the windows
+  drawn in from their places by the margin (Bioma's tissue padding, 2) and twice that
   apart, its corners concentric with theirs (stroma-space `in_tissues`,
   stroma `tissues`). Bound, the tray spreads from the run's middle line
   (fusing); unbound, it draws back to it and is gone (mitosis). They go as

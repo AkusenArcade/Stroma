@@ -1,6 +1,6 @@
 //! Tissues of windows drawn (plan, phase 9; the model is stroma-space's
 //! `tissues`): the windows of a tissue side by side held in one tray, as a
-//! Bioma tissue holds its cells (Akusen 2026-12-14): its fill, not blurred,
+//! Bioma tissue holds its cells (Akusen 2026-12-14): the primary, not blurred,
 //! the windows drawn in from their places by the margin (stroma-space's
 //! `in_tissues`), its corners concentric with theirs. Bound, the tray
 //! spreads from the middle of the run out under them, as cells fuse;
@@ -17,10 +17,6 @@ use stroma_space::{Point, Rect, WindowId};
 
 use crate::app::{App, col, lasting, num};
 
-/// How far the tray's fill goes from the theme's background toward its
-/// primary: Bioma's tissue is its background a step lighter (`--tissue`,
-/// rgba(29, 36, 24) on #12160f).
-const TINT: f32 = 0.07;
 /// The tray's fill opacity, until the shell says its own (`tissue_look`):
 /// Bioma's `tissue.opacity`.
 const OPACITY: f32 = 0.5;
@@ -111,7 +107,9 @@ impl App {
             wanted.push((run[0], run, [origin.0 + (r.x - view.x) as f32, origin.1 + (r.y - view.y) as f32, r.w as f32, r.h as f32]));
         }
         let look = self.look;
-        let mut fill: [f32; 4] = std::array::from_fn(|i| look.ring[i] + (look.tint[i] - look.ring[i]) * TINT);
+        // The theme's primary: the background a step lighter, as Bioma's own
+        // tissue, was lost on the wallpaper (Akusen 2026-12-16).
+        let mut fill = look.tint;
         fill[3] = self.tissues.opacity.unwrap_or(OPACITY);
         let radius = look.radius + margin as f32;
         let fuse = Some(self.motion.moving);

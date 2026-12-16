@@ -11,6 +11,9 @@ marked **Breaking** with what to change.
   `apps`, a list of patterns on the app-id) bind into a tissue when two of
   them or more are in one scrolling room, side by side in the order written.
   Unbound by hand they stay apart until one is closed and opened again.
+- The tray behind a tissue's windows is the theme's primary, at the shell's
+  tissue opacity: it was nearly the background's colour, lost on the
+  wallpaper.
 - In the overview the window under the pointer has the focus, whatever room
   it is in: a key that closes it, or does anything else to it, no longer
   goes to a window of the room shown. With `focus-follows-mouse` off the
