@@ -382,6 +382,12 @@ impl SeatHandler for App {
     fn cursor_image(&mut self, _: &Seat<App>, image: pointer::CursorImageStatus) {
         self.set_cursor(image);
     }
+    // Caps, Num and Scroll Lock changed: the keyboards' lights with them.
+    fn led_state_changed(&mut self, _: &Seat<App>, leds: smithay::input::keyboard::LedState) {
+        if let crate::backend::Backend::Tty(t) = &mut self.backend {
+            t.set_leds(leds);
+        }
+    }
 }
 
 // A Wayland client's clipboard or primary selection offered to X11 too,

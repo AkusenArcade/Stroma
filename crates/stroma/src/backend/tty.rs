@@ -1561,6 +1561,22 @@ impl Tty {
             set_up(d, c);
         }
     }
+
+    /// Every keyboard's lights (Caps, Num and Scroll Lock) as the keymap
+    /// says: libinput lights them only when told, and Caps Lock worked
+    /// with its light off (Akusen 2026-12-17).
+    pub fn set_leds(&mut self, leds: smithay::input::keyboard::LedState) {
+        for d in &mut self.devices {
+            light(d, leds);
+        }
+    }
+}
+
+/// A keyboard's lights as the keymap says; nothing on other devices.
+fn light(d: &mut input::Device, leds: smithay::input::keyboard::LedState) {
+    if d.has_capability(input::DeviceCapability::Keyboard) {
+        d.led_update(leds.into());
+    }
 }
 
 /// A touch slot as a number: libinput's, or 0 for a device without slots.
@@ -1596,6 +1612,10 @@ impl App {
             }
             InputEvent::DeviceAdded { mut device } => {
                 set_up(&mut device, &self.config.config().input);
+                // A keyboard plugged in lit as the others are.
+                if let Some(k) = self.server.seat.get_keyboard() {
+                    light(&mut device, k.led_state());
+                }
                 if let Backend::Tty(t) = &mut self.backend {
                     t.devices.push(device);
                 }
