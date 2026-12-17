@@ -7,6 +7,9 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A tissue is resized by hand as one window**: taken by its outer edge,
+  it grows or shrinks with the pointer, its windows in proportion. The
+  edge between two of its windows still resizes the one taken.
 - **Tabs show their program's icon**, before the title, quieter on the
   tabs not shown. **The strip shows in the overview too**, over its
   window, and a click on a tab there shows that window and leaves onto

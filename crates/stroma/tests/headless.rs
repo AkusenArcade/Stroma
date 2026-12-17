@@ -6947,6 +6947,48 @@ fn a_tissue_holds_its_windows_in_a_tray() {
     assert_eq!((pa[1], pa[3]), (pb[1], pb[3]), "whole again");
 }
 
+/// A tissue taken by its outer edge is resized as one window: its edge
+/// where the pointer goes, its windows in proportion. The edge between
+/// two of them resizes the one taken.
+#[test]
+fn a_tissue_is_resized_by_hand_at_its_outer_edge_as_one() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start_config("[layout]\ncolumn = 0.3\n");
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(a));
+    s.act(Action::ToggleSelected);
+    s.act(Action::FocusWindow(b));
+    s.act(Action::ToggleSelected);
+    s.act(Action::ToggleTissue);
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let drag = |s: &Stroma, from: (f64, f64), by: f64| {
+        s.input(Input::Motion { x: from.0, y: from.1 });
+        s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+        for i in 1..=10 {
+            s.input(Input::Motion { x: from.0 + by * f64::from(i) / 10.0, y: from.1 });
+        }
+        s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+        std::thread::sleep(Duration::from_millis(400));
+        s.settle();
+    };
+    let (pa, pb) = (s.place(a), s.place(b));
+    let (left, right) = if pa[0] < pb[0] { (a, b) } else { (b, a) };
+    let (pl, pr) = (s.place(left), s.place(right));
+    // The outer edge: the right one's, 80 further.
+    drag(&s, (pr[0] + pr[2] + 3.0, pr[1] + pr[3] / 2.0), 80.0);
+    let (ql, qr) = (s.place(left), s.place(right));
+    let grown = (ql[2] + qr[2]) - (pl[2] + pr[2]);
+    assert!((grown - 80.0).abs() < 12.0, "the tissue 80 wider: {pl:?} {pr:?} → {ql:?} {qr:?}; {}", s.log());
+    assert!(ql[2] > pl[2] + 20.0 && qr[2] > pr[2] + 20.0, "both wider, in proportion: {pl:?} {pr:?} → {ql:?} {qr:?}");
+    // The edge between them: the left one alone, 50 narrower.
+    drag(&s, (ql[0] + ql[2] + 2.0, ql[1] + ql[3] / 2.0), -50.0);
+    let (rl, rr) = (s.place(left), s.place(right));
+    assert!((rl[2] - (ql[2] - 50.0)).abs() < 12.0, "the left one narrower: {ql:?} → {rl:?}");
+    assert!((rr[2] - qr[2]).abs() < 2.0, "the right one as it was: {qr:?} → {rr:?}");
+}
+
 /// A tissue's window moved by hand takes the tissue with it: the others
 /// follow the pointer with it, not left in their places, and all land
 /// together, in their order (Akusen 2026-12-14).

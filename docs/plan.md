@@ -1182,9 +1182,11 @@ The candidate killer feature.
   (the room's snapshot). Sent to another room, a tissue lands in the order
   it lay and keeps its widths, the focus on the window that had it (his
   note 2026-12-14: its windows came in another order). A window closed leaves its tissue; one of one is
-  none. Not yet: Bioma's own tissue padding and opacity sent to Stroma
-  (today Stroma's defaults are Bioma's).
-  Not yet: a tissue resized by hand at its outer edge as one.
+  none. The shell's own tissue padding and opacity reach Stroma
+  (stroma-scene-v1 `tissue_look`). Progress (2026-12-17): a tissue taken
+  by its outer edge is resized by hand as one window, its edge at the
+  pointer and its windows in proportion; the edge between two of them
+  resizes the one taken.
   Progress (2026-12-15): **declared tissues** (`[[tissue]]`, a name and an
   ordered list of app-id patterns; Akusen 2026-12-15): the windows of two
   of its programs or more in one scrolling room bind by themselves, as one

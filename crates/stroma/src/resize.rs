@@ -68,6 +68,10 @@ pub struct Resizing {
     /// In a dwindle zone, the cuts under the edges taken: moved with the
     /// pointer, each along its own way.
     cuts: Vec<stroma_space::dwindle::Cut>,
+    /// Taken by its tissue's outer edge: the tissue's windows in its zone
+    /// and their lengths along the axis then, resized as one window, in
+    /// proportion (docs/plan.md, tissues). Empty otherwise.
+    tissue: Vec<(WindowId, f64)>,
 }
 
 impl App {
@@ -120,6 +124,48 @@ impl App {
             }
         }
         None
+    }
+
+    /// A tissue's windows in `w`'s zone, with their lengths along its axis,
+    /// when the edge taken is the tissue's own outer one along that axis:
+    /// the first window's start, or the last's end. Nothing otherwise (an
+    /// edge between two of its windows resizes the one taken).
+    fn outer_edge_of_tissue(&self, w: WindowId, e: Edges, axis: Axis) -> Vec<(WindowId, f64)> {
+        let Some(members) = self.space.tissue_of(w) else { return Vec::new() };
+        let zone = self.space.place(w).map(|p| (p.room, p.zone));
+        let placed = self.space.arrange();
+        let mut along: Vec<(WindowId, f64, f64)> = members
+            .iter()
+            .filter(|m| self.space.place(**m).map(|p| (p.room, p.zone)) == zone)
+            .filter_map(|m| {
+                let r = placed.iter().find(|p| p.window == *m)?.rect;
+                Some(if axis == Axis::Horizontal { (*m, r.x, r.w) } else { (*m, r.y, r.h) })
+            })
+            .collect();
+        if along.len() < 2 {
+            return Vec::new();
+        }
+        along.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (start, end) = if axis == Axis::Horizontal { (e.left, e.right) } else { (e.top, e.bottom) };
+        let outer = (start && along.first().is_some_and(|f| f.0 == w)) || (end && along.last().is_some_and(|l| l.0 == w));
+        if !outer {
+            return Vec::new();
+        }
+        // One length a column: a window stacked under another of the
+        // tissue's shares its column's width.
+        let mut seen = Vec::new();
+        along
+            .into_iter()
+            .filter(|(m, _, _)| {
+                let head = self.space.column_of(*m).first().copied();
+                if seen.contains(&head) {
+                    return false;
+                }
+                seen.push(head);
+                true
+            })
+            .map(|(m, _, l)| (m, l))
+            .collect()
     }
 
     /// Of a tiled window's edges, those that resize it: along its zone's
@@ -194,9 +240,10 @@ impl App {
                 }
             }
         }
+        let tissue = if floating { Vec::new() } else { self.outer_edge_of_tissue(w, edges, axis) };
         self.space.focus(w);
         self.focus_keyboard();
-        self.resizing = Some(Resizing { window: w, edges, from: (x, y), rect, floating, axis, length, column, cuts });
+        self.resizing = Some(Resizing { window: w, edges, from: (x, y), rect, floating, axis, length, column, cuts, tissue });
         self.cursor.forced = Some(edges.cursor());
         self.layers_dirty = true;
         self.backend.redraw();
@@ -261,7 +308,17 @@ impl App {
                 Axis::Vertical => (if e.top { -along } else if e.bottom { along } else { 0.0 }, if e.left { -across } else if e.right { across } else { 0.0 }),
             };
             let start = if r.axis == Axis::Horizontal { rect.w } else { rect.h };
-            if grow_along != 0.0 {
+            if grow_along != 0.0 && !r.tissue.is_empty() {
+                // The tissue as one: its outer edge where the pointer is,
+                // each of its windows its share of the length.
+                let tissue = r.tissue.clone();
+                let sum: f64 = tissue.iter().map(|(_, l)| l).sum();
+                let least = LEAST * tissue.len() as f64;
+                let f = (sum + grow_along).max(least) / sum.max(1.0);
+                for (m, len) in tissue {
+                    self.space.set_window_width(m, (len * f + gap) / (r.length - gap).max(1.0));
+                }
+            } else if grow_along != 0.0 {
                 // A column `len` long is `width` of the zone: len = width ·
                 // (length − gap) − gap.
                 let len = (start + grow_along).max(LEAST);
