@@ -5,6 +5,16 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.16 — 2026-12-17
+
+- **The keyboard's lights follow Caps Lock, Num Lock and Scroll Lock**:
+  the keys worked, their lights stayed off. A keyboard plugged in later
+  is lit as the others are.
+- **In the overview, a file held over a window fills it with the theme's
+  primary**, a translucent wash growing from where the pointer stopped to
+  the window's outline as the second passes, in place of the lit ring:
+  easier to see over what the window shows.
+
 ## 0.1.0-beta.15 — 2026-12-17
 
 - **Escape cancels a drag of data**: a file dragged from a window is let

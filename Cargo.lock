@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "stroma"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "async-channel",
  "calloop",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-config"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "regex",
  "serde",
@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-ipc"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-space"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 
 [[package]]
 name = "svgtypes"
