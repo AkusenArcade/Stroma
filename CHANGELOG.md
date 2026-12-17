@@ -5,6 +5,31 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.13 — 2026-12-17
+
+- **A Windows program's dialog under Wine takes the keys and the clicks, and
+  stays over its window.** Wine (10 and later) ignored Stroma's request to
+  give a dialog the focus while another of its windows was in front, so the
+  dialog seemed dead. And a dialog that names no window of its own went under
+  the window waiting on it as soon as the pointer crossed that window. Now the
+  focus request carries X's time; a window disabled behind its dialog leaves
+  the keys there, and the dialog stays over it; a program's request to make
+  one of its windows the active one is granted.
+- **What a program draws in a part of its window of its own takes the
+  pointer there.** Chrome's download bubble, its address bar's suggestions:
+  shown, but every hover and click went to the page under them. The pointer
+  over a window now reaches the topmost of its surfaces that takes input
+  there.
+- **An X11 program that draws its own shadow fills its tile.** OnlyOffice
+  left an empty margin all around inside its place: the shadow it says it
+  draws (`_GTK_FRAME_EXTENTS`) now lies outside the tile, as on GNOME and
+  KDE, and the window is its tile exactly when it draws none.
+- **X11 games fill a scaled monitor.** At a fractional scale (1.25) X11
+  saw each monitor at its size in the old scale, so a full-screen game
+  (Rogue Trader under Proton) drew its picture in four fifths of the
+  screen, at the top left. X11 is now told the monitors again whenever
+  its scale changes, at startup too.
+
 ## 0.1.0-beta.12 — 2026-12-16
 
 - **The pointer is there even when its theme is not.** With a cursor theme
