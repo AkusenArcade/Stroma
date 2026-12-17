@@ -162,7 +162,21 @@ fn cursor_path() {
 }
 
 fn run(o: Options) -> Result<(), String> {
-    let (config, problem) = stroma_config::Keeper::open(o.config.unwrap_or_else(stroma_config::default_path));
+    // None where it is looked for: the default one written, the person's
+    // from then on. A file named on the command line is never written.
+    let path = match o.config {
+        Some(p) => p,
+        None => {
+            let p = stroma_config::default_path();
+            match stroma_config::write_default(&p) {
+                Ok(true) => log::info!("config: none, the default written to {}", p.display()),
+                Ok(false) => {}
+                Err(e) => log::warn!("config: the default not written: {e}"),
+            }
+            p
+        }
+    };
+    let (config, problem) = stroma_config::Keeper::open(path);
     if let Some(p) = problem {
         log::error!("config: {p}; the defaults instead");
     }

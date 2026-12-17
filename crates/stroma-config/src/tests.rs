@@ -339,7 +339,7 @@ fn super_and_mod_are_one_key_when_a_file_takes_it() {
     let main = d.0.join("config.toml");
     edit::write_included(&main, "bioma-binds.toml", "[keybinds]\n\"Super+T\" = \"spawn bioma-terminal\"\n").unwrap();
     let text = std::fs::read_to_string(&main).unwrap();
-    assert!(!text.contains("keybinds"), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("[keybinds]")), "{text}");
     let c = load(&main).unwrap().config;
     let t: Vec<_> = c.keybinds.iter().filter(|b| b.chord.key == "T").collect();
     assert_eq!(t.len(), 1, "{t:?}");
@@ -465,4 +465,45 @@ fn tissues_are_joined_by_name_and_checked() {
     assert!(crate::load(&main).unwrap_err().contains("tissue Code: app"));
     let main = d.write("config.toml", "[[tissue]]\napps = [\"a\"]\n");
     assert!(crate::load(&main).unwrap_err().contains("without a name"));
+}
+
+#[test]
+fn the_default_configuration_reads_and_floats_a_browsers_sign_in() {
+    let d = Dir::new("default");
+    let p = d.0.join("stroma/config.toml");
+    assert!(write_default(&p).unwrap(), "written where there was none");
+    let c = load(&p).unwrap().config;
+    assert_eq!(c.layout, Layout::default(), "only shown, not set");
+    let floating = |app: &str, title: &str| c.rules.iter().rev().filter(|r| r.matches(app, title, false)).find_map(|r| r.floating);
+    for (app, title) in [
+        ("zen", "Sign in - Google Accounts — Zen Browser"),
+        ("firefox", "Accedi - Account Google — Mozilla Firefox"),
+        ("google-chrome", "Log in to your PayPal account - Google Chrome"),
+        ("chromium", "Authorize application"),
+    ] {
+        assert_eq!(floating(app, title), Some(true), "{app}: {title}");
+    }
+    assert_eq!(floating("zen", "News — Zen Browser"), None);
+    assert_eq!(floating("org.gnome.Nautilus", "Sign in"), None, "a browser's only");
+    // Its settings shown read too, taken out of their comments.
+    let shown: String = DEFAULT_CONFIG.lines().map(|l| l.strip_prefix("# ").filter(|l| l.starts_with('[') || l.contains(" = ")).unwrap_or(l)).collect::<Vec<_>>().join("\n");
+    let p2 = d.write("shown.toml", &shown);
+    let c2 = load(&p2).unwrap().config;
+    assert_eq!((c2.layout.gap, c2.window.opacity_unfocused), (12.0, 0.75));
+    // Never over a file that is there.
+    std::fs::write(&p, "[layout]\ngap = 4\n").unwrap();
+    assert!(!write_default(&p).unwrap());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "[layout]\ngap = 4\n");
+}
+
+#[test]
+fn a_file_of_biomas_written_before_any_start_comes_with_the_default() {
+    let d = Dir::new("before");
+    let main = d.0.join("config.toml");
+    edit::write_included(&main, "bioma-settings.toml", "[layout]\ngap = 20\n").unwrap();
+    let text = std::fs::read_to_string(&main).unwrap();
+    assert!(text.contains("include = [\"bioma-settings.toml\"]") && text.contains("floating = true"), "{text}");
+    let c = load(&main).unwrap().config;
+    assert_eq!(c.layout.gap, 20.0);
+    assert_eq!(c.rules.len(), 1);
 }

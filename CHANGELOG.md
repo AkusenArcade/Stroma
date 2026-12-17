@@ -7,16 +7,22 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
-- **A browser's sign-in window can float.** A window a page opens (signing in
+- **A first start writes a configuration**, as niri and Hyprland do: where
+  `~/.config/stroma/config.toml` is missing, Stroma writes one, with a few
+  settings shown in comments and the rule below. Bioma's install, run
+  before Stroma's first start, starts from the same file. A file that is
+  there is never touched.
+- **A browser's sign-in window floats.** A window a page opens (signing in
   with Google, paying with PayPal) is named by the browser like any other
   window and takes its page's title only once it has shown, so a rule on
   that title never found it. A rule's `floating` and `size` now also take a
   window by a title it is given in its first seconds, while another window
-  of its program is open. For example:
+  of its program is open. The configuration a first start writes has the
+  rule; a configuration written before, add it:
 
   ```toml
   [[rule]]
-  app-id = "^(zen|firefox|chromium|google-chrome|brave-browser)$"
+  app-id = "^(zen|zen-browser|firefox|firefox-esr|librewolf|floorp|chromium|chromium-browser|google-chrome|brave-browser|vivaldi-stable|microsoft-edge|app\\.zen_browser\\.zen|org\\.mozilla\\.firefox|io\\.gitlab\\.librewolf-community|org\\.chromium\\.Chromium|com\\.google\\.Chrome|com\\.brave\\.Browser)$"
   title = "(?i)(sign ?in|log ?in|accedi|paypal|authori[sz]e)"
   floating = true
   size = [560, 720]

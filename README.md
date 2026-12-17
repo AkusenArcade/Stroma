@@ -84,7 +84,9 @@ The whole way from niri, keeping it as the way back, is in
 
 One TOML file, `~/.config/stroma/config.toml`, which may `include` others;
 a running Stroma reads it again when it is saved, and refuses a file it
-cannot read, keeping the last good one.
+cannot read, keeping the last good one. Where there is none, the first start
+writes one (`crates/stroma-config/src/default-config.toml`): a few settings
+shown in comments, and a rule floating a browser's sign-in windows.
 
 ```sh
 stroma config check          # is the configuration readable?

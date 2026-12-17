@@ -1265,6 +1265,23 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Ctrl+Shift+MouseMiddle" = "toggle-zoom"
 "#;
 
+/// The configuration a first start writes where there is none (as niri
+/// and Hyprland do): a few settings shown, and the rules every Stroma
+/// starts with, a browser's sign-in windows floating.
+pub const DEFAULT_CONFIG: &str = include_str!("default-config.toml");
+
+/// `DEFAULT_CONFIG` written at `path` if nothing is there: whether it was.
+pub fn write_default(path: &Path) -> Result<bool, String> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, DEFAULT_CONFIG).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
+}
+
 /// The file Stroma reads, unless told another.
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")

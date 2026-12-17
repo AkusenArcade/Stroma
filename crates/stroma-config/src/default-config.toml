@@ -1,0 +1,38 @@
+# Stroma's configuration, written at its first start, when there was none.
+# It is yours: Stroma changes it only when asked (`stroma config`, Bioma's
+# Settings). A running Stroma reads it again whenever it is saved; what it
+# leaves out keeps Stroma's default, and `stroma config get <key>` says the
+# value in use (layout.gap, rule, …).
+
+# Files read before this one: what this file says wins over theirs. Bioma's
+# Settings write files of their own beside it and name them here.
+include = []
+
+# Some settings, at their defaults (take the # away to change one):
+#
+# [layout]
+# gap = 12.0       # between windows and around them, logical units
+# column = 0.5     # a new column's width, as a share of the screen
+#
+# [input.keyboard]
+# layout = "us"    # xkb layouts, comma-separated: "us,it"
+#
+# [window]
+# opacity-focused = 0.95
+# opacity-unfocused = 0.75
+#
+# [keybinds]
+# "Mod+Return" = "spawn foot"
+#
+# A rule gives a program's windows (`app-id`), or those of some title
+# (`title`), both regular expressions, a place of their own: `floating`,
+# `size`, `room`, `monitor`, `width`, `opacity`, `fullscreen`, `group`.
+# The last rule that says a thing wins it.
+
+# A browser's window a page opens to sign in or to pay (Google, PayPal, an
+# app asking leave): floating, at a sign-in page's size, over the browser.
+[[rule]]
+app-id = "^(zen|zen-browser|firefox|firefox-esr|librewolf|floorp|chromium|chromium-browser|google-chrome|brave-browser|vivaldi-stable|microsoft-edge|app\\.zen_browser\\.zen|org\\.mozilla\\.firefox|io\\.gitlab\\.librewolf-community|org\\.chromium\\.Chromium|com\\.google\\.Chrome|com\\.brave\\.Browser)$"
+title = "(?i)(sign ?in|log ?in|accedi|paypal|authori[sz]e)"
+floating = true
+size = [560, 720]

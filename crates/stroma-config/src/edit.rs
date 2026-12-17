@@ -22,12 +22,6 @@ use toml_edit::{Array, DocumentMut, Item, Key, Table, TableLike, Value};
 use crate::{Chord, DEFAULT_KEYBINDS, LISTS, UNBOUND, load_with, same_chord};
 
 /// What a file starts with when a change is the first thing written in it.
-const MAIN_HEAD: &str = "\
-# Stroma's configuration. What this file says wins over the files it
-# includes; Bioma's Settings write files of their own beside it, and
-# include them here.
-";
-
 /// The texts a change would leave, by path, laid over what the disk has.
 struct Pending {
     main: PathBuf,
@@ -361,7 +355,9 @@ fn change_own(main: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
 
 /// The main file, as it is or as it starts.
 fn main_doc(p: &Pending) -> Result<DocumentMut, String> {
-    Ok(p.doc(&p.main)?.unwrap_or_else(|| format!("{MAIN_HEAD}\ninclude = []\n").parse().expect("the head is TOML")))
+    // None yet (Bioma installed before Stroma's first start): the one a
+    // first start would write.
+    Ok(p.doc(&p.main)?.unwrap_or_else(|| crate::DEFAULT_CONFIG.parse().expect("the default configuration is TOML")))
 }
 
 /// The file of the configuration a bind is in, by its path, and that path.
