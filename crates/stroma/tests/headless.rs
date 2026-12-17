@@ -5783,6 +5783,29 @@ fn a_touchpads_scroll_is_fingers_that_lift() {
     c.wait_for("scroll stopped", Duration::from_secs(5));
 }
 
+/// The scroll factors (`[input.mouse]`, `[input.touchpad]`): a notch of
+/// the wheel half as far, its 120ths too, a fine wheel's carried over so
+/// none is lost; the fingers twice as far (a user's mouse scrolled too
+/// fast, 2026-12-17).
+#[test]
+fn the_scroll_factor_scales_wheel_and_fingers() {
+    let mut s = Stroma::start_config("[input.mouse]\nscroll-factor = 0.5\n\n[input.touchpad]\nscroll-factor = 2.0\n");
+    let c = s.client(&[]);
+    s.settle();
+    s.input(Input::Motion { x: 960.0, y: 540.0 });
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    c.wait_for("scrolled 7.5 by a wheel in 120ths 60", Duration::from_secs(5));
+    // A fine wheel's 30ths of a notch: 15 120ths each, 7 then 8.
+    s.input(Input::Axis { dy: 3.75, steps: 30 });
+    c.wait_for("scrolled 1.875 by a wheel in 120ths 15", Duration::from_secs(5));
+    s.input(Input::Axis { dy: 1.875, steps: 15 });
+    c.wait_for("scrolled 0.9375 by a wheel in 120ths 7", Duration::from_secs(5));
+    s.input(Input::Axis { dy: 1.875, steps: 15 });
+    c.wait_for("scrolled 0.9375 by a wheel in 120ths 8", Duration::from_secs(5));
+    s.input(Input::Scroll { dx: None, dy: Some(12.0) });
+    c.wait_for("scrolled 24 by fingers", Duration::from_secs(5));
+}
+
 /// A tap of three fingers on a touchpad brings the scratchpad, and takes
 /// it away.
 #[test]

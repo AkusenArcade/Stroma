@@ -1673,7 +1673,9 @@ impl PointerHandler for Client {
                 && &e.surface == self.shell.wl_surface()
             {
                 let by = if *source == Some(wl_pointer::AxisSource::Finger) { "fingers" } else { "a wheel" };
-                println!("{} by {by}", if vertical.stop { "scroll stopped".to_owned() } else { format!("scrolled {}", vertical.absolute) });
+                // A wheel's 120ths after, where it sent any.
+                let notches = if vertical.value120 != 0 { format!(" in 120ths {}", vertical.value120) } else { String::new() };
+                println!("{} by {by}{notches}", if vertical.stop { "scroll stopped".to_owned() } else { format!("scrolled {}", vertical.absolute) });
             }
             if let PointerEventKind::Press { button: 0x111, .. } = e.kind
                 && !matches!(self.shell, Shell::Lock(..))

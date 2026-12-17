@@ -235,6 +235,9 @@ pub struct App {
     pub(crate) wheel: f64,
     /// The same for a bound horizontal scroll.
     pub(crate) tilt: f64,
+    /// The wheel's 120ths, vertical and horizontal, its scroll factor left
+    /// over: a fine wheel slowed down loses none of its steps.
+    v120_rest: (f64, f64),
     pub(crate) windows: HashMap<WindowId, Win>,
     next_window: WindowId,
     /// Where the pointer is in the layout of the heads.
@@ -529,6 +532,7 @@ impl App {
             select_press: None,
             wheel: 0.0,
             tilt: 0.0,
+            v120_rest: (0.0, 0.0),
             windows: HashMap::new(),
             next_window: 0,
             pointer: (0.0, 0.0),
@@ -2758,7 +2762,8 @@ impl App {
             if taken {
                 continue;
             }
-            f = if d == 0.0 { f.stop(axis) } else { f.value(axis, d) };
+            let k = self.config.config().input.touchpad.scroll_factor.unwrap_or(1.0).clamp(0.1, 10.0);
+            f = if d == 0.0 { f.stop(axis) } else { f.value(axis, d * k) };
             told = true;
         }
         if told && let Some(p) = self.server.seat.get_pointer() {
@@ -2809,10 +2814,37 @@ impl App {
         false
     }
 
+    /// The mouse's scroll factor (`[input.mouse] scroll-factor`), 1 unsaid.
+    fn wheel_factor(&self) -> f64 {
+        self.config.config().input.mouse.scroll_factor.unwrap_or(1.0).clamp(0.1, 10.0)
+    }
+
+    /// A wheel's scroll as programs are told it: its distance and its
+    /// 120ths by the scroll factor, what a 120th short carried to the next.
+    fn wheel_scaled(&mut self, d: f64, steps: i32, across: bool) -> (f64, i32) {
+        let k = self.wheel_factor();
+        if k == 1.0 {
+            return (d, steps);
+        }
+        let rest = if across { &mut self.v120_rest.0 } else { &mut self.v120_rest.1 };
+        if steps == 0 {
+            return (d * k, 0);
+        }
+        // Turned the other way: what was left belongs to the other way.
+        if rest.signum() != f64::from(steps).signum() {
+            *rest = 0.0;
+        }
+        *rest += f64::from(steps) * k;
+        let whole = rest.trunc();
+        *rest -= whole;
+        (d * k, whole as i32)
+    }
+
     pub fn pointer_axis(&mut self, dy: f64, steps: i32, time: u32) {
         if self.scroll_taken(dy, steps) {
             return;
         }
+        let (dy, steps) = self.wheel_scaled(dy, steps, false);
         if let Some(p) = self.server.seat.get_pointer() {
             let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Vertical, dy);
             if steps != 0 {
@@ -2830,6 +2862,7 @@ impl App {
         if self.scroll_taken_across(dx, steps) {
             return;
         }
+        let (dx, steps) = self.wheel_scaled(dx, steps, true);
         if let Some(p) = self.server.seat.get_pointer() {
             let mut f = AxisFrame::new(InputTime::from_millis(time)).source(AxisSource::Wheel).value(InputAxis::Horizontal, dx);
             if steps != 0 {

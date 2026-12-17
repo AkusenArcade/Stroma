@@ -742,6 +742,11 @@ pub struct Mouse {
     /// Both buttons pressed at once are the middle one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub middle_emulation: Option<bool>,
+    /// How far a notch of the wheel scrolls, against what it sends: 0.5
+    /// half as far, 2 twice (0.1 to 10). Binds on the wheel still take a
+    /// notch an action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_factor: Option<f64>,
 }
 
 /// A touchpad, as libinput drives it: a tap is a click and the content
@@ -761,11 +766,14 @@ pub struct Touchpad {
     pub click_method: Option<ClickMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left_handed: Option<bool>,
+    /// How far two fingers scroll, against how far they move (0.1 to 10).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_factor: Option<f64>,
 }
 
 impl Default for Touchpad {
     fn default() -> Touchpad {
-        Touchpad { tap: true, natural_scroll: true, disable_while_typing: true, accel_speed: None, accel_profile: None, click_method: None, left_handed: None }
+        Touchpad { tap: true, natural_scroll: true, disable_while_typing: true, accel_speed: None, accel_profile: None, click_method: None, left_handed: None, scroll_factor: None }
     }
 }
 
