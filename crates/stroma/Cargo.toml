@@ -30,6 +30,9 @@ zbus = "6"
 futures-channel = "0.3"
 async-channel = "2"
 pipewire = "0.10"
+# A client's ICC profile read (crate::colour_icc), as Genoma reads a
+# monitor's.
+moxcms = "0.8"
 # The test client's X11 window (`--x11`); Smithay's Xwayland uses the same.
 x11rb = "0.13"
 

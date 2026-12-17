@@ -2274,6 +2274,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "moxcms",
  "pipewire",
  "reis",
  "rustix 1.1.6",

@@ -7,6 +7,11 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A program's own ICC profile describes its pixels**
+  (`color-management-v1`): a photo in Display P3 or Adobe RGB is shown in
+  its colours. Profiles made of a matrix and an sRGB, gamma 2.2 or linear
+  curve are taken; others are refused, so the program draws in sRGB
+  itself, never shown wrong.
 - **Less GPU memory held after a program that animated has gone**: about
   70 MB less (Genoma's memory in small blocks), 7 MB less at rest.
 - **Programs learn what each SDR screen can show**: its panel's own

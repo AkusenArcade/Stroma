@@ -4955,6 +4955,29 @@ fn an_sdr_screen_tells_its_panels_primaries() {
     assert_eq!(target, "screen target 680000 320000 265000 690000 150000 60000 312700 329000", "{}", s.log());
 }
 
+/// A window whose pixels an ICC profile describes is drawn as they are:
+/// its Display P3 red shown redder on an sRGB screen than the same
+/// numbers untagged. A profile Stroma cannot show right is refused.
+#[test]
+fn a_clients_icc_profile_describes_its_pixels() {
+    let dir = std::env::temp_dir().join(format!("stroma-test-icc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (p3, pro) = (dir.join("p3.icc"), dir.join("prophoto.icc"));
+    std::fs::write(&p3, moxcms::ColorProfile::new_display_p3().encode().unwrap()).unwrap();
+    std::fs::write(&pro, moxcms::ColorProfile::new_pro_photo_rgb().encode().unwrap()).unwrap();
+    let mut s = Stroma::start();
+    let c = s.client(&["--colour", "c04040", "--icc", p3.to_str().unwrap()]);
+    c.wait_for("icc ready", Duration::from_secs(5));
+    s.settle();
+    let p = s.windows()[0].place;
+    let px = s.pixel(p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    assert!(px[0] > 0xc8 && px[1] < 0x3c, "P3's red shown redder than its numbers: {px:02x?}; {}", s.log());
+    let refused = s.client(&["--colour", "c04040", "--icc", pro.to_str().unwrap()]);
+    refused.wait_for("icc failed", Duration::from_secs(5));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_auto_hdr_monitor_follows_hdr_content_fullscreen() {
     CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nhdr = \"auto\"\nsdr-white = 300\n".into()));

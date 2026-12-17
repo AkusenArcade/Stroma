@@ -886,9 +886,12 @@ screen does without a tone-mapping pass of their own.
   Little CMS: curves within 0.1 of a step of 255, tables within 3. Not in
   HDR, and no direct scanout with one. Bioma's MONITORS page imports the
   file. The panel's primaries told to programs (2026-12-17): an SDR
-  screen's target is its EDID's chromaticity, where plausible. Not yet: a
-  client's own ICC descriptions (`color-management-v1`'s ICC creator is
-  refused).
+  screen's target is its EDID's chromaticity, where plausible. A
+  client's own ICC profile (`color-management-v1`'s ICC creator,
+  2026-12-17, `crate::colour_icc`): a matrix and one of the curves Stroma
+  decodes read into the parametric description of the same pixels
+  (primaries from the colorants taken back from D50); tables alone and
+  other curves (ProPhoto's 1.8, BT.709's) answered unsupported.
 
 ### 5. Bioma's look on windows — 3 weeks
 

@@ -4,9 +4,10 @@
 //! game finds HDR there; an SDR screen as sRGB, its panel's own primaries
 //! (its EDID's) as its target.
 //!
-//! Parametric descriptions only (no ICC), with the curves Stroma decodes:
-//! sRGB, gamma 2.2, PQ and extended linear (Windows' scRGB too); any
-//! primaries, named or not. Version 1: what Mesa's Vulkan HDR and mpv use.
+//! Parametric descriptions, with the curves Stroma decodes: sRGB, gamma
+//! 2.2, PQ and extended linear (Windows' scRGB too); any primaries, named
+//! or not. A client's ICC profile is read into the same where it is a
+//! matrix and one of those curves (`crate::colour_icc`). Version 1: what Mesa's Vulkan HDR and mpv use.
 //! A description in force on a surface goes with its buffers to Genoma,
 //! which decodes them into the screens' common space (`genoma_render::Colour`).
 
@@ -73,7 +74,7 @@ pub type Xy = [[f32; 2]; 4];
 pub const SRGB: Xy = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]];
 pub const BT2020: Xy = [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046], [0.3127, 0.3290]];
 
-fn named_primaries(p: Primaries) -> Option<Xy> {
+pub(crate) fn named_primaries(p: Primaries) -> Option<Xy> {
     Some(match p {
         Primaries::Srgb => SRGB,
         Primaries::Bt2020 => BT2020,
@@ -88,7 +89,7 @@ fn named_primaries(p: Primaries) -> Option<Xy> {
     })
 }
 
-const NAMED: [Primaries; 10] = [
+pub(crate) const NAMED: [Primaries; 10] = [
     Primaries::Srgb,
     Primaries::PalM,
     Primaries::Pal,
@@ -369,7 +370,7 @@ impl App {
 }
 
 /// A new image description object, ready (or failed when `desc` is None).
-fn describe(data: &mut DataInit<'_, App>, id: New<WpImageDescriptionV1>, desc: Option<Description>, info: bool, why: &str) {
+pub(crate) fn describe(data: &mut DataInit<'_, App>, id: New<WpImageDescriptionV1>, desc: Option<Description>, info: bool, why: &str) {
     let d = data.init(id, Described { desc, info });
     match desc {
         Some(_) => d.ready(IDENTITY.fetch_add(1, Ordering::Relaxed)),
@@ -381,7 +382,7 @@ impl GlobalDispatch<WpColorManagerV1, ()> for App {
     fn bind(_: &mut App, _: &DisplayHandle, _: &Client, resource: New<WpColorManagerV1>, _: &(), data: &mut DataInit<'_, App>) {
         let m = data.init(resource, ());
         m.supported_intent(RenderIntent::Perceptual);
-        for f in [Feature::Parametric, Feature::SetPrimaries, Feature::SetLuminances, Feature::SetMasteringDisplayPrimaries, Feature::ExtendedTargetVolume, Feature::WindowsScrgb] {
+        for f in [Feature::IccV2V4, Feature::Parametric, Feature::SetPrimaries, Feature::SetLuminances, Feature::SetMasteringDisplayPrimaries, Feature::ExtendedTargetVolume, Feature::WindowsScrgb] {
             m.supported_feature(f);
         }
         for t in [TransferFunction::Srgb, TransferFunction::ExtSrgb, TransferFunction::Gamma22, TransferFunction::St2084Pq, TransferFunction::ExtLinear] {
@@ -413,8 +414,8 @@ impl Dispatch<WpColorManagerV1, ()> for App {
                 let f = data.init(id, surface.clone());
                 app.colour.feedbacks.push((f, surface));
             }
-            Request::CreateIccCreator { .. } => {
-                manager.post_error(wp_color_manager_v1::Error::UnsupportedFeature, "ICC descriptions are not supported");
+            Request::CreateIccCreator { obj } => {
+                data.init(obj, crate::colour_icc::IccCreator::default());
             }
             Request::CreateParametricCreator { obj } => {
                 data.init(obj, Mutex::new(Params::default()));

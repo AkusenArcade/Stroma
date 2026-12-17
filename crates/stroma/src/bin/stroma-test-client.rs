@@ -7,7 +7,7 @@
 //!                      [--clear] [--blur] [--zone N] [--gamma R G B]
 //!                      [--point X Y] [--fixed W H] [--rooms [NAME]]
 //!                      [--ime TEXT] [--text] [--keys MODE] [--fullscreen]
-//!                      [--drag] [--wallpaper] [--pq] [--describe]
+//!                      [--drag] [--wallpaper] [--pq] [--icc FILE] [--describe]
 //!   stroma-test-client --x11 [--colour RRGGBB] [--override X Y]
 //!   stroma-test-client --consume NODE [FRAMES] [--dmabuf] [--save FILE.ppm]
 //!   stroma-test-client --displays [NAME on|off]…
@@ -238,6 +238,33 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
     ) {
         let smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event else { return };
         println!("preferred scale {}", f64::from(scale) / 120.0);
+    }
+}
+
+/// `--icc`: whether Stroma takes the profile.
+struct IccTold;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_v1::WpImageDescriptionV1, Client> for IccTold {
+    fn event(
+        &self,
+        client: &mut Client,
+        description: &smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_v1::WpImageDescriptionV1,
+        event: smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Client>,
+    ) {
+        use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::{wp_color_manager_v1::RenderIntent, wp_image_description_v1::Event};
+        match event {
+            Event::Ready { .. } | Event::Ready2 { .. } => {
+                if let Some(colour) = &client.pq {
+                    colour.set_image_description(description, RenderIntent::Perceptual);
+                    client.shell.wl_surface().commit();
+                }
+                println!("icc ready");
+            }
+            Event::Failed { msg, .. } => println!("icc failed {msg}"),
+            _ => {}
+        }
     }
 }
 
@@ -1234,6 +1261,19 @@ fn main() {
         let colour = manager.get_surface(client.shell.wl_surface(), &qh, Ignore);
         colour.set_image_description(&description, RenderIntent::Perceptual);
         client.pq = Some(colour);
+    }
+    if let Some(path) = value("--icc") {
+        // Its pixels said to be what an ICC profile says; told whether
+        // Stroma takes it (`icc ready`) or not (`icc failed`).
+        use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_manager_v1::WpColorManagerV1;
+        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_color_manager_v1");
+        let file = std::fs::File::open(&path).expect("--icc FILE");
+        let length = file.metadata().expect("its size").len() as u32;
+        let creator = manager.create_icc_creator(&qh, Ignore);
+        creator.set_icc_file(std::os::fd::AsFd::as_fd(&file), 0, length);
+        // Set on the surface once ready, as the protocol asks.
+        let _ = creator.create(&qh, IccTold);
+        client.pq = Some(manager.get_surface(client.shell.wl_surface(), &qh, Ignore));
     }
     if args.iter().any(|a| a == "--describe") && !matches!(client.shell, Shell::Lock(..)) {
         // What a terminal asks first: what its screen is, field by field.

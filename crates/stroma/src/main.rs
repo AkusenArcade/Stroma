@@ -24,6 +24,7 @@ mod keys_shown;
 mod cast;
 mod casting;
 mod colour;
+mod colour_icc;
 mod cursor;
 mod dividers;
 mod dnd;
