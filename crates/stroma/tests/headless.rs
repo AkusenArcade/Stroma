@@ -1896,15 +1896,29 @@ fn an_x11_window_drawn_before_it_is_known_is_seen() {
     }
 }
 
-/// On a head at scale 2, X11 works in its pixels: a window is told twice
-/// its size in the layout and drawn 1:1, a menu X11 puts at (700, 400)
-/// is at that pixel, and programs are told 192 dpi.
+/// On a head at scale 2, X11 works in its pixels: its screen is the head's
+/// pixels, a window is told twice its size in the layout and drawn 1:1, a
+/// menu X11 puts at (700, 400) is at that pixel, and programs are told 192
+/// dpi; at a new scale its screen is still the head's pixels. A game
+/// full-screen at 1.25 drew in four fifths of it, X11 told the head's
+/// size in the old scale (a user's report, 2026-12-17).
 #[test]
 fn x11_on_a_scaled_head_works_in_its_pixels() {
     const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
     CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nscale = 2\n".into()));
     let Some((mut s, display)) = Stroma::start_x11() else { return };
     assert!(s.log().contains("Xwayland: scale 2"), "{}", s.log());
+    let screen = || {
+        use x11rb::{connection::Connection as _, protocol::xproto::ConnectionExt as _};
+        let (c, n) = x11rb::rust_connection::RustConnection::connect(Some(&display)).expect("Xwayland's display");
+        let g = c.get_geometry(c.setup().roots[n].root).unwrap().reply().unwrap();
+        (g.width, g.height)
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    while screen() != (1920, 1080) {
+        assert!(Instant::now() < until, "X11's screen {:?}, not the head's pixels", screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let x = s.client_x11(&display, &["--colour", "c06040"]);
     x.wait_for("x11 mapped", Duration::from_secs(10));
     s.settle();
@@ -1931,6 +1945,14 @@ fn x11_on_a_scaled_head_works_in_its_pixels() {
         said.push(line);
     }
     assert!(said.iter().any(|l| l == "xsetting Xft/DPI=196608"), "{said:?}");
+    std::fs::write(s.dir.join("config.toml"), "[[monitor]]\nname = \"STROMA-1\"\nscale = 1.25\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("Xwayland: scale 1.25") {
+        assert!(Instant::now() < until, "never rescaled; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(screen(), (1920, 1080), "X11's screen at 1.25");
 }
 
 /// Text dragged from a Wayland window lands on an X11 window by XDND (a
@@ -2177,6 +2199,149 @@ fn the_active_x11_window_is_the_one_with_the_keys() {
     s.act(Action::FocusWindow(x11));
     s.settle();
     assert_eq!(active(), first, "the X11 window has the keys again");
+}
+
+/// Wine's dialog with no owner names no parent, and Wine disables the
+/// window it belongs to (its Motif hints then have no function to close
+/// it). Focusing that window, by a click or the pointer over it, leaves
+/// the keys with the dialog and the dialog over it; Wine is told to take
+/// the focus at X's time, not none (Wine drops that while another of its
+/// windows is its foreground). Enabled again, the window takes the keys and
+/// comes over the dialog. LPI Hub under Wine, a user's report 2026-12-16.
+#[test]
+fn a_disabled_wine_window_leaves_the_keys_with_its_dialog() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass},
+        },
+        wrapper::ConnectionExt as _,
+    };
+    CONFIG.with(|c| *c.borrow_mut() = Some("[input]\nfocus-follows-mouse = true\n\n[[rule]]\napp-id = \"stroma-wine\"\nfloating = true\n".into()));
+    let Some((s, display)) = Stroma::start_x11() else { return };
+    let (c, screen) = x11rb::rust_connection::RustConnection::connect(Some(&display)).expect("Xwayland's display");
+    let root = c.setup().roots[screen].root;
+    let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let (protocols, take_focus, motif) = (atom(b"WM_PROTOCOLS"), atom(b"WM_TAKE_FOCUS"), atom(b"_MOTIF_WM_HINTS"));
+    const MOVE: u32 = 4;
+    const RESIZE: u32 = 2;
+    const CLOSE: u32 = 0x20;
+    // As Wine's: the focus taken by the window itself (no input hint,
+    // WM_TAKE_FOCUS), functions and decorations in the Motif hints.
+    let make = |w: u32, h: u16, colour: u32, functions: u32| -> u32 {
+        let win = c.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(colour).event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE);
+        c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, 0, 0, w as u16, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        c.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-wine\0stroma-wine\0").unwrap();
+        c.change_property32(PropMode::REPLACE, win, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        c.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[take_focus]).unwrap();
+        c.change_property32(PropMode::REPLACE, win, motif, motif, &[3, functions, 0x1a, 0, 0]).unwrap();
+        win
+    };
+    let main = make(600, 400, 0x00c0_6040, MOVE | RESIZE);
+    c.map_window(main).unwrap();
+    c.flush().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while s.windows().len() < 1 {
+        assert!(Instant::now() < until, "no main window; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let dialog = make(300, 150, 0x0020_40c0, MOVE | CLOSE);
+    c.map_window(dialog).unwrap();
+    c.flush().unwrap();
+    while s.windows().len() < 2 {
+        assert!(Instant::now() < until, "no dialog; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.settle();
+    let ws = s.windows();
+    let by_size = |w: f64| ws.iter().find(|x| (x.rect[2] - w).abs() < 1.0).map(|x| (x.id, x.rect)).expect("the window");
+    let ((main_id, m), (dialog_id, d)) = (by_size(600.0), by_size(300.0));
+    assert_eq!(s.focused(), Some(dialog_id), "a new window has the focus");
+    // Told to take the focus at a time.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut timed = false;
+    while let Some(e) = c.poll_for_event().unwrap() {
+        if let Event::ClientMessage(e) = e
+            && e.window == dialog
+            && e.type_ == protocols
+        {
+            let data = e.data.as_data32();
+            timed |= data[0] == take_focus && data[1] != 0;
+        }
+    }
+    assert!(timed, "WM_TAKE_FOCUS at no time; the log:\n{}", s.log());
+    let centre = (d[0] + d[2] / 2.0, d[1] + d[3] / 2.0);
+    let blue = [0x20, 0x40, 0xc0];
+    // The main window focused by hand, then the pointer over it.
+    s.act(Action::FocusWindow(main_id));
+    s.settle();
+    assert_eq!(s.focused(), Some(dialog_id), "a disabled window took the keys");
+    assert_eq!(s.pixel(centre.0, centre.1), blue, "the dialog under its window");
+    s.input(Input::Motion { x: m[0] + 20.0, y: m[1] + 20.0 });
+    s.input(Input::Motion { x: m[0] + 24.0, y: m[1] + 22.0 });
+    s.settle();
+    assert_eq!(s.focused(), Some(dialog_id), "the pointer gave a disabled window the keys");
+    assert_eq!(s.pixel(centre.0, centre.1), blue, "the dialog under its window");
+    // Enabled again: the window takes the keys, and comes over.
+    c.change_property32(PropMode::REPLACE, main, motif, motif, &[3, MOVE | RESIZE | CLOSE, 0x1a, 0, 0]).unwrap();
+    c.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    s.act(Action::FocusWindow(main_id));
+    s.settle();
+    assert_eq!(s.focused(), Some(main_id));
+    assert_eq!(s.pixel(centre.0, centre.1), [0xc0, 0x60, 0x40], "an enabled window still under the dialog");
+}
+
+/// An X11 window that draws its own shadow says how wide it is
+/// (_GTK_FRAME_EXTENTS): its geometry, not the shadow, fills its tile, as
+/// Mutter and KWin place it; told none any more (maximized by its own
+/// button), it is its tile exactly. OnlyOffice drew its shadow inside its
+/// tile, a margin all around (a user's report, 2026-12-17).
+#[test]
+fn an_x11_window_s_shadow_lies_outside_its_tile() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    let Some((s, display)) = Stroma::start_x11() else { return };
+    let (c, screen) = x11rb::rust_connection::RustConnection::connect(Some(&display)).expect("Xwayland's display");
+    let root = c.setup().roots[screen].root;
+    let extents = c.intern_atom(false, b"_GTK_FRAME_EXTENTS").unwrap().reply().unwrap().atom;
+    let win = c.generate_id().unwrap();
+    c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, 0, 0, 400, 300, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().background_pixel(0x0030_6090)).unwrap();
+    c.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-shadow\0stroma-shadow\0").unwrap();
+    // Left, right, top, bottom.
+    c.change_property32(PropMode::REPLACE, win, extents, AtomEnum::CARDINAL, &[20, 20, 10, 30]).unwrap();
+    c.map_window(win).unwrap();
+    c.flush().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while s.windows().is_empty() {
+        assert!(Instant::now() < until, "no window; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    let r = s.windows()[0].rect;
+    let geometry = || {
+        let g = c.get_geometry(win).unwrap().reply().unwrap();
+        let at = c.translate_coordinates(win, root, 0, 0).unwrap().reply().unwrap();
+        (i32::from(at.dst_x), i32::from(at.dst_y), i32::from(g.width), i32::from(g.height))
+    };
+    let tile = (r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+    assert_eq!(geometry(), (tile.0 - 20, tile.1 - 10, tile.2 + 40, tile.3 + 40), "tile {tile:?}");
+    // No shadow any more, and drawn again: its tile exactly.
+    c.change_property32(PropMode::REPLACE, win, extents, AtomEnum::CARDINAL, &[0, 0, 0, 0]).unwrap();
+    c.change_window_attributes(win, &ChangeWindowAttributesAux::new().background_pixel(0x0090_6030)).unwrap();
+    c.clear_area(true, win, 0, 0, 0, 0).unwrap();
+    c.flush().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while geometry() != tile {
+        assert!(Instant::now() < until, "{:?}, tile {tile:?}; the log:\n{}", geometry(), s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn press(s: &Stroma, held: &[u32], key: u32) {
@@ -3793,6 +3958,32 @@ fn a_window_moved_by_its_title_bar_is_left_then_entered() {
     let p = s.place(b);
     s.input(Input::Motion { x: p[0] + p[2] / 2.0, y: p[1] + p[3] / 2.0 });
     c.wait_for("entered", Duration::from_secs(5));
+}
+
+/// The pointer over a window's subsurface is on that subsurface, not on
+/// the window under it: Chrome draws its download bubble in a subsurface,
+/// and every hover and press went to the page under it (a user's report,
+/// 2026-12-17). Beside it, the window's own surface has the pointer.
+#[test]
+fn a_subsurface_takes_the_pointer_over_it() {
+    const LEFT_BUTTON: u32 = 272;
+    let mut s = Stroma::start();
+    let c = s.client(&["--subsurface", "40", "30", "120", "80"]);
+    c.wait_for("subsurface", Duration::from_secs(5));
+    s.settle();
+    let id = s.windows()[0].id;
+    let p = s.place(id);
+    s.input(Input::Motion { x: p[0] + 100.0, y: p[1] + 70.0 });
+    c.wait_for("sub entered", Duration::from_secs(5));
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    c.wait_for("sub pressed", Duration::from_secs(5));
+    // Beside it, the window.
+    s.input(Input::Motion { x: p[0] + 20.0, y: p[1] + p[3] - 20.0 });
+    c.wait_for("entered", Duration::from_secs(5));
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: true });
+    s.input(Input::Button { button: LEFT_BUTTON, pressed: false });
+    c.wait_for("pressed", Duration::from_secs(5));
 }
 
 #[test]

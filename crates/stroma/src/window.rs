@@ -115,21 +115,45 @@ impl Toplevel {
     }
 
     /// Where its geometry starts inside its surface (an xdg window's
-    /// shadow); an X11 window's surface is its geometry.
+    /// shadow; an X11 window's, as its _GTK_FRAME_EXTENTS say).
     pub fn geometry_offset(&self) -> (i32, i32) {
         match self {
             Toplevel::Xdg(t) => with_states(t.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry).map_or((0, 0), |g| (g.loc.x, g.loc.y)),
-            Toplevel::X11(..) => (0, 0),
+            Toplevel::X11(x, _) => {
+                let e = x11_frame(x);
+                (e.0, e.2)
+            }
         }
     }
 
     /// The size of its geometry, where an xdg window says one; an X11
-    /// window's is its surface's whole picture.
+    /// window's is its surface's whole picture, less its frame where it
+    /// says it draws one.
     pub fn geometry_size(&self) -> Option<(i32, i32)> {
         match self {
             Toplevel::Xdg(t) => with_states(t.wl_surface(), |s| s.cached_state.get::<SurfaceCachedState>().current().geometry).map(|g| (g.size.w, g.size.h)),
-            Toplevel::X11(..) => None,
+            Toplevel::X11(x, _) => {
+                let (l, r, t, b) = x11_frame(x);
+                let size = x.last_configure().size;
+                (l + r + t + b > 0).then_some((size.w - l - r, size.h - t - b))
+            }
         }
+    }
+
+    /// An X11 window told a size and place again if its frame changed
+    /// since (a program drops its shadow when it is maximized): what it was
+    /// told no longer its geometry's. False when it needed nothing.
+    pub fn x11_frame_changed(&self, asked: (i32, i32), at: (i32, i32)) -> bool {
+        let Toplevel::X11(x, _) = self else { return false };
+        let (l, r, t, b) = x11_frame(x);
+        let g = x.last_configure();
+        let now = ((g.loc.x, g.loc.y), (g.size.w, g.size.h));
+        let want = ((at.0 - l, at.1 - t), (asked.0 + l + r, asked.1 + t + b));
+        if asked.0 <= 0 || asked.1 <= 0 || now == want {
+            return false;
+        }
+        self.ask(asked, at);
+        true
     }
 
     /// The size asked of it, at this place of the layout (told to an X11
@@ -138,6 +162,12 @@ impl Toplevel {
         match self {
             Toplevel::Xdg(t) => t.with_pending_state(|s| s.size = Some(size.into())),
             Toplevel::X11(x, _) => {
+                // Its frame (a shadow it draws, _GTK_FRAME_EXTENTS) around
+                // the size and place: its geometry where the layout puts
+                // it, as Mutter and KWin do. OnlyOffice drew its shadow
+                // inside its tile (a user's report, 2026-12-17).
+                let (l, r, t, b) = x11_frame(x);
+                let (at, size) = if size.0 > 0 && size.1 > 0 { ((at.0 - l, at.1 - t), (size.0 + l + r, size.1 + t + b)) } else { (at, size) };
                 let r: Rectangle<i32, Logical> = Rectangle::new(at.into(), size.into());
                 if let Err(e) = x.configure(r) {
                     log::debug!("X11 window: {e}");
@@ -149,6 +179,8 @@ impl Toplevel {
     /// Its place told without a new size (an X11 window moved).
     pub fn moved(&self, at: (i32, i32)) {
         if let Toplevel::X11(x, _) = self {
+            let (l, _, t, _) = x11_frame(x);
+            let at = (at.0 - l, at.1 - t);
             let mut g = x.last_configure();
             if (g.loc.x, g.loc.y) != at {
                 g.loc = at.into();
@@ -226,4 +258,12 @@ impl Toplevel {
 /// when the program named no window of its own as its parent.
 pub fn is_portal(app_id: &str) -> bool {
     app_id.starts_with("xdg-desktop-portal") || app_id == "org.freedesktop.impl.portal.desktop.kde"
+}
+
+/// An X11 window's frame, as it says it draws one (_GTK_FRAME_EXTENTS):
+/// left, right, top, bottom, logical; none taken larger than a shadow is.
+fn x11_frame(x: &X11Surface) -> (i32, i32, i32, i32) {
+    let e = x.frame_extents();
+    let ok = |v: i32| v.clamp(0, 256);
+    (ok(e.left), ok(e.right), ok(e.top), ok(e.bottom))
 }

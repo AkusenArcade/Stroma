@@ -49,6 +49,10 @@
 //! the window fullscreen before its first commit, as a game does. With
 //! `--drag` a press on the window drags text from it, a 48 × 48 square of
 //! its colour as the icon, 10 units up and left of the pointer (`dragging`).
+//! `--subsurface X Y W H` puts a subsurface of W × H at X, Y of the window
+//! once it is configured, coloured 204080, as Chrome draws its download
+//! bubble: `subsurface` once shown, `sub entered` and `sub pressed` for the
+//! pointer on it.
 //!
 //! `--consume` takes a PipeWire video stream (a screen cast) instead,
 //! linked to NODE by itself, as linear DMA-BUFs with `--dmabuf`, else in
@@ -464,6 +468,14 @@ struct Client {
     /// `--lock-pointer`: the two managers, and whether the lock was asked.
     hold: Option<(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, bool)>,
     presentation: Option<WpPresentation>,
+    /// `--subsurface`: its place and size, the subcompositor, and the
+    /// subsurface once made.
+    sub_wanted: Option<(i32, i32, i32, i32)>,
+    subcompositor: Option<smithay_client_toolkit::subcompositor::SubcompositorState>,
+    sub: Option<(
+        smithay_client_toolkit::reexports::client::protocol::wl_subsurface::WlSubsurface,
+        smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface,
+    )>,
 }
 
 /// User data for the keyboard: says where the keys go, nothing of the keys.
@@ -1021,6 +1033,12 @@ fn main() {
     let mut client = Client {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
+        sub_wanted: args.iter().position(|a| a == "--subsurface").and_then(|i| {
+            let n = |k: usize| args.get(i + k)?.parse::<i32>().ok();
+            Some((n(1)?, n(2)?, n(3)?, n(4)?))
+        }),
+        subcompositor: smithay_client_toolkit::subcompositor::SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh).ok(),
+        sub: None,
         child_wanted: args.iter().any(|a| a == "--child") && !args.iter().any(|a| a == "--on-press"),
         child_on_press: args.iter().any(|a| a == "--on-press"),
         viewer: args.iter().any(|a| a == "--viewer"),
@@ -1387,6 +1405,21 @@ impl WindowHandler for Client {
         let w = configure.new_size.0.map_or(own.0, |v| v.get());
         let h = configure.new_size.1.map_or(own.1, |v| v.get());
         self.configured(qh, w, h);
+        if let (Some((x, y, sw, sh)), Some(sub)) = (self.sub_wanted.take(), &self.subcompositor) {
+            let (subsurface, surface) = sub.create_subsurface(window.wl_surface().clone(), qh);
+            let (buffer, canvas) = self.pool.create_buffer(sw, sh, sw * 4, wl_shm::Format::Xrgb8888).expect("a buffer");
+            for px in canvas.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0x80, 0x40, 0x20, 0xff]);
+            }
+            buffer.attach_to(&surface).expect("attached");
+            surface.damage_buffer(0, 0, sw, sh);
+            subsurface.set_position(x, y);
+            subsurface.set_desync();
+            surface.commit();
+            window.commit();
+            self.sub = Some((subsurface, surface));
+            println!("subsurface");
+        }
         let active = configure.is_activated();
         if self.active != Some(active) {
             self.active = Some(active);
@@ -1526,6 +1559,13 @@ impl SeatHandler for Client {
 impl PointerHandler for Client {
     fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            if self.sub.as_ref().is_some_and(|(_, s)| *s == e.surface) {
+                match e.kind {
+                    PointerEventKind::Enter { .. } => println!("sub entered"),
+                    PointerEventKind::Press { .. } => println!("sub pressed"),
+                    _ => {}
+                }
+            }
             if let PointerEventKind::Enter { .. } = e.kind
                 && !matches!(self.shell, Shell::Lock(..))
                 && &e.surface == self.shell.wl_surface()

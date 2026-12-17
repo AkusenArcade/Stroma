@@ -191,7 +191,10 @@ impl App {
             .iter()
             .rev()
             .find(|(s, at, size, _)| s.alive() && x >= at.0 && y >= at.1 && x < at.0 + size.0 && y < at.1 + size.1)
-            .map(|(s, at, _, _)| (s.clone(), *at))
+            .map(|(s, at, _, _)| match self.surfaces.subsurface_at(s, (x - at.0, y - at.1)) {
+                Some((sub, o)) => (sub, (at.0 + o.0, at.1 + o.1)),
+                None => (s.clone(), *at),
+            })
     }
 }
 

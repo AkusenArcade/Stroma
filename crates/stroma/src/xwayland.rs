@@ -19,9 +19,10 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
-        xwm::{Reorder, ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge, WmInputModel, XwmId},
     },
 };
+use stroma_space::WindowId;
 
 use crate::{App, surfaces::Part};
 
@@ -45,6 +46,10 @@ pub struct X11 {
     active: u32,
     /// Xwayland's own connection, whose scale is X11's.
     client: Option<smithay::reexports::wayland_server::Client>,
+    /// Windows learnt to be dialogs of a window of their program's that
+    /// was disabled while they were open (`x11_keys_past_disabled`): Wine
+    /// names no parent for a dialog that has no owner.
+    learnt: Vec<WindowId>,
 }
 
 /// Stroma's own connection to its Xwayland, watching the root's
@@ -63,6 +68,12 @@ struct Reader {
     c: x11rb::rust_connection::RustConnection,
     root: u32,
     net_active: u32,
+    /// WM_PROTOCOLS, WM_TAKE_FOCUS, _MOTIF_WM_HINTS, and a property of
+    /// Stroma's own on the root, changed to read X's clock.
+    wm_protocols: u32,
+    take_focus: u32,
+    motif: u32,
+    stamp: u32,
     watch: Option<smithay::reexports::calloop::RegistrationToken>,
 }
 
@@ -136,6 +147,14 @@ impl App {
             return;
         }
         state.set_client_scale(scale);
+        // Its heads told again in its new pixels: Smithay sends xdg_output
+        // sizes in a client's scale only when a head changes, so Xwayland
+        // kept the old ones, a 3440×1440 head at 1.25 seen as 2752×1152,
+        // and a full-screen game drew its picture in four fifths of it, at
+        // the top left (a user's report, 2026-12-17).
+        for h in &self.heads {
+            h.output.change_current_state(None, None, None, None);
+        }
         log::info!("Xwayland: scale {scale}");
         for w in self.windows.values_mut().filter(|w| w.toplevel.x11().is_some()) {
             w.asked = None;
@@ -263,8 +282,11 @@ impl App {
             }
         };
         let root = c.setup().roots[screen].root;
-        let Some(net_active) = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|r| r.reply().ok()).map(|r| r.atom) else {
-            log::warn!("X11: no _NET_ACTIVE_WINDOW atom");
+        let atom = |name: &[u8]| c.intern_atom(false, name).ok().and_then(|r| r.reply().ok()).map(|r| r.atom);
+        let (Some(net_active), Some(wm_protocols), Some(take_focus), Some(motif), Some(stamp)) =
+            (atom(b"_NET_ACTIVE_WINDOW"), atom(b"WM_PROTOCOLS"), atom(b"WM_TAKE_FOCUS"), atom(b"_MOTIF_WM_HINTS"), atom(b"_STROMA_TIME"))
+        else {
+            log::warn!("X11: atoms not interned");
             return false;
         };
         let _ = c.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
@@ -284,7 +306,7 @@ impl App {
                 None
             }
         };
-        self.x11.reader = Some(Reader { c, root, net_active, watch });
+        self.x11.reader = Some(Reader { c, root, net_active, wm_protocols, take_focus, motif, stamp, watch });
         true
     }
 
@@ -303,7 +325,132 @@ impl App {
         self.x11.active = window;
         if self.x11.display.is_some() && self.xwm.is_some() && self.open_reader() {
             self.keep_x11_active();
+            self.x11_take_focus(window);
         }
+    }
+
+    /// The window holding the keys told to take X's focus at X's time now.
+    /// Smithay tells it so as it enters, at no time (CurrentTime), and Wine
+    /// (10 and later) drops a WM_TAKE_FOCUS of no time while another of the
+    /// program's windows is its foreground: a dialog over the window it
+    /// belongs to never had the keys, nor its clicks heard (LPI Hub, a
+    /// user's report 2026-12-16). Only a window that takes the focus itself
+    /// (ICCCM's locally or globally active input): Smithay gave a passive
+    /// one X's focus already.
+    fn x11_take_focus(&mut self, window: u32) {
+        use x11rb::{
+            connection::Connection as _,
+            protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask},
+        };
+        if window == 0 {
+            return;
+        }
+        let Some(x) = self.windows.values().filter_map(|w| w.toplevel.x11()).find(|x| x.window_id() == window).cloned() else { return };
+        if !matches!(x.input_model(), WmInputModel::LocallyActive | WmInputModel::GloballyActive) {
+            return;
+        }
+        let Some(time) = self.x11_now() else { return };
+        if let Some(r) = &self.x11.reader {
+            let event = ClientMessageEvent::new(32, window, r.wm_protocols, [r.take_focus, time, 0, 0, 0]);
+            let _ = r.c.send_event(false, window, EventMask::NO_EVENT, event);
+            let _ = r.c.flush();
+            log::debug!("X11 window {window:#x} told to take the focus at {time}");
+        }
+    }
+
+    /// X's clock now: nothing appended to a property of Stroma's own on the
+    /// root, and the time X stamped the change with read from its notice.
+    fn x11_now(&mut self) -> Option<u32> {
+        use x11rb::{
+            connection::Connection as _,
+            protocol::{
+                Event,
+                xproto::{AtomEnum, ConnectionExt as _, PropMode},
+            },
+        };
+        let r = self.x11.reader.as_ref()?;
+        let _ = r.c.change_property(PropMode::APPEND, r.root, r.stamp, AtomEnum::STRING, 8, 0, &[]);
+        // A reply after it: its notice is read by then.
+        let _ = r.c.get_input_focus().ok()?.reply().ok()?;
+        let mut time = None;
+        while let Ok(Some(e)) = r.c.poll_for_event() {
+            if let Event::PropertyNotify(p) = e
+                && p.window == r.root
+                && p.atom == r.stamp
+            {
+                time = Some(p.time);
+            }
+        }
+        // Other events read meanwhile: the fd will not wake for them.
+        self.keep_x11_active();
+        time
+    }
+
+    /// Whether an X11 window takes no keys now: a Wine window disabled
+    /// while a dialog of its program's is open. Wine says so in the Motif
+    /// hints alone: a disabled window has functions, and none to close it.
+    /// Only a window that takes the focus itself, as Wine's do.
+    fn x11_disabled(&mut self, x: &X11Surface) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        const FUNCTIONS: u32 = 1;
+        const FUNC_ALL: u32 = 1;
+        const FUNC_CLOSE: u32 = 0x20;
+        if x.input_model() != WmInputModel::GloballyActive || !self.open_reader() {
+            return false;
+        }
+        let Some(r) = &self.x11.reader else { return false };
+        let hints: Vec<u32> = r
+            .c
+            .get_property(false, x.window_id(), r.motif, r.motif, 0, 5)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|p| p.value32().map(Iterator::collect))
+            .unwrap_or_default();
+        self.keep_x11_active();
+        matches!(hints[..], [flags, functions, ..] if flags & FUNCTIONS != 0 && functions & (FUNC_ALL | FUNC_CLOSE) == 0)
+    }
+
+    /// The focus, gone to a Wine window disabled behind a dialog of its
+    /// program's that holds the keys, left with the dialog, as Windows does;
+    /// and the dialog kept over the window from then on, so neither the
+    /// pointer over it nor a click raises the window over the dialog it
+    /// waits on. Wine names no parent for a dialog with no owner: the
+    /// window covered the dialog, and the program seemed to take no input
+    /// (LPI Hub, a user's report 2026-12-16). A window that takes the keys
+    /// again (enabled) has its learnt dialogs back as windows of their own.
+    pub(crate) fn x11_keys_past_disabled(&mut self) {
+        let Some(id) = self.space.focused() else { return };
+        let Some(x) = self.windows.get(&id).and_then(|w| w.toplevel.x11()).cloned() else { return };
+        self.x11.learnt.retain(|d| self.windows.contains_key(d));
+        let learnt: Vec<WindowId> = self.x11.learnt.iter().copied().filter(|d| self.space.parent_of(*d) == Some(id)).collect();
+        let holder = self.x11.active;
+        let dialog = (holder != 0 && holder != x.window_id())
+            .then(|| self.windows.iter().find(|(_, w)| w.mapped && w.toplevel.x11().is_some_and(|h| h.window_id() == holder)))
+            .flatten()
+            .filter(|(_, w)| w.toplevel.x11().is_some_and(|h| same_program(h, &x)))
+            .map(|(d, _)| *d)
+            .filter(|d| self.space.room_of(*d).is_some() && self.space.room_of(*d) == self.space.room_of(id));
+        if dialog.is_none() && learnt.is_empty() {
+            return;
+        }
+        if !self.x11_disabled(&x) {
+            for d in &learnt {
+                self.space.set_parent(*d, None);
+                self.x11.learnt.retain(|l| l != d);
+            }
+            // Raised again, now over them.
+            if !learnt.is_empty() {
+                self.space.focus(id);
+            }
+            return;
+        }
+        let Some(d) = dialog else { return };
+        log::info!("X11 window {:#x} disabled: the keys stay with {holder:#x}, kept over it", x.window_id());
+        if self.space.parent_of(d).is_none() && !self.space.is_dialog_of(id, d) {
+            self.space.set_parent(d, Some(id));
+            self.x11.learnt.push(d);
+        }
+        self.space.focus(d);
     }
 
     /// The root's _NET_ACTIVE_WINDOW made the window holding the keys
@@ -483,6 +630,26 @@ impl XwmHandler for App {
     }
 
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
+
+    /// A program asking for one of its windows to be the active one (Wine
+    /// 10 and later, as it activates a window): granted between the
+    /// windows of the program holding the keys, never to take them from
+    /// another.
+    fn active_window_request(&mut self, _: XwmId, window: X11Surface, _: u32, _: Option<X11Surface>) {
+        let holder = self.x11.active;
+        if holder == 0 || holder == window.window_id() {
+            return;
+        }
+        let ours = self.windows.values().filter_map(|w| w.toplevel.x11()).any(|h| h.window_id() == holder && same_program(h, &window));
+        let Some(id) = self.windows.iter().find(|(_, w)| w.mapped && w.toplevel.x11() == Some(&window)).map(|(id, _)| *id) else { return };
+        if !ours {
+            return;
+        }
+        log::debug!("X11 window {:#x} made active, as its program asked", window.window_id());
+        self.space.focus(id);
+        self.focus_keyboard();
+        self.arrange();
+    }
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
@@ -523,8 +690,11 @@ impl XwmHandler for App {
         // Not laid out yet, or floating: as it asks (a floating window's
         // size is its own). Tiled, the layout's place and size stand, and
         // it is told them again.
+        // Its frame (a shadow it draws) is not its geometry's.
+        let e = window.frame_extents();
+        let size = (asked.size.w - e.left.max(0) - e.right.max(0), asked.size.h - e.top.max(0) - e.bottom.max(0));
         match self.window_of_x11(&window) {
-            Some(surface) => self.x11_resize_request(&surface, (asked.size.w, asked.size.h)),
+            Some(surface) => self.x11_resize_request(&surface, size),
             None => {
                 let _ = window.configure(asked);
             }

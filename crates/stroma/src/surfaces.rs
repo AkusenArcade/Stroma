@@ -556,37 +556,13 @@ impl Surfaces {
     /// A window's surfaces after a commit: each taken in, and the parts it
     /// shows, back to front, placed from the window's own corner.
     pub fn committed(&mut self, renderer: &Renderer, root: &WlSurface, offset: (f32, f32)) -> Vec<Part> {
-        let mut tree: Vec<(WlSurface, (f32, f32))> = Vec::new();
-        with_surface_tree_upward(
-            root,
-            (0, 0),
-            |_, states, at: &(i32, i32)| {
-                let mut s = states.cached_state.get::<SubsurfaceCachedState>();
-                let l = if states.role == Some("subsurface") { s.current().location } else { (0, 0).into() };
-                TraversalAction::DoChildren((at.0 + l.x, at.1 + l.y))
-            },
-            |surface, states, at| {
-                let mut s = states.cached_state.get::<SubsurfaceCachedState>();
-                let l = if states.role == Some("subsurface") { s.current().location } else { (0, 0).into() };
-                let c = client_scale(surface) as f32;
-                tree.push((surface.clone(), ((at.0 + l.x) as f32 / c, (at.1 + l.y) as f32 / c)));
-            },
-            |_, _, _| true,
-        );
+        let tree = surface_tree(root);
         for (s, _) in &tree {
             self.take(renderer, s);
         }
         tree.iter()
             .filter_map(|(s, at)| {
-                let b = self.shown.get(&s.id())?;
-                let b = if self.blank.contains(&s.id()) { self.earlier.get(&s.id()).unwrap_or(b) } else { b };
-                let (from, to) = with_states(s, |st| {
-                    let mut v = st.cached_state.get::<ViewportCachedState>();
-                    let v = v.current();
-                    (v.src.map(|r| [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]), v.dst)
-                });
-                let uv = from.map_or(WHOLE, |r| shown_part(r, b.size));
-                let size = to.map(|d| (d.w as f32, d.h as f32)).or(from.map(|r| (r[2], r[3]))).unwrap_or(b.size);
+                let (b, uv, size) = self.shown_as(s)?;
                 // Said opaque by its client (its opaque region covers it):
                 // drawn so, whatever its alpha holds. OBS's preview has
                 // an alpha it never meant, and says it is opaque.
@@ -596,6 +572,71 @@ impl Surfaces {
             })
             .collect()
     }
+
+    /// A surface's picture as shown (the one before, while it is blank),
+    /// the part of its buffer shown, and its size: its viewport's.
+    fn shown_as(&self, s: &WlSurface) -> Option<(&Shown, [f32; 4], (f32, f32))> {
+        let b = self.shown.get(&s.id())?;
+        let b = if self.blank.contains(&s.id()) { self.earlier.get(&s.id()).unwrap_or(b) } else { b };
+        let (from, to) = with_states(s, |st| {
+            let mut v = st.cached_state.get::<ViewportCachedState>();
+            let v = v.current();
+            (v.src.map(|r| [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]), v.dst)
+        });
+        let uv = from.map_or(WHOLE, |r| shown_part(r, b.size));
+        let size = to.map(|d| (d.w as f32, d.h as f32)).or(from.map(|r| (r[2], r[3]))).unwrap_or(b.size);
+        Some((b, uv, size))
+    }
+
+    /// The subsurface of `root`'s tree under a point of the root's own
+    /// (from its corner), the topmost that takes input there, and its
+    /// corner; None where none does (the root's, then). Chrome draws its
+    /// download bubble in a subsurface of its window: given to the root,
+    /// every press went to the page under it, and the bubble seemed dead
+    /// (a user's report, 2026-12-17).
+    pub fn subsurface_at(&self, root: &WlSurface, p: (f64, f64)) -> Option<(WlSurface, (f64, f64))> {
+        surface_tree(root).into_iter().rev().filter(|(s, _)| s != root).find_map(|(s, at)| {
+            let (_, _, size) = self.shown_as(&s)?;
+            let local = (p.0 - f64::from(at.0), p.1 - f64::from(at.1));
+            if local.0 < 0.0 || local.1 < 0.0 || local.0 >= f64::from(size.0) || local.1 >= f64::from(size.1) {
+                return None;
+            }
+            // Its input region is in the client's own units.
+            let c = f64::from(client_scale(&s));
+            let takes = with_states(&s, |st| {
+                st.cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .input_region
+                    .as_ref()
+                    .is_none_or(|r| r.contains(((local.0 * c).floor() as i32, (local.1 * c).floor() as i32)))
+            });
+            takes.then_some((s, (f64::from(at.0), f64::from(at.1))))
+        })
+    }
+}
+
+/// A root surface and its subsurfaces, back to front, each with its corner
+/// from the root's (logical).
+fn surface_tree(root: &WlSurface) -> Vec<(WlSurface, (f32, f32))> {
+    let mut tree: Vec<(WlSurface, (f32, f32))> = Vec::new();
+    with_surface_tree_upward(
+        root,
+        (0, 0),
+        |_, states, at: &(i32, i32)| {
+            let mut s = states.cached_state.get::<SubsurfaceCachedState>();
+            let l = if states.role == Some("subsurface") { s.current().location } else { (0, 0).into() };
+            TraversalAction::DoChildren((at.0 + l.x, at.1 + l.y))
+        },
+        |surface, states, at| {
+            let mut s = states.cached_state.get::<SubsurfaceCachedState>();
+            let l = if states.role == Some("subsurface") { s.current().location } else { (0, 0).into() };
+            let c = client_scale(surface) as f32;
+            tree.push((surface.clone(), ((at.0 + l.x) as f32 / c, (at.1 + l.y) as f32 / c)));
+        },
+        |_, _, _| true,
+    );
+    tree
 }
 
 /// Which of a window's parts, back to front, show nothing: all of one that

@@ -1561,6 +1561,14 @@ impl App {
             // A layer surface or a popup: drawn in phase 1.
             return;
         };
+        // An X11 window whose frame changed (_GTK_FRAME_EXTENTS) told its
+        // place again, its geometry where the layout has it.
+        if let Some(w) = self.windows.get(&id)
+            && let (Some(asked), Some(at)) = (w.asked, w.asked_place)
+            && w.toplevel.x11_frame_changed(asked, at)
+        {
+            log::debug!("window {id}: its X11 frame changed, told its place again");
+        }
         let (gx, gy) = self.windows[&id].toplevel.geometry_offset();
         let off = (gx as f32, gy as f32);
         let parts = self.surfaces.committed(&self.renderer, root, off);
@@ -1872,6 +1880,8 @@ impl App {
             }
             return;
         }
+        // Not to a Wine window disabled behind its dialog.
+        self.x11_keys_past_disabled();
         let surface = (0..self.heads.len()).find_map(|i| crate::layers::keeping_keys(&self.heads[i].output, self.fullscreen_on(i)))
             .or_else(|| self.layer_keys.clone().filter(|l| !self.layer_covered(l)))
             .map(crate::focus::Focus::from)
@@ -2293,7 +2303,15 @@ impl App {
             return (Some(t), None);
         }
         match self.under(x, y) {
-            Some((id, at)) => (Some((self.windows[&id].toplevel.wl_surface().clone(), at)), Some(id)),
+            // The window's subsurface there, if one takes the pointer.
+            Some((id, at)) => {
+                let root = self.windows[&id].toplevel.wl_surface();
+                let target = match self.surfaces.subsurface_at(root, (x - at.0, y - at.1)) {
+                    Some((s, o)) => (s, (at.0 + o.0, at.1 + o.1)),
+                    None => (root.clone(), at),
+                };
+                (Some(target), Some(id))
+            }
             None => (crate::layers::under(output, lx, ly, &[Layer::Bottom, Layer::Background]).map(on_layout), None),
         }
     }
