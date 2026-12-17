@@ -1308,6 +1308,12 @@ Leads already known:
 - Exclusion from capture. Pen, gamepad, MIDI and macro pads beyond what
   applications already do.
 - Windows contracted into capsules: dropped unless users ask.
+- Low priority (Akusen, 2026-12-17): **allow tearing** for fullscreen games,
+  an option off by default as Hyprland, KWin and Sway have it (he noticed
+  nothing missing in long play; it needs the frame scheduling changed and
+  Smithay 0.7 has no `tearing-control`); and an **IME** tried with a real
+  input method (fcitx5, IBus): text-input-v3 and input-method-v2 are in,
+  never seen with one.
 
 ## Outside Stroma, from the same rounds
 
