@@ -1257,9 +1257,12 @@ with Bioma's cells 424 -> 243, with vkcube 965 -> 400, CPU and GPU time
 within the noise. Alone (no Bioma) Stroma went 205 -> 73 MB at rest and
 500 -> 240 with vkcube. Stroma also lets the renderer's waiting sheets go
 after a second without a frame (`Renderer::trim`): they waited 120 frames
-that never came at rest. Left: about 135 MB still held after a client
-that animated has gone (allocator blocks; vkcube's opening draws a sheet
-for each size it grows through).
+that never came at rest. The ~135 MB held after a client that animated
+had gone were the allocator's last blocks, grown to 64 MiB (32 for the
+host) and kept however empty: Genoma ab79cd9 (2026-12-17) takes fixed
+8 MiB blocks, larger pictures in blocks of their own. Headless with
+vkcube: at rest 41 -> 34 MB, with it 157 -> 86, after it 144 -> 73, a
+plateau over repeated clients (not a leak), render time unchanged.
 
 Leads already known:
 - Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though

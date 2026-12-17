@@ -7,6 +7,8 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **Less GPU memory held after a program that animated has gone**: about
+  70 MB less (Genoma's memory in small blocks), 7 MB less at rest.
 - **Programs learn what each SDR screen can show**: its panel's own
   primaries, from its EDID, are told as the screen's target
   (`color-management-v1`), for a player that maps colours to the screen
