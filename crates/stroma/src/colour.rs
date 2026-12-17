@@ -1,7 +1,8 @@
 //! `color-management-v1`: clients say what their pixels are (HDR games,
 //! video), and learn what each screen is. A screen in HDR is described as
 //! PQ over BT.2020 with its SDR white as reference white, which is how a
-//! game finds HDR there; an SDR screen as sRGB.
+//! game finds HDR there; an SDR screen as sRGB, its panel's own primaries
+//! (its EDID's) as its target.
 //!
 //! Parametric descriptions only (no ICC), with the curves Stroma decodes:
 //! sRGB, gamma 2.2, PQ and extended linear (Windows' scRGB too); any
@@ -124,6 +125,14 @@ impl Description {
     /// screen's), white at 80 cd/m².
     pub const SDR: Description =
         Description { tf: Tf::Gamma22, primaries: SRGB, named: Some(Primaries::Srgb), luminances: [0.2, 80.0, 80.0], unit: 80.0, target: None, max_cll: None, max_fall: None };
+
+    /// An SDR screen whose panel's own primaries are known: told as its
+    /// target, so a program that matches colours (mpv's gamut mapping)
+    /// knows what the screen can show; the signal stays sRGB, its range
+    /// SDR's.
+    pub fn sdr_on(panel: Option<Xy>) -> Description {
+        Description { target: panel.map(|p| (p, [Description::SDR.luminances[0], Description::SDR.luminances[1]])), ..Description::SDR }
+    }
 
     /// A screen as Stroma drives it: SDR, or PQ over BT.2020 with SDR white
     /// as reference, its panel's primaries and range as target.
@@ -302,7 +311,7 @@ impl App {
         let m = self.config.config().monitors.iter().find(|m| m.name == h.name);
         match (m.filter(|m| m.hdr == stroma_config::Hdr::Auto).and_then(stroma_config::MonitorConfig::hdr_params), self.backend.hdr_able(&h.name)) {
             (Some(p), Some(caps)) => Description::of_screen(Some((p.sdr_white, caps))),
-            _ => Description::SDR,
+            _ => Description::sdr_on(self.backend.panel(&h.name)),
         }
     }
 
@@ -670,6 +679,18 @@ mod tests {
         }
         let id = to_bt709(&SRGB);
         assert!((id[0][0] - 1.0).abs() < 1e-5 && id[0][1].abs() < 1e-5);
+    }
+
+    /// An SDR screen tells its panel as its target, within SDR's range, and
+    /// is still decoded as nothing.
+    #[test]
+    fn an_sdr_screen_tells_its_panel_as_target() {
+        let p3 = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06], [0.3127, 0.329]];
+        let d = Description::sdr_on(Some(p3));
+        assert_eq!(d.target, Some((p3, [0.2, 80.0])));
+        assert_eq!(d.primaries, SRGB);
+        assert_eq!(d.for_genoma(), None);
+        assert_eq!(Description::sdr_on(None), Description::SDR);
     }
 
     /// Untagged-looking SDR needs no decoding; PQ is scaled so its

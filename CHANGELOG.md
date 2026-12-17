@@ -7,6 +7,10 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **Programs learn what each SDR screen can show**: its panel's own
+  primaries, from its EDID, are told as the screen's target
+  (`color-management-v1`), for a player that maps colours to the screen
+  (mpv). What Stroma draws does not change.
 - **A tissue is resized by hand as one window**: taken by its outer edge,
   it grows or shrinks with the pointer, its windows in proportion. The
   edge between two of its windows still resizes the one taken.

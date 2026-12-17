@@ -63,6 +63,17 @@ impl Backend {
         }
     }
 
+    /// A monitor's panel's own primaries (red, green, blue, white), as its
+    /// EDID says, where they are plausible. Headless screens have the
+    /// panel of `STROMA_HEADLESS_HDR` when it is set.
+    pub fn panel(&self, name: &str) -> Option<[[f32; 2]; 4]> {
+        match self {
+            Backend::Tty(t) => t.panel(name),
+            Backend::Headless(h) => h.hdr_able().map(|h| h.primaries),
+            Backend::Nested(_) => None,
+        }
+    }
+
     /// A monitor that can be driven in HDR, whether it is or not: what
     /// its EDID says. Headless screens can when `STROMA_HEADLESS_HDR` is
     /// set (for tests: they then say they are, drawing as before).

@@ -883,8 +883,10 @@ screen does without a tone-mapping pass of their own.
   Captures are drawn without it, so a screenshot is sRGB. Checked against
   Little CMS: curves within 0.1 of a step of 255, tables within 3. Not in
   HDR, and no direct scanout with one. Bioma's MONITORS page imports the
-  file. Not yet: a client's own ICC descriptions (`color-management-v1`'s
-  ICC creator is refused); the panel's primaries told to programs.
+  file. The panel's primaries told to programs (2026-12-17): an SDR
+  screen's target is its EDID's chromaticity, where plausible. Not yet: a
+  client's own ICC descriptions (`color-management-v1`'s ICC creator is
+  refused).
 
 ### 5. Bioma's look on windows — 3 weeks
 

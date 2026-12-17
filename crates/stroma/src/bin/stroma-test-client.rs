@@ -241,8 +241,9 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
     }
 }
 
-/// `--describe`: what the screen is said to be, told: `screen tf NAME`
-/// and `screen reference W` (cd/m²).
+/// `--describe`: what the screen is said to be, told: `screen tf NAME`,
+/// `screen reference W` (cd/m²) and `screen target` (its target
+/// primaries, millionths).
 struct Told;
 
 impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_image_description_info_v1::WpImageDescriptionInfoV1, Client> for Told {
@@ -258,6 +259,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
         match event {
             Event::TfNamed { tf } => println!("screen tf {tf:?}"),
             Event::Luminances { reference_lum, .. } => println!("screen reference {reference_lum}"),
+            Event::TargetPrimaries { r_x, r_y, g_x, g_y, b_x, b_y, w_x, w_y } => println!("screen target {r_x} {r_y} {g_x} {g_y} {b_x} {b_y} {w_x} {w_y}"),
             _ => {}
         }
     }

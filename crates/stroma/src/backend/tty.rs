@@ -198,6 +198,8 @@ struct Out {
     caps: Option<edid::Hdr>,
     /// What its EDID says of HDR where it can be driven so, in HDR or not.
     able: Option<edid::Hdr>,
+    /// Its panel's own primaries, from its EDID, where they are plausible.
+    panel: Option<[[f32; 2]; 4]>,
     /// HDR asked on or off: driven again, with buffers of the other
     /// depth, before its next frame.
     redrive: bool,
@@ -720,6 +722,7 @@ impl Tty {
             told: None,
             caps,
             able,
+            panel: read.map(|r| r.primaries).filter(edid::plausible),
             redrive: false,
             flip: None,
             direct: None,
@@ -751,6 +754,11 @@ impl Tty {
             (Encoding::Pq { sdr_white, .. }, Some(caps)) => Some((*sdr_white, caps)),
             _ => None,
         }
+    }
+
+    /// A monitor's panel's primaries, as its EDID says.
+    pub fn panel(&self, name: &str) -> Option<[[f32; 2]; 4]> {
+        self.outs.iter().find(|o| o.screen.name == name)?.panel
     }
 
     /// A monitor that can be driven in HDR, as its EDID says.

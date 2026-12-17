@@ -71,6 +71,16 @@ pub fn hdr(edid: &[u8]) -> Option<Hdr> {
     Some(out)
 }
 
+/// Primaries an EDID can mean: each within the horseshoe's box, white
+/// near the daylight whites, red, green and blue apart. Some panels leave
+/// them zero, or fill them with a template.
+pub fn plausible(p: &[[f32; 2]; 4]) -> bool {
+    let [r, g, b, w] = *p;
+    let inside = |c: [f32; 2]| c[0] > 0.0 && c[0] < 0.8 && c[1] > 0.0 && c[1] < 0.9;
+    let area = ((g[0] - r[0]) * (b[1] - r[1]) - (b[0] - r[0]) * (g[1] - r[1])).abs() / 2.0;
+    [r, g, b, w].into_iter().all(inside) && (w[0] - 0.3127).abs() < 0.05 && (w[1] - 0.329).abs() < 0.05 && area > 0.02 && r[0] > g[0] && g[1] > b[1]
+}
+
 /// The base block's chromaticity: ten bits each, the two low ones packed
 /// in bytes 25 and 26.
 fn primaries(e: &[u8]) -> [[f32; 2]; 4] {
@@ -143,6 +153,15 @@ mod tests {
         // sRGB's red and white, to the EDID's ten bits.
         assert!((h.primaries[0][0] - 0.64).abs() < 0.002 && (h.primaries[0][1] - 0.33).abs() < 0.002, "{:?}", h.primaries);
         assert!((h.primaries[3][0] - 0.3127).abs() < 0.002 && (h.primaries[3][1] - 0.329).abs() < 0.002);
+    }
+
+    /// sRGB's primaries are plausible; zeros, or white far from daylight,
+    /// are not.
+    #[test]
+    fn only_plausible_primaries_are_a_panels() {
+        assert!(plausible(&hdr(&edid(0, 0)).unwrap().primaries));
+        assert!(!plausible(&[[0.0; 2]; 4]));
+        assert!(!plausible(&[[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.45, 0.41]]));
     }
 
     #[test]

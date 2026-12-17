@@ -4941,6 +4941,20 @@ fn a_fullscreen_hdr_monitor_follows_a_fullscreen_window() {
 /// `hdr = "auto"`: the screen is told as PQ while it runs in SDR; a
 /// fullscreen window of SDR leaves the monitor in SDR; one whose surface
 /// is described PQ turns it to HDR.
+/// An SDR screen tells its panel's own primaries as its target, so a
+/// program matching colours knows what the screen can show; its signal
+/// stays sRGB at SDR's reference.
+#[test]
+fn an_sdr_screen_tells_its_panels_primaries() {
+    let mut s = Stroma::start_with(&[("STROMA_HEADLESS_HDR", std::ffi::OsStr::new("1"))]);
+    let asking = s.client(&["--describe"]);
+    // Told in the protocol's order: the curve, then the target.
+    let tf = asking.wait_for("screen tf", Duration::from_secs(5));
+    assert!(tf.contains("Gamma22"), "{tf}");
+    let target = asking.wait_for("screen target", Duration::from_secs(5));
+    assert_eq!(target, "screen target 680000 320000 265000 690000 150000 60000 312700 329000", "{}", s.log());
+}
+
 #[test]
 fn an_auto_hdr_monitor_follows_hdr_content_fullscreen() {
     CONFIG.with(|c| *c.borrow_mut() = Some("[[monitor]]\nname = \"STROMA-1\"\nhdr = \"auto\"\nsdr-white = 300\n".into()));
