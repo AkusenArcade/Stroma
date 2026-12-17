@@ -498,8 +498,10 @@ Stroma instead of niri/Umbriel, and the first public test package.
   built in to free them (and a window's inhibited shortcuts) until the
   window is pressed; wp-presentation (vertical blank time and sequence
   from DRM), wp-fifo and wp-commit-timing (vkcube keeps its pace through
-  both). Left: drag between X11 and Wayland, starting Xwayland at the
-  first X11 client, Xft.dpi, content type, gamescope and overlays checked.
+  both). Since done: drag between X11 and Wayland (XDND both ways),
+  Xft/DPI by XSETTINGS, content type. Xwayland at the first X11 client
+  dropped (his word 2026-12-07: too complex with Smithay as it is).
+  Left: gamescope and overlays checked.
 - Progress (2026-12-14), the default keys again (Akusen): Mod and a
   letter are for programs (his: B browser, T terminal, E files, V the
   audio visualiser). Stroma keeps Q, F, R and C; its own doings take
