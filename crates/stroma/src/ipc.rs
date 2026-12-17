@@ -18,10 +18,13 @@ pub fn listen(events: &LoopHandle<'static, App>, path: &Path) -> Result<(), Stri
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let handle = events.clone();
     events
-        .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, app| {
+        .insert_source(Generic::new(listener, Interest::READ, Mode::Level), move |_, listener, app| {
+            // A wake a request made, not Stroma's own (its stats).
+            app.asked = true;
             while let Ok((stream, _)) = listener.accept() {
-                if let Err(e) = serve(app, stream) {
+                if let Err(e) = take(&handle, app, stream) {
                     log::debug!("ipc: {e}");
                 }
             }
@@ -31,24 +34,89 @@ pub fn listen(events: &LoopHandle<'static, App>, path: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn serve(app: &mut App, stream: UnixStream) -> std::io::Result<()> {
+/// The most a request may be: a line longer is no request of Stroma's.
+const LONGEST: usize = 1 << 20;
+/// The most connections waiting at once for the rest of their line: one
+/// more lets the oldest go.
+const WAITING: usize = 64;
+
+/// A connection taken: its line read as it comes, on the loop, never
+/// waited for. A client that connects and says nothing, or says it a byte
+/// at a time, holds nothing but its own connection (it was read with a
+/// timeout of 100 ms on the loop, each connection: a program opening them
+/// one after another kept the compositor waiting).
+fn take(events: &LoopHandle<'static, App>, app: &mut App, stream: UnixStream) -> std::io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let pid = crate::permissions::peer_pid(&stream);
+    if app.ipc_waiting.len() >= WAITING {
+        let (_, oldest) = app.ipc_waiting.remove(0);
+        events.remove(oldest);
+    }
+    app.ipc_next += 1;
+    let id = app.ipc_next;
+    let mut line: Vec<u8> = Vec::new();
+    let token = events
+        .insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, stream, app| {
+            app.asked = true;
+            let stream: &UnixStream = stream.as_ref();
+            let mut buf = [0u8; 4096];
+            let done = |app: &mut App| {
+                app.ipc_waiting.retain(|(i, _)| *i != id);
+                Ok(PostAction::Remove)
+            };
+            loop {
+                match std::io::Read::read(&mut &*stream, &mut buf) {
+                    Ok(0) => return done(app),
+                    Ok(n) => {
+                        line.extend_from_slice(&buf[..n]);
+                        if let Some(end) = line.iter().position(|b| *b == b'\n') {
+                            line.truncate(end);
+                            let text = String::from_utf8_lossy(&line).into_owned();
+                            if let Ok(s) = stream.try_clone()
+                                && let Err(e) = serve(app, s, &text, pid)
+                            {
+                                log::debug!("ipc: {e}");
+                            }
+                            return done(app);
+                        }
+                        if line.len() > LONGEST {
+                            log::debug!("ipc: a request longer than {LONGEST} bytes, let go");
+                            return done(app);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return done(app),
+                }
+            }
+        })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    app.ipc_waiting.push((id, token));
+    Ok(())
+}
+
+/// A line read: answered, or the connection kept as an event stream.
+fn serve(app: &mut App, stream: UnixStream, line: &str, pid: Option<i32>) -> std::io::Result<()> {
     app.asked = true;
-    // A client that connects and says nothing does not hold the compositor.
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    let answer: Answer = match serde_json::from_str::<Request>(&line) {
+    let answer: Answer = match serde_json::from_str::<Request>(line) {
+        Ok(Request::EventStream) if app.peer_boxed(pid) => Err("not from a sandboxed program: only the version is told".into()),
         Ok(Request::EventStream) => {
+            stream.set_nonblocking(false)?;
+            stream.set_write_timeout(Some(Duration::from_millis(100)))?;
             (&stream).write_all(b"{\"Ok\":\"done\"}\n")?;
-            app.subscribers.add(stream);
+            let shell = pid.is_some_and(|p| app.peer_is_shell(p));
+            app.subscribers.add(stream, shell);
             return Ok(());
         }
-        Ok(r) => app.answer_peer(r, crate::permissions::peer_pid(&stream)),
+        Ok(r) => app.answer_peer(r, pid),
         Err(e) => Err(format!("not a request: {e}")),
     };
     let mut out = serde_json::to_string(&answer).map_err(std::io::Error::other)?;
     out.push('\n');
+    // An answer fits the socket's buffer but for a very long list; one
+    // that does not is given 100 ms for the client to read it.
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(Duration::from_millis(100)))?;
     (&stream).write_all(out.as_bytes())
 }
 
@@ -59,14 +127,44 @@ pub struct Subscribers {
     streams: Vec<UnixStream>,
     /// Joined since the last telling: they are told everything.
     new: Vec<UnixStream>,
-    told: [String; 8],
+    told: [String; 9],
+    /// Of the streams, those the shell reads.
+    shell: Vec<i32>,
 }
 
 impl Subscribers {
-    fn add(&mut self, stream: UnixStream) {
+    fn add(&mut self, stream: UnixStream, shell: bool) {
         if stream.set_nonblocking(true).is_ok() {
+            if shell {
+                use std::os::fd::AsRawFd;
+                self.shell.push(stream.as_raw_fd());
+            }
             self.new.push(stream);
         }
+    }
+
+    /// Whether the shell reads the event stream: it says what is told.
+    pub fn shell_listens(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        self.streams.iter().chain(&self.new).any(|s| self.shell.contains(&s.as_raw_fd()))
+    }
+
+    /// An event for the shell's streams alone (the keys it shows). One
+    /// that cannot take it now goes without: a key is no state to catch up
+    /// on.
+    pub fn tell_shell(&mut self, event: &stroma_ipc::Event) {
+        use std::os::fd::AsRawFd;
+        let mut line = serde_json::to_string(event).unwrap_or_default();
+        line.push('\n');
+        for mut st in self.streams.iter().filter(|s| self.shell.contains(&s.as_raw_fd())) {
+            let _ = st.write_all(line.as_bytes());
+        }
+    }
+
+    fn forget_gone(&mut self) {
+        use std::os::fd::AsRawFd;
+        let open: Vec<i32> = self.streams.iter().chain(&self.new).map(|s| s.as_raw_fd()).collect();
+        self.shell.retain(|fd| open.contains(fd));
     }
 }
 
@@ -89,6 +187,7 @@ impl App {
             stroma_ipc::Event::Permissions(self.permissions.records()),
             stroma_ipc::Event::Picking(self.pick_record()),
             stroma_ipc::Event::Zoom(self.zoom_records()),
+            stroma_ipc::Event::Config(self.config_read.clone()),
         ];
         let s = &mut self.subscribers;
         let mut changed = String::new();
@@ -110,6 +209,7 @@ impl App {
                 s.streams.push(st);
             }
         }
+        s.forget_gone();
     }
 }
 

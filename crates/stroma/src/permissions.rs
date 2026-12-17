@@ -175,6 +175,18 @@ pub fn under_shell(pid: i32, named: &[String]) -> bool {
     false
 }
 
+/// Whether a process runs in a sandbox of its own (Flatpak, Snap, bwrap,
+/// a container): in a mount namespace other than Stroma's, or one Stroma
+/// cannot read. Such a program reaching Stroma's socket (one given
+/// `xdg-run`) would otherwise run commands outside its sandbox through it.
+pub fn sandboxed(pid: i32) -> bool {
+    let ns = |p: &str| std::fs::read_link(format!("/proc/{p}/ns/mnt")).ok();
+    match (ns(&pid.to_string()), ns("self")) {
+        (Some(theirs), Some(ours)) => theirs != ours || std::path::Path::new(&format!("/proc/{pid}/root/.flatpak-info")).exists(),
+        _ => true,
+    }
+}
+
 /// The process at the other end of a socket.
 pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
     use std::os::fd::AsRawFd;
@@ -570,4 +582,23 @@ fn button(s: &mut Scene, label: &str, r: [f32; 4], primary: bool, hovered: bool,
     let _ = s.set(t, Prop::Color, Value::Color([ink[0], ink[1], ink[2], 1.0]), None);
     s.append(n, t);
     n
+}
+
+#[cfg(test)]
+mod tests {
+    /// Stroma's own process is not sandboxed; one in a mount namespace of
+    /// its own (as Flatpak's, bwrap's) is.
+    #[test]
+    fn a_process_in_its_own_mount_namespace_is_sandboxed() {
+        assert!(!super::sandboxed(std::process::id() as i32));
+        let Ok(mut child) = std::process::Command::new("unshare").args(["--user", "--map-root-user", "--mount", "sleep", "5"]).spawn() else {
+            eprintln!("no unshare: skipped");
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let boxed = super::sandboxed(child.id() as i32);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(boxed, "its own mount namespace");
+    }
 }

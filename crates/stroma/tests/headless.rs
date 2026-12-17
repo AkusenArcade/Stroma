@@ -643,6 +643,8 @@ struct Seen {
     permissions: Vec<stroma_ipc::PermissionAsk>,
     picking: Option<stroma_ipc::PickAsk>,
     zoom: Vec<stroma_ipc::Zoomed>,
+    config: Option<stroma_ipc::ConfigRead>,
+    combos: Vec<Vec<String>>,
 }
 
 impl Seen {
@@ -660,6 +662,8 @@ impl Seen {
                 Ok(Event::Permissions(p)) => self.permissions = p,
                 Ok(Event::Picking(p)) => self.picking = p,
                 Ok(Event::Zoom(z)) => self.zoom = z,
+                Ok(Event::Config(c)) => self.config = Some(c),
+                Ok(Event::Combo(c)) => self.combos.push(c.keys),
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -7471,3 +7475,98 @@ fn dialog_over_fullscreen(args: &[&str], said: &str) {
     assert!(there.contains(&format!(": {} at", parent.id)), "and elsewhere its window's: {there}");
 }
 
+/// The socket waits for no one: programs connecting and saying nothing, or
+/// saying their request slowly, hold only their own connections. Each was
+/// read with a 100 ms timeout on the compositor's loop (the review of
+/// 2026-12-15): twenty silent ones held it two seconds.
+#[test]
+fn the_socket_waits_for_no_one() {
+    let s = Stroma::start();
+    let silent: Vec<UnixStream> = (0..20).map(|_| UnixStream::connect(&s.socket).expect("connected")).collect();
+    let started = Instant::now();
+    for _ in 0..10 {
+        s.frames();
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "ten requests behind twenty silent connections took {took:?}");
+    // A request said in two halves, the second 300 ms after the first:
+    // answered all the same.
+    let slow = UnixStream::connect(&s.socket).expect("connected");
+    let line = format!("{}\n", serde_json::to_string(&Request::Version).unwrap());
+    let (a, b) = line.split_at(4);
+    (&slow).write_all(a.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.frames() > 0, true, "answered meanwhile");
+    (&slow).write_all(b.as_bytes()).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut back = String::new();
+    BufReader::new(&slow).read_line(&mut back).unwrap();
+    assert!(back.contains("\"version\""), "the slow request answered: {back}");
+    drop(silent);
+}
+
+/// Each reading of the configuration is told on the event stream: one that
+/// fails with its reason (the last good one stays), the next that reads
+/// with none; a shell says it (Bioma's OSD).
+#[test]
+fn the_event_stream_tells_each_reading_of_the_configuration() {
+    let s = Stroma::start();
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "the configuration as started", |s| s.config.as_ref().is_some_and(|c| c.reloads == 0 && c.error.is_none()));
+    let file = s.dir.join("config.toml");
+    let good = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{good}\n[layout\ngap = 3\n")).unwrap();
+    seen.until(&events, "the reading that failed", |s| s.config.as_ref().is_some_and(|c| c.reloads >= 1 && c.error.is_some()));
+    let error = seen.config.as_ref().unwrap().error.clone().unwrap();
+    assert_eq!(seen.config.as_ref().unwrap().changed, ["config.toml"], "the file it was read for");
+    assert!(!error.contains('\n') && error.chars().count() <= 161, "one short line: {error}");
+    std::fs::write(&file, &good).unwrap();
+    seen.until(&events, "the reading after", |s| s.config.as_ref().is_some_and(|c| c.reloads >= 2 && c.error.is_none()));
+}
+
+/// While the shell shows them, the combinations pressed are told: with
+/// Super, Ctrl or Alt held, a key, a button or the wheel; plain typing and
+/// Shift's capitals never.
+#[test]
+fn the_combinations_pressed_are_told_while_shown() {
+    const SUPER: u32 = 125;
+    const SHIFT: u32 = 42;
+    const CTRL: u32 = 29;
+    const KEY_T: u32 = 20;
+    const KEY_A: u32 = 30;
+    let s = Stroma::start();
+    let events = s.events();
+    let mut seen = Seen::default();
+    seen.until(&events, "everything", |s| s.keyboard.is_some());
+    let press = |s: &Stroma, keys: &[u32]| {
+        for k in keys {
+            s.key(*k, true);
+        }
+        for k in keys.iter().rev() {
+            s.key(*k, false);
+        }
+    };
+    // Not shown: nothing told.
+    press(&s, &[CTRL, KEY_A]);
+    s.ask(Request::ShowKeys(true));
+    press(&s, &[KEY_T]);
+    press(&s, &[SHIFT, KEY_T]);
+    press(&s, &[CTRL, SHIFT, KEY_A]);
+    s.input(Input::Axis { dy: 15.0, steps: 120 });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: 0x110, pressed: true });
+    s.input(Input::Button { button: 0x110, pressed: false });
+    s.key(SUPER, false);
+    s.ask(Request::ShowKeys(false));
+    press(&s, &[CTRL, KEY_T]);
+    seen.until(&events, "the combinations", |s| s.combos.len() >= 2);
+    std::thread::sleep(Duration::from_millis(300));
+    while let Ok(e) = events.try_recv() {
+        if let Event::Combo(c) = e {
+            seen.combos.push(c.keys);
+        }
+    }
+    let said: Vec<String> = seen.combos.iter().map(|k| k.join("+")).collect();
+    assert_eq!(said, ["Ctrl+Shift+a", "Super+MouseLeft"]);
+}

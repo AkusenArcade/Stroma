@@ -16,6 +16,11 @@
     sent once per client as resources named by a key; lists name them.
 
     This protocol is private to Stroma and Genoma, and changes with them.
+
+    What concerns the whole desktop (timing, window_look, glass_tint,
+    soften, tissue_look) is taken from the shell's client only (Bioma, or
+    what [permissions] shell names); another client's is ignored. Any
+    client sends its own surfaces' lists.
   </description>
 
   <interface name="stroma_scene_manager_v1" version="6">

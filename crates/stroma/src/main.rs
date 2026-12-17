@@ -20,6 +20,7 @@ mod found;
 mod foreign_toplevel;
 mod into;
 mod ipc;
+mod keys_shown;
 mod cast;
 mod casting;
 mod colour;
@@ -177,7 +178,7 @@ fn run(o: Options) -> Result<(), String> {
         }
     };
     let (config, problem) = stroma_config::Keeper::open(path);
-    if let Some(p) = problem {
+    if let Some(p) = &problem {
         log::error!("config: {p}; the defaults instead");
     }
     let mut events: EventLoop<'static, App> = EventLoop::try_new().map_err(|e| e.to_string())?;
@@ -230,6 +231,9 @@ fn run(o: Options) -> Result<(), String> {
     let startup = config.config().startup.clone();
     let protocols = protocols::Protocols::new(&server.handle, events.handle());
     let mut app = App::new(server, backend, renderer, fonts, surfaces::Surfaces::new(done), config, socket_path.clone(), heads, protocols);
+    if let Some(p) = &problem {
+        app.config_unread_at_start(p);
+    }
     let (rendered_tx, rendered) = channel::channel::<Instant>();
     events
         .handle()

@@ -36,8 +36,10 @@ impl Watch {
         events
             .insert_source(Generic::new(poll, Interest::READ, Mode::Level), move |_, _, app| {
                 let Some(w) = watch.as_mut() else { return Ok(PostAction::Remove) };
-                if w.changed() {
+                let names = w.changed();
+                if !names.is_empty() {
                     log::info!("config changed: reading it again");
+                    app.config_files_changed = names;
                     app.run(stroma_ipc::Action::ReloadConfig);
                     w.set(&app.config.watched());
                 }
@@ -78,17 +80,19 @@ impl Watch {
         }
     }
 
-    /// Whether any event since the last call names a config file.
-    fn changed(&mut self) -> bool {
+    /// The config's files named by the events since the last call, each
+    /// once: none, nothing of the config's changed.
+    fn changed(&mut self) -> Vec<String> {
         let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
-        let mut any = false;
+        let mut any: Vec<String> = Vec::new();
         let mut reader = inotify::Reader::new(self.fd.as_fd(), &mut buf);
         while let Ok(event) = reader.next() {
             let Some(dir) = self.dirs.iter().find(|(wd, _)| *wd == event.wd()).map(|(_, d)| d.clone()) else { continue };
             let Some(name) = event.file_name() else { continue };
             let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name.to_bytes()).to_owned();
-            if self.names.contains(&(dir, name)) {
-                any = true;
+            let file = name.to_string_lossy().into_owned();
+            if self.names.contains(&(dir, name)) && !any.contains(&file) {
+                any.push(file);
             }
         }
         any

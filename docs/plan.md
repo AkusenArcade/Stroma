@@ -1260,6 +1260,27 @@ Leads already known:
 - Stroma's VRAM grows from about 220 to 770 MB with one animated client.
 - The glass's GPU cost (frost rebuilt where damage meets it).
 
+### Added 2026-12-17
+
+- **The configuration's readings said** (Akusen, 2026-12-17, as niri
+  does): each reading is told on the event stream (`config`: how many,
+  and why the last could not be read, its first line); Bioma's OSD says a
+  file that could not be read until one is, and one read again after a
+  change by hand. Without a shell listening, Stroma's notification says
+  the failure and the reading after it.
+- **The keys shown** (Akusen, 2026-12-17, for his demonstration videos):
+  while the shell asks (`show-keys`), each combination with Super, Ctrl or
+  Alt held (a key, a button, the wheel's notch) is told to the shell's
+  event streams only (`combo`), never plain typing and never while locked;
+  Bioma draws them, switched on in its settings. Stroma's alone: on Wayland
+  only the compositor sees the keys, so the presenter's keys are not
+  Bioma's on every compositor after all (2026-11-30's answer, revised).
+- **The socket and the scene protocol guarded** (the review of
+  2026-12-15): a request is read as it comes, never waited for on the
+  loop; a sandboxed program (another mount namespace: Flatpak, Snap,
+  bwrap) is told the version and nothing else; what restyles the whole
+  desktop through stroma-scene-v1 is the shell's alone.
+
 ## Later, or maybe
 
 - Activity memory: things used together drawn near; "as yesterday at 18"
@@ -1277,7 +1298,7 @@ Leads already known:
 
 In Bioma's "Nuove idee" (his vault), so they work on every compositor: the
 latency cell; presenter tools in the utility cell (drawing on the screen,
-pointer highlight, keys shown).
+pointer highlight; the keys shown are Stroma's, 2026-12-17 above).
 
 ## Open questions carried forward
 

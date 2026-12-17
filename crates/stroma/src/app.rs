@@ -305,6 +305,18 @@ pub struct App {
     pub rendered_tx: Option<smithay::reexports::calloop::channel::Sender<Instant>>,
     /// The connections reading the event stream.
     pub subscribers: crate::ipc::Subscribers,
+    /// The socket's connections still reading their request, oldest
+    /// first, each by its number (crate::ipc).
+    pub(crate) ipc_waiting: Vec<(u64, smithay::reexports::calloop::RegistrationToken)>,
+    pub(crate) ipc_next: u64,
+    /// The configuration as last read, told on the event stream.
+    pub config_read: stroma_ipc::ConfigRead,
+    /// The files whose change the next reading is for (crate::watch).
+    pub(crate) config_files_changed: Vec<String>,
+    /// The shell shows the combinations pressed (crate::keys_shown), and
+    /// how many have been told.
+    pub(crate) show_keys: bool,
+    pub(crate) combos: u64,
     pub popups: crate::popups::Popups,
     pub protocols: crate::protocols::Protocols,
     /// Programs' questions: capture and input (crate::permissions).
@@ -431,6 +443,10 @@ pub(crate) fn text(s: &mut Scene, n: NodeId, p: Prop, t: &str) {
 /// A window's corners: the look's; square when it is the whole screen; on a
 /// scratchpad, which it fills to just inside its outline, round as that is
 /// there (Akusen, 2026-12-15: square, they stuck out of it).
+/// How long a configuration not read at the start waits for a shell to
+/// say so before Stroma's own notification does.
+const CONFIG_WAIT: Duration = Duration::from_secs(10);
+
 fn corners(look: &Look, fullscreen: bool, pad: bool) -> f32 {
     match (fullscreen, pad) {
         (false, _) => look.radius,
@@ -557,6 +573,12 @@ impl App {
             trim_watch: false,
             rendered_tx: None,
             subscribers: Default::default(),
+            ipc_waiting: Vec::new(),
+            config_read: Default::default(),
+            config_files_changed: Vec::new(),
+            show_keys: false,
+            combos: 0,
+            ipc_next: 0,
             permissions: Default::default(),
             restore: Default::default(),
             popups: Default::default(),
@@ -678,11 +700,48 @@ impl App {
         self.modes = c.modes.iter().map(|(n, b)| (n.clone(), self.resolve(b))).collect();
     }
 
+    /// The configuration read again, or not (`error`): told on the event
+    /// stream, and a shell listening says it. Without one, a desktop
+    /// notification says a file that could not be read, and the reading
+    /// after that one that could; a reading like the last says nothing.
+    pub(crate) fn config_was_read(&mut self, error: Option<&str>) {
+        let was_wrong = self.config_read.error.is_some();
+        self.config_read.reloads += 1;
+        self.config_read.error = error.map(crate::notice::reason);
+        self.config_read.changed = std::mem::take(&mut self.config_files_changed);
+        if self.subscribers.shell_listens() {
+            return;
+        }
+        match error {
+            Some(e) => crate::notice::tell("Stroma's configuration not read", &format!("{} The last one read stays.", crate::notice::reason(e))),
+            None if was_wrong => crate::notice::tell("Stroma's configuration read", "Its files are read again as they are now."),
+            None => {}
+        }
+    }
+
+    /// The configuration could not be read at the start (the defaults
+    /// stand in): told on the event stream; a notification says it if no
+    /// shell has come to listen by `CONFIG_WAIT`.
+    pub fn config_unread_at_start(&mut self, problem: &str) {
+        self.config_read.error = Some(crate::notice::reason(problem));
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(CONFIG_WAIT);
+        let _ = self.server.events.insert_source(timer, |_, _, app: &mut App| {
+            if app.config_read.reloads == 0 && !app.subscribers.shell_listens()
+                && let Some(e) = app.config_read.error.clone()
+            {
+                crate::notice::tell("Stroma's configuration not read", &format!("{e} Stroma started with its defaults."));
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+    }
+
     fn reload_config(&mut self) {
         let presets = self.config.config().presets.clone();
         let tissues = self.config.config().tissues.clone();
-        if let Err(e) = self.config.reload() {
-            // Bioma will show this (phase 1); the last good config stays.
+        let read = self.config.reload();
+        self.config_was_read(read.as_ref().err().map(String::as_str));
+        if let Err(e) = read {
+            // The last good config stays.
             log::error!("config not reloaded: {e}");
             return;
         }
@@ -2038,6 +2097,7 @@ impl App {
                 let (x, y) = self.pointer;
                 if pressed {
                     self.kept_for(Pressed::Button(button));
+                    self.pointer_shown(crate::keys_shown::button_name(button));
                 }
                 self.pointer_button(x, y, button, pressed, time);
                 if !pressed {
@@ -2046,10 +2106,17 @@ impl App {
             }
             Input::Key { code, pressed } => self.key(code, pressed, time),
             Input::Axis { dy, steps } => {
+                // A wheel's notches, not a touchpad's flow.
+                if steps != 0 {
+                    self.pointer_shown(if steps < 0 { "WheelUp" } else { "WheelDown" });
+                }
                 self.pointer_axis(dy, steps, time);
                 self.kept_for_a_scroll(true);
             }
             Input::HAxis { dx, steps } => {
+                if steps != 0 {
+                    self.pointer_shown(if steps < 0 { "WheelLeft" } else { "WheelRight" });
+                }
                 self.pointer_haxis(dx, steps, time);
                 self.kept_for_a_scroll(true);
             }
@@ -2139,9 +2206,15 @@ impl App {
             return;
         }
         let tty = matches!(self.backend, Backend::Tty(_));
+        let mut shown = None;
         let took = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |app, m, h| {
             if !pressed {
                 return FilterResult::Forward;
+            }
+            // A combination the shell shows: the key as the layout has it
+            // unshifted (Mod+Shift+F is `f`).
+            if app.show_keys {
+                shown = h.raw_latin_sym_or_raw_current_sym().map(|s| (*m, s));
             }
             // On a terminal, before any bind and locked or not: the
             // terminals are switched (xkb makes Ctrl+Alt+Fn these keysyms),
@@ -2182,6 +2255,9 @@ impl App {
                 None => FilterResult::Forward,
             }
         });
+        if let Some((m, sym)) = shown {
+            self.key_shown(&m, sym);
+        }
         if let Some(t) = took {
             self.suppressed.insert(code);
             match t {
@@ -3194,6 +3270,18 @@ impl App {
     /// only by the shell (crate::permissions), and input and screenshots
     /// only by the shell or a program allowed them, so the socket is no way
     /// around asking. Headless (tests, benches) the socket is free.
+    /// Whether a peer of the socket is a sandboxed program (not the
+    /// shell's, not a headless Stroma's tests).
+    pub(crate) fn peer_is_shell(&self, pid: i32) -> bool {
+        matches!(self.backend, Backend::Headless(_)) || crate::permissions::under_shell(pid, &self.config.config().permissions.shell)
+    }
+
+    pub(crate) fn peer_boxed(&self, peer: Option<i32>) -> bool {
+        let free = matches!(self.backend, Backend::Headless(_));
+        let named = &self.config.config().permissions.shell;
+        !free && !peer.is_some_and(|p| crate::permissions::under_shell(p, named)) && peer.is_none_or(crate::permissions::sandboxed)
+    }
+
     pub fn answer_peer(&mut self, request: Request, peer: Option<i32>) -> Answer {
         let free = matches!(self.backend, Backend::Headless(_));
         let named = self.config.config().permissions.shell.clone();
@@ -3204,7 +3292,13 @@ impl App {
                 app.config.config().permissions.policy(&path, power) == stroma_config::Policy::Allow
             })
         };
+        // A sandboxed program is told the version, nothing else: no
+        // actions (a command run outside its sandbox, the session ended),
+        // no windows' titles, no input or screenshots.
+        let boxed = self.peer_boxed(peer);
         match request {
+            Request::Version => self.answer(Request::Version),
+            _ if boxed => Err("not from a sandboxed program: only the version is told".into()),
             Request::AnswerPermission { id, answer } if free || shell => self.answer_permission(id, answer).map(|()| Reply::Done),
             Request::AnswerPermission { .. } => Err("a question is answered by the shell, or on Stroma's own dialog".into()),
             Request::ShowingPermission(id) if free || shell => {
@@ -3213,6 +3307,7 @@ impl App {
             }
             Request::ShowingPermission(_) => Err("only the shell shows questions".into()),
             Request::ShowingPick if !(free || shell) => Err("only the shell shows the choice".into()),
+            Request::ShowKeys(_) if !(free || shell) => Err("only the shell shows the keys".into()),
             Request::Input(_) if !may(self, stroma_ipc::Power::Input) => {
                 Err("input over the socket: only the shell, or a program `[permissions]` allows `input`".into())
             }
@@ -3276,6 +3371,11 @@ impl App {
             Request::AnswerPermission { id, answer } => self.answer_permission(id, answer).map(|()| Reply::Done),
             Request::ShowingPermission(id) => {
                 self.showing_permission(id);
+                Ok(Reply::Done)
+            }
+            Request::ShowKeys(on) => {
+                self.show_keys = on;
+                log::info!("keys {}", if on { "shown" } else { "no longer shown" });
                 Ok(Reply::Done)
             }
             Request::ShowingPick => {

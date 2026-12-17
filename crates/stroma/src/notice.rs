@@ -37,3 +37,50 @@ pub(crate) fn tell(summary: &str, body: &str) {
         log::debug!("notice not shown: {e}");
     }
 }
+
+/// A configuration problem said at a glance, on one line: its file by
+/// name, where in it, and why (a TOML error's last line), at most
+/// [`REASON`] characters. The whole is in the log, and `stroma config
+/// check` says it.
+///
+/// `/home/u/.config/stroma/config.toml: TOML parse error at line 47,
+/// column 8` … `unclosed table, expected ]` becomes `config.toml, line
+/// 47, column 8: unclosed table, expected ].`
+pub(crate) fn reason(e: &str) -> String {
+    let lines: Vec<&str> = e.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let Some(first) = lines.first() else { return String::new() };
+    // The file by its name.
+    let first = match first.split_once(": ") {
+        Some((path, rest)) if path.starts_with('/') => format!("{}: {rest}", path.rsplit('/').next().unwrap_or(path)),
+        _ => (*first).to_owned(),
+    };
+    // A TOML parse error: where, then why, its last line (the lines
+    // between quote the file).
+    let said = match (first.split_once(": TOML parse error at "), lines.last()) {
+        (Some((file, at)), Some(why)) if lines.len() > 1 && !why.contains('|') => format!("{file}, {at}: {why}"),
+        _ => first,
+    };
+    let mut out: String = said.chars().take(REASON).collect();
+    if said.chars().count() > REASON {
+        out.push('…');
+    }
+    if !out.ends_with(['.', '…']) {
+        out.push('.');
+    }
+    out
+}
+
+/// The most characters [`reason`] says.
+const REASON: usize = 160;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reason_is_its_file_where_and_why() {
+        let toml = "/home/u/.config/stroma/config.toml: TOML parse error at line 47, column 8\n       |\n    47 | [layout\n       |        ^\n    unclosed table, expected `]`\n";
+        assert_eq!(super::reason(toml), "config.toml, line 47, column 8: unclosed table, expected `]`.");
+        assert_eq!(super::reason("unknown field `gapp`, expected one of `gap`, `column`"), "unknown field `gapp`, expected one of `gap`, `column`.");
+        let long = "x".repeat(300);
+        assert_eq!(super::reason(&long).chars().count(), 161);
+    }
+}

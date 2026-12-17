@@ -439,6 +439,10 @@ pub enum Request {
     ShowingPick,
     /// Nothing is shared: the choice cancelled, the overview left.
     CancelPick,
+    /// The shell shows the combinations pressed (a presenter's keys, for
+    /// a video): [`Event::Combo`] told to it while on. Taken from the
+    /// shell only.
+    ShowKeys(bool),
 }
 
 /// A program waiting for a source to share, chosen in the overview.
@@ -722,6 +726,47 @@ pub enum Event {
     Picking(Option<PickAsk>),
     /// The monitors zoomed, and how far: none of them, an empty list.
     Zoom(Vec<Zoomed>),
+    /// The configuration as last read: at the start, and again each time
+    /// its files change. The shell says it (Bioma's OSD); without one that
+    /// listens, Stroma's desktop notification does, for a file it could not
+    /// read and for the one read again after.
+    Config(ConfigRead),
+    /// A combination pressed, while the shell asks to show them
+    /// ([`Request::ShowKeys`]): told to the shell's streams only, never
+    /// while locked, and only with Super, Ctrl or Alt held (never plain
+    /// typing, Shift's capitals included).
+    Combo(Combo),
+}
+
+/// A combination pressed ([`Event::Combo`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Combo {
+    /// The modifiers held, as `Super`, `Ctrl`, `Alt`, `Shift` in that
+    /// order, then the key (its xkb keysym's name, as the layout gives it
+    /// unshifted: `t`, `Return`, `Left`), a button (`MouseLeft`,
+    /// `MouseRight`, `MouseMiddle`, `MouseBack`, `MouseForward`) or the
+    /// wheel (`WheelUp`, `WheelDown`, `WheelLeft`, `WheelRight`).
+    pub keys: Vec<String>,
+    /// Counted since the start: the same combination twice is told twice.
+    pub n: u64,
+}
+
+/// The configuration read ([`Event::Config`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigRead {
+    /// Times read since the start, the start's not counted: each reading
+    /// is told, the same outcome again too.
+    pub reloads: u64,
+    /// Why it could not be read, its first line: the last one read stays.
+    /// None: read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The files whose change it was read again for, by name
+    /// (`config.toml`, `bioma-binds.toml`): a shell that wrote its own can
+    /// leave its own changes unsaid. None: asked (`reload-config`), or
+    /// the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
 }
 
 /// A monitor zoomed ([`Action::Zoom`]).

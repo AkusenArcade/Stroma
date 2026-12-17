@@ -7,6 +7,26 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **The configuration says whether it was read.** Each reading of the
+  configuration, at the start and at each change of its files, is told on
+  the event stream (`config`): what was wrong, on one line (the file, where
+  in it, why), and which files changed; the shell says it (Bioma's OSD, as
+  niri's own notice). Without a shell that
+  listens, a desktop notification says a configuration that could not be
+  read, and the reading that works after it.
+- **The keys pressed, shown for a video.** While the shell asks for them
+  (`show-keys`), each combination pressed with Super, Ctrl or Alt held, a
+  button with them or the wheel's notches, is told to the shell's event
+  stream (`combo`), and to no other program's. Plain typing and Shift's
+  capitals never are, nor anything while the screen is locked.
+- **A sandboxed program asks the socket nothing but the version.** A
+  program in a sandbox of its own (Flatpak, Snap, bwrap) that reaches
+  Stroma's socket could run a command outside its sandbox through it, or
+  end the session; it is refused. And the socket no longer waits on its
+  loop for a program that connects and says nothing, or says it slowly.
+- **Only the shell restyles the desktop through stroma-scene-v1** (the
+  motion's timing, the windows' look, the glass's tint, the softening, the
+  tissues' look). Any Genoma program could, for every window.
 - **A dialog over a fullscreen window shows over it, as a dialog.** A
   window made fullscreen was the whole screen to Stroma: its dialogs were
   drawn under it, the pointer never reached them and what they drew was

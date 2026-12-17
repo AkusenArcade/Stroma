@@ -126,22 +126,37 @@ fn read(fd: std::os::fd::OwnedFd, size: u32) -> Result<Vec<u8>, String> {
 }
 
 impl GlobalDispatch<StromaSceneManagerV1, ()> for App {
-    fn bind(_: &mut App, _: &DisplayHandle, _: &Client, resource: New<StromaSceneManagerV1>, _: &(), data: &mut DataInit<'_, App>) {
-        data.init(resource, ());
+    /// Any client draws its own surfaces by lists; only the shell's say
+    /// what is the whole desktop's (the timing, the windows' look, the
+    /// glass's tint, the softening, the tissues' look): a program's would
+    /// restyle every window (true: the shell's).
+    fn bind(app: &mut App, dh: &DisplayHandle, client: &Client, resource: New<StromaSceneManagerV1>, _: &(), data: &mut DataInit<'_, App>) {
+        let free = matches!(app.backend, crate::backend::Backend::Headless(_));
+        let named = &app.config.config().permissions.shell;
+        let shell = free || client.get_credentials(dh).is_ok_and(|c| crate::permissions::under_shell(c.pid, named));
+        data.init(resource, shell);
     }
 }
 
-impl Dispatch<StromaSceneManagerV1, ()> for App {
+impl Dispatch<StromaSceneManagerV1, bool> for App {
     fn request(
         app: &mut App,
         client: &Client,
         _: &StromaSceneManagerV1,
         request: protocol::stroma_scene_manager_v1::Request,
-        _: &(),
+        shell: &bool,
         _: &DisplayHandle,
         data: &mut DataInit<'_, App>,
     ) {
         use protocol::stroma_scene_manager_v1::Request;
+        let desktop = matches!(
+            request,
+            Request::Timing { .. } | Request::WindowLook { .. } | Request::GlassTint { .. } | Request::Soften { .. } | Request::TissueLook { .. }
+        );
+        if desktop && !*shell {
+            log::debug!("scene: the desktop's look asked by a program that is not the shell: refused");
+            return;
+        }
         let scene = &mut app.scene_protocol;
         match request {
             Request::GetScene { id, surface } => {
