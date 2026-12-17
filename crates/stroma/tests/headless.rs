@@ -3921,6 +3921,10 @@ fn a_drag_held_over_a_window_in_the_overview_leaves_onto_it() {
     s.input(Input::Motion { x: dx + 20.0, y: dy + 20.0 });
     s.act(Action::ToggleOverview);
     s.settle();
+    // Opened with the pointer over a window: it has not moved there, the
+    // overview stays.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(!s.log().contains("overview left"), "left without the pointer moving\n{}", s.log());
     let size = s.monitors()[0].size;
     let tw = s.windows().into_iter().find(|w| w.id == t).unwrap().place;
     let (x, y) = ((tw[0] + tw[2] / 2.0) * 0.5 + size[0] / 4.0, (tw[1] + tw[3] / 2.0) * 0.5 + size[1] / 4.0);
@@ -3928,8 +3932,14 @@ fn a_drag_held_over_a_window_in_the_overview_leaves_onto_it() {
         let f = f64::from(i) / 8.0;
         s.input(Input::Motion { x: dx + (x - dx) * f, y: dy + (y - dy) * f });
     }
-    // Held, the button still down.
-    std::thread::sleep(Duration::from_millis(1300));
+    // Held, the button still down: a ring grows toward the window's
+    // outline, a frame at each step though nothing else moves.
+    std::thread::sleep(Duration::from_millis(100));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_millis(400));
+    let drawn = s.frames() - before;
+    assert!(drawn >= 10, "{drawn} frames in 400 ms of the hold\n{}", s.log());
+    std::thread::sleep(Duration::from_millis(800));
     s.settle();
     assert!(s.log().contains("a drag held over a window"), "{}", s.log());
     assert_eq!(s.focused(), Some(t), "the overview left onto the window held over");

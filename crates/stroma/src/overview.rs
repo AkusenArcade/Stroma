@@ -105,6 +105,11 @@ pub struct Overview {
     /// overview opened: only then do the edges move the camera for it (a
     /// hot corner opened it with the pointer on two of them).
     edge_armed: bool,
+    /// Where the pointer was as the overview opened, until it has moved
+    /// from there: a file held over a window counts only from a pointer
+    /// moved in the overview, not one that happened to be over a window
+    /// as it opened.
+    opened_at: Option<(f64, f64)>,
     /// The pointer is in a hot corner: staying there does nothing more.
     cornered: bool,
     /// 0 without a query, 1 with its field whole, on the moving spring.
@@ -584,6 +589,7 @@ impl App {
         self.overview.panning = None;
         self.overview.dwell = None;
         self.overview.edge_armed = false;
+        self.overview.opened_at = Some(self.pointer);
         log::info!("overview");
         // The pointer leaves the window it was over: the overview is not
         // the windows'.
@@ -660,7 +666,9 @@ impl App {
         self.centre_rooms();
         let focus = self.focus_pan();
         let snapped = std::mem::take(&mut self.overview.snapped);
-        self.step_overview_springs(now) | edge | focus | snapped
+        // A file held over a window: its ring grows each frame.
+        let dwell = self.overview.open && self.overview.dragging_data && self.overview.dwell.is_some();
+        self.step_overview_springs(now) | edge | focus | snapped | dwell
     }
 
     /// A monitor showing another room has it in the middle: how far the
@@ -957,6 +965,12 @@ impl App {
         let at_edge = lx < EDGE || ly < EDGE || lx > w - EDGE || ly > h - EDGE;
         if !at_edge {
             self.overview.edge_armed = true;
+        }
+        if let Some(o) = self.overview.opened_at {
+            if (x - o.0).hypot(y - o.1) <= STILL {
+                return;
+            }
+            self.overview.opened_at = None;
         }
         let panning = at_edge && self.overview.edge_armed;
         let hovered = self.overview.hovered.filter(|_| !panning);
@@ -1378,6 +1392,28 @@ impl App {
                 let corner = lens.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
                 nodes.push(badge(&mut over, &(i + 1).to_string(), [corner[0] + 10.0, corner[1] + 10.0], look));
             }
+        }
+        // A file held over a window: a lit ring grows from where the
+        // pointer stopped to the window's outline, reaching it as the
+        // second is up and the overview leaves onto it. How far it has
+        // grown is how long it has been held.
+        if self.overview.open
+            && self.overview.dragging_data
+            && let Some((id, at, since)) = self.overview.dwell
+            && self.head_at(at.0, at.1) == head
+            && let Some(e) = self.windows.get(&id).and_then(|w| self.scene.extent(w.frame.node))
+        {
+            let t = (since.elapsed().as_secs_f32() / DWELL.as_secs_f32()).clamp(0.0, 1.0);
+            let of = self.lens_of(head, id);
+            let win = of.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
+            let (px, py) = self.heads[head].local(at.0, at.1);
+            let from = [px as f32, py as f32, 0.0, 0.0];
+            let r: [f32; 4] = std::array::from_fn(|i| from[i] + (win[i] - from[i]) * t);
+            // Round while small, the window's corners once it is near them.
+            let radius = (r[2].min(r[3]) / 2.0).min(look.radius * of.z);
+            let ring = lit_ring(&mut over, r, radius, look);
+            let _ = over.set(ring, Prop::Opacity, Value::Number((t * 4.0).min(1.0)), None);
+            nodes.push(ring);
         }
         if picked == Some(Picked::Screen) {
             let i = look.ring_width.max(2.0);
