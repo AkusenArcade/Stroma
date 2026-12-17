@@ -422,14 +422,14 @@ impl WaylandDndGrabHandler for App {
                 let Some(pointer) = seat.get_pointer() else { return source.cancel() };
                 let Some(start) = pointer.grab_start_data() else { return source.cancel() };
                 self.overview.dragging_data = true;
-                self.drag_began(icon);
+                self.drag_began(icon, false);
                 pointer.set_grab(self, DnDGrab::new_pointer(&dh, start, source, seat.clone()), serial, PointerFocusKeep::Keep);
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else { return source.cancel() };
                 let Some(start) = touch.grab_start_data() else { return source.cancel() };
                 self.overview.dragging_data = true;
-                self.drag_began(icon);
+                self.drag_began(icon, true);
                 touch.set_grab(self, DnDGrab::new_touch(&dh, start, source, seat.clone()), serial);
             }
         }

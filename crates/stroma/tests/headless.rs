@@ -3867,6 +3867,116 @@ fn a_drag_let_go_in_the_overview_lands_on_the_window_under_it() {
     assert_eq!(s.focused(), Some(t), "the overview left onto the window let go over");
 }
 
+/// Escape during a drag of data lets it go: its source is told it was
+/// cancelled, and the window under it is given nothing when the button
+/// is let go (Akusen 2026-12-17).
+#[test]
+fn escape_cancels_a_drag() {
+    const ESCAPE: u32 = 1;
+    let mut s = Stroma::start();
+    let target = s.client(&["--accept", "--colour", "40c060"]);
+    s.settle();
+    let t = s.windows()[0].id;
+    let source = s.client(&["--drag", "--colour", "c06040"]);
+    s.settle();
+    let windows = s.windows();
+    let d = windows.iter().find(|w| w.id != t).unwrap().place;
+    let tw = windows.iter().find(|w| w.id == t).unwrap().place;
+    let (dx, dy) = (d[0] + 100.0, d[1] + 100.0);
+    let (x, y) = (tw[0] + tw[2] / 2.0, tw[1] + tw[3] / 2.0);
+    s.input(Input::Motion { x: dx, y: dy });
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("dragging", Duration::from_secs(5));
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: dx + (x - dx) * f, y: dy + (y - dy) * f });
+    }
+    s.settle();
+    s.key(ESCAPE, true);
+    s.key(ESCAPE, false);
+    source.wait_for("drag cancelled", Duration::from_secs(5));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!target.said("dropped"), "nothing dropped\n{}", s.log());
+    assert!(s.log().contains("drag cancelled"));
+}
+
+/// A file dragged in the overview and held still over a window for a
+/// second: the overview leaves onto it, the drag still going, and let go
+/// there it lands (Akusen 2026-12-17).
+#[test]
+fn a_drag_held_over_a_window_in_the_overview_leaves_onto_it() {
+    let mut s = Stroma::start();
+    let target = s.client(&["--accept", "--colour", "40c060"]);
+    s.settle();
+    let t = s.windows()[0].id;
+    let source = s.client(&["--drag", "--colour", "c06040"]);
+    s.settle();
+    let d = s.windows().into_iter().find(|w| w.id != t).unwrap();
+    let (dx, dy) = (d.place[0] + 100.0, d.place[1] + 100.0);
+    s.input(Input::Motion { x: dx, y: dy });
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("dragging", Duration::from_secs(5));
+    s.input(Input::Motion { x: dx + 20.0, y: dy + 20.0 });
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let size = s.monitors()[0].size;
+    let tw = s.windows().into_iter().find(|w| w.id == t).unwrap().place;
+    let (x, y) = ((tw[0] + tw[2] / 2.0) * 0.5 + size[0] / 4.0, (tw[1] + tw[3] / 2.0) * 0.5 + size[1] / 4.0);
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: dx + (x - dx) * f, y: dy + (y - dy) * f });
+    }
+    // Held, the button still down.
+    std::thread::sleep(Duration::from_millis(1300));
+    s.settle();
+    assert!(s.log().contains("a drag held over a window"), "{}", s.log());
+    assert_eq!(s.focused(), Some(t), "the overview left onto the window held over");
+    assert!(!source.said("drag cancelled"), "the drag still going");
+    s.input(Input::Button { button: 272, pressed: false });
+    target.wait_for("dropped stroma", Duration::from_secs(5));
+    source.wait_for("drag finished", Duration::from_secs(5));
+}
+
+/// A file dragged in the overview near a screen's edge moves the map's
+/// camera, as a window dragged there does; not the edges it came in on
+/// before it has left them (a hot corner opens the overview there).
+#[test]
+fn a_drag_near_the_edge_of_the_overview_moves_its_camera() {
+    const ESCAPE: u32 = 1;
+    let mut s = Stroma::start();
+    let source = s.client(&["--drag", "--colour", "c06040"]);
+    s.settle();
+    let d = s.windows()[0].place;
+    let (dx, dy) = (d[0] + 100.0, d[1] + 100.0);
+    s.input(Input::Motion { x: dx, y: dy });
+    s.input(Input::Button { button: 272, pressed: true });
+    source.wait_for("dragging", Duration::from_secs(5));
+    let size = s.monitors()[0].size;
+    // To the top edge, then the overview: the camera stays.
+    s.input(Input::Motion { x: size[0] / 2.0, y: 2.0 });
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (x0, y0, _) = colour_at(&s, RED).expect("the window, drawn back");
+    // Away from the edges, over nothing above the rooms.
+    s.input(Input::Motion { x: size[0] / 2.0, y: 120.0 });
+    s.settle();
+    let (x1, y1, _) = colour_at(&s, RED).expect("still seen");
+    assert!((x1 - x0).abs() < 2.0 && (y1 - y0).abs() < 2.0, "the camera still: {x0},{y0} → {x1},{y1}");
+    // Held at the right edge: the camera goes right, the plane left.
+    s.input(Input::Motion { x: size[0] - 4.0, y: 120.0 });
+    std::thread::sleep(Duration::from_millis(400));
+    s.key(ESCAPE, true);
+    s.key(ESCAPE, false);
+    source.wait_for("drag cancelled", Duration::from_secs(5));
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let (x2, _, _) = colour_at(&s, RED).expect("still seen");
+    assert!(x2 < x1 - 100.0, "moved left on the screen: {x1} → {x2}\n{}", s.log());
+    assert!(!s.log().contains("overview left"), "Escape let the drag go, the overview kept");
+}
+
 /// A program's shortcuts, bound through the GlobalShortcuts portal: the
 /// keys it would like, or the config's; pressed with any window in focus,
 /// the program is told (Activated, then Deactivated as they are let go).

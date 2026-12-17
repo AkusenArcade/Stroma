@@ -20,7 +20,10 @@
 //! program, the others dimmed. Leaving by a key focuses the window under
 //! the pointer and brings the pointer onto it where it was, so a file
 //! dragged in from a window lands where it is let go — released over a
-//! window in the overview, it is dropped there.
+//! window in the overview, it is dropped there. A file held still over a
+//! window for a second leaves the overview onto it, the drag still going,
+//! and held near a screen's edge it moves the map's camera as a window
+//! dragged does, so the window it is for can be reached.
 //!
 //! Zoomed on it is the map (plan, phase 8): from a room the whole screen to
 //! every room, its camera moved only when asked (a drag on nothing, the
@@ -50,6 +53,10 @@ const NOTCH: f64 = 1.3;
 /// camera that way, this fast at the edge (units of the screen a second).
 const EDGE: f64 = 56.0;
 const EDGE_SPEED: f64 = 1400.0;
+/// A drag of data held this long over a window leaves the overview onto
+/// it (Akusen 2026-12-17), moving no further than `STILL`, logical units.
+const DWELL: std::time::Duration = std::time::Duration::from_secs(1);
+const STILL: f64 = 10.0;
 /// A room's border lights as a dragged window comes within this of it,
 /// screen units: the nearer, the brighter.
 const REACH: f32 = 320.0;
@@ -90,6 +97,14 @@ pub struct Overview {
     pub query: String,
     /// A client's drag of data under way (crate::server).
     pub dragging_data: bool,
+    /// A drag of data held over a window: which, where the pointer was,
+    /// since when; and whether a timer is waiting on it.
+    dwell: Option<(WindowId, (f64, f64), Instant)>,
+    dwell_timer: bool,
+    /// A drag of data has been away from the screen's edges since the
+    /// overview opened: only then do the edges move the camera for it (a
+    /// hot corner opened it with the pointer on two of them).
+    edge_armed: bool,
     /// The pointer is in a hot corner: staying there does nothing more.
     cornered: bool,
     /// 0 without a query, 1 with its field whole, on the moving spring.
@@ -567,6 +582,8 @@ impl App {
         self.overview.pan.clear();
         self.overview.pan_drawn.clear();
         self.overview.panning = None;
+        self.overview.dwell = None;
+        self.overview.edge_armed = false;
         log::info!("overview");
         // The pointer leaves the window it was over: the overview is not
         // the windows'.
@@ -600,6 +617,7 @@ impl App {
         self.overview.open = false;
         self.overview.press = None;
         self.overview.panning = None;
+        self.overview.dwell = None;
         self.overview.hovered = None;
         self.overview.query.clear();
         self.dim_unfound();
@@ -716,9 +734,12 @@ impl App {
 
     /// A window dragged in the map held near a screen's edge: the camera
     /// goes that way, faster the nearer the edge, the window and its
-    /// placeholder with the pointer. Whether it moves.
+    /// placeholder with the pointer. A drag of data (a file) too, once it
+    /// has been away from the edges. Whether it moves.
     fn edge_pan(&mut self, now: Instant) -> bool {
-        let dragging = self.overview.open && matches!(self.overview.press, Some(Press { window: Some(_), dragged: true, .. }));
+        let window = matches!(self.overview.press, Some(Press { window: Some(_), dragged: true, .. }));
+        let data = self.overview.dragging_data && self.overview.edge_armed;
+        let dragging = self.overview.open && (window || data);
         if !dragging {
             self.overview.edge_last = None;
             return false;
@@ -920,6 +941,65 @@ impl App {
             self.overview.hovered = hovered;
             self.relight();
         }
+        if self.overview.dragging_data {
+            self.drag_dwell(x, y);
+        }
+    }
+
+    /// A drag of data in the overview moved, or the camera under it: held
+    /// still over a window, a second from now the overview leaves onto it;
+    /// moved, over another window or nothing, or moving the camera at an
+    /// edge, it waits again.
+    fn drag_dwell(&mut self, x: f64, y: f64) {
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let (w, h) = (f64::from(self.heads[head].size.0), f64::from(self.heads[head].size.1));
+        let at_edge = lx < EDGE || ly < EDGE || lx > w - EDGE || ly > h - EDGE;
+        if !at_edge {
+            self.overview.edge_armed = true;
+        }
+        let panning = at_edge && self.overview.edge_armed;
+        let hovered = self.overview.hovered.filter(|_| !panning);
+        let still = match (self.overview.dwell, hovered) {
+            (Some((id, at, _)), Some(now)) => id == now && (x - at.0).hypot(y - at.1) <= STILL,
+            _ => false,
+        };
+        if still {
+            return;
+        }
+        self.overview.dwell = hovered.map(|id| (id, (x, y), Instant::now()));
+        if self.overview.dwell.is_some() && !self.overview.dwell_timer {
+            self.overview.dwell_timer = true;
+            let timer = smithay::reexports::calloop::timer::Timer::from_duration(DWELL);
+            let _ = self.server.events.insert_source(timer, |_, _, app: &mut App| app.dwell_ended());
+        }
+    }
+
+    /// The timer of a drag held over a window: the overview left onto it
+    /// if it has been there a second, else waiting the rest of it.
+    fn dwell_ended(&mut self) -> smithay::reexports::calloop::timer::TimeoutAction {
+        use smithay::reexports::calloop::timer::TimeoutAction;
+        let held = self.overview.dwell.filter(|_| self.overview.open && self.overview.dragging_data);
+        let Some((id, _, since)) = held else {
+            self.overview.dwell_timer = false;
+            return TimeoutAction::Drop;
+        };
+        let left = DWELL.saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            return TimeoutAction::ToDuration(left);
+        }
+        self.overview.dwell_timer = false;
+        log::info!("a drag held over a window: the overview left onto it");
+        self.overview.hovered = Some(id);
+        self.leave_overview(Some(id), true);
+        // The window has just been told the drag entered it; a client
+        // decides what it takes as the drag moves (GTK accepts nothing on
+        // entering): a motion where the pointer is, so a drop let go
+        // without moving again is taken.
+        let (x, y) = self.pointer;
+        let time = self.start.elapsed().as_millis() as u32;
+        self.pointer_moved(x, y, time);
+        TimeoutAction::Drop
     }
 
     /// Whether the focus follows the pointer in the overview now.

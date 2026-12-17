@@ -2239,6 +2239,10 @@ impl App {
             if sym == Keysym::Escape && app.moving.is_some() {
                 return FilterResult::Intercept(Took::PutBack);
             }
+            // A drag of data (a file): Escape lets it go, dropped nowhere.
+            if sym == Keysym::Escape && app.overview.dragging_data && !app.lock.is_locked() {
+                return FilterResult::Intercept(Took::CancelDrag);
+            }
             // Stroma's own question (crate::permissions): Return allows
             // once, Escape denies.
             if app.permissions.own.is_some() && !app.lock.is_locked() && matches!(sym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape) {
@@ -2265,6 +2269,7 @@ impl App {
                 Took::Shortcut(session, id) => self.shortcut_pressed(code, session, id, time),
                 Took::Overview(sym) => self.overview_key(sym),
                 Took::PutBack => self.move_cancel(),
+                Took::CancelDrag => self.cancel_drag(),
                 Took::Question(allow) => self.own_question_key(allow),
                 Took::Terminal(n) => {
                     if let Backend::Tty(t) = &mut self.backend {
@@ -4294,6 +4299,8 @@ enum Took {
     End,
     /// Escape while a window is moved by hand.
     PutBack,
+    /// Escape while a drag of data is under way.
+    CancelDrag,
     /// Return (true) or Escape on Stroma's own question.
     Question(bool),
 }
