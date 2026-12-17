@@ -105,12 +105,20 @@ pub(crate) struct Win {
     /// once it has answered this configure, its first pictures being
     /// still the tiled size.
     centre_after: Option<smithay::utils::Serial>,
+    /// When it first showed, while a title it is given late may still
+    /// place it (App::placed_by_title); none once placed by hand.
+    shown: Option<Instant>,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
 /// How long after the overview leaves onto a window a drag let go there
 /// is dropped: the window answers the drag's entering first.
 const DROP_AFTER_MS: u64 = 150;
+/// How long after a window first shows a title given to it still floats
+/// or tiles it by the rules: a browser names a window a page opened (a
+/// sign-in's) once the page has loaded, after it has shown (Zen: 60 ms
+/// after, from a file; later over the network).
+const LATE_TITLE: Duration = Duration::from_secs(5);
 /// A touchpad's scroll distance that counts as one notch of a bound wheel.
 const WHEEL_FINGER: f64 = 50.0;
 
@@ -734,7 +742,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false, held: false, centre_after: None });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false, held: false, centre_after: None, shown: None });
         self.order();
     }
 
@@ -1221,7 +1229,67 @@ impl App {
             self.shade(id);
             let (title, app_id) = self.title_of(surface);
             self.list_window(surface, &title, &app_id);
+            self.placed_by_title(id);
         }
+    }
+
+    /// A window named only after it showed: floating or tiled again by
+    /// the rules that find it now. A browser's window a page opened (a
+    /// sign-in with Google, with PayPal) is first named as the browser's
+    /// every window is, then as its page once loaded: a rule on that title
+    /// takes it then. Only in its first seconds (LATE_TITLE), while it is
+    /// where it opened, and while another window of its program is open
+    /// (the one that opened it): the program's first window, named by a
+    /// page it restores, stays where it opened.
+    fn placed_by_title(&mut self, id: WindowId) {
+        let Some(win) = self.windows.get(&id) else { return };
+        if win.shown.is_none_or(|t| t.elapsed() > LATE_TITLE) || win.fullscreen || self.space.room_of(id).is_none() {
+            return;
+        }
+        let (title, app_id) = win.toplevel.title_and_app();
+        let dialog = win.toplevel.is_dialog();
+        if !self.windows.iter().any(|(o, w)| *o != id && w.mapped && w.toplevel.title_and_app().1 == app_id) {
+            return;
+        }
+        let (mut floating, mut size) = (None, None);
+        for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title, dialog)) {
+            floating = floating.or(r.floating);
+            size = size.or(r.size);
+        }
+        let Some(floating) = floating.filter(|f| *f != self.space.is_floating(id)) else { return };
+        log::debug!("window {id}: named \"{title}\" after it showed, {}", if floating { "floating" } else { "tiled" });
+        let screen = self.heads[self.head_of_window(id)].size;
+        let size = size.map(|[w, h]| Size { w, h });
+        // Without a size of the rule's, the client chooses (a page's
+        // window: the size the page asked for).
+        let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
+        self.space.toggle_floating(id, placeholder);
+        let win = self.windows.get_mut(&id).expect("found above");
+        win.asked = None;
+        win.asked_place = None;
+        if floating {
+            match (size, &win.toplevel) {
+                (Some(s), _) => {
+                    let asked = (s.w.round() as i32, s.h.round() as i32);
+                    win.asked = Some(asked);
+                    win.toplevel.ask(asked, (0, 0));
+                    // Shown already: told now, not at its next commit.
+                    if let crate::window::Toplevel::Xdg(t) = &win.toplevel {
+                        t.send_pending_configure();
+                    }
+                }
+                (None, crate::window::Toplevel::Xdg(t)) => {
+                    t.with_pending_state(|s| s.size = Some((0, 0).into()));
+                    win.centre_after = t.send_pending_configure();
+                }
+                (None, _) => {
+                    let asked = (placeholder.w.round() as i32, placeholder.h.round() as i32);
+                    win.asked = Some(asked);
+                    win.toplevel.ask(asked, (0, 0));
+                }
+            }
+        }
+        self.arrange();
     }
 
     /// A window that asked to come forward and was not let: urgent, for
@@ -1668,6 +1736,7 @@ impl App {
         let win = self.windows.get_mut(&id).expect("found above");
         if !win.mapped && !parts.is_empty() {
             win.mapped = true;
+            win.shown = Some(Instant::now());
             let (title, app_id) = self.title_of(root);
             self.list_window(root, &title, &app_id);
             self.shade(id);
@@ -2786,6 +2855,8 @@ impl App {
                     self.space.toggle_floating(id, size);
                     if let Some(w) = self.windows.get_mut(&id) {
                         w.asked = None;
+                        // Placed by hand: a title it is given late leaves it.
+                        w.shown = None;
                     }
                 }
             }

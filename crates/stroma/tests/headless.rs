@@ -1267,6 +1267,37 @@ fn rules_send_windows_to_declared_rooms_and_float_them() {
 }
 
 #[test]
+fn a_title_given_once_shown_floats_a_programs_second_window() {
+    // A browser's window a page opened: named as the browser's every
+    // window first, as its page once it has shown.
+    let mut s = Stroma::start_config("[[rule]]\napp-id = \"^org\\\\.test\\\\.Browser$\"\ntitle = \"^Sign in\"\nfloating = true\n\n[[rule]]\napp-id = \"Shop\"\ntitle = \"^Log in\"\nfloating = true\nsize = [300, 200]\n");
+    // The program's first window, named so by a page it restores, stays.
+    s.client(&["--app-id", "org.test.Browser", "--title-later", "Sign in - Accounts"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    let first = s.windows().into_iter().find(|w| w.app_id.as_deref() == Some("org.test.Browser")).unwrap();
+    assert!(!first.floating, "the program's only window");
+    // A second one, opened while the first is: floating, at its own size.
+    s.client(&["--app-id", "org.test.Browser", "--title-later", "Sign in - Accounts"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    let popup = s.windows().into_iter().find(|w| w.id != first.id).unwrap();
+    assert!(popup.floating, "named a sign-in once shown");
+    assert_eq!((popup.place[2], popup.place[3]), (256.0, 256.0), "the size its client chose");
+    // A title of another kind leaves a second window tiled.
+    s.client(&["--app-id", "org.test.Browser", "--title-later", "News"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    let news = s.windows().into_iter().find(|w| w.title.as_deref() == Some("News")).unwrap();
+    assert!(!news.floating);
+    // A rule's size: asked of it at once, shown as it is.
+    s.client(&["--app-id", "org.test.Shop"]);
+    s.settle();
+    s.client(&["--app-id", "org.test.Shop", "--title-later", "Log in to your account"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    let shop = s.windows().into_iter().find(|w| w.title.as_deref() == Some("Log in to your account")).unwrap();
+    assert!(shop.floating);
+    assert_eq!((shop.place[2], shop.place[3], shop.rect[2], shop.rect[3]), (300.0, 200.0, 300.0, 200.0), "the rule's size, drawn");
+}
+
+#[test]
 fn a_bar_lists_the_rooms_and_shows_one() {
     let mut s = Stroma::start_config("[[room]]\nname = \"web\"\n\n[[room]]\nname = \"chat\"\n");
     let events = s.events();

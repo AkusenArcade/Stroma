@@ -433,6 +433,9 @@ struct Client {
     /// picture, for what bends it to show.
     stripes: Option<u32>,
     fixed: Option<(u32, u32)>,
+    /// `--title-later`: titled so once its first picture is shown, as a
+    /// browser names a window a page opened once the page has loaded.
+    title_later: Option<String>,
     /// `--child`: a dialog of its window, once that is drawn.
     child_wanted: bool,
     child: Option<Window>,
@@ -1070,6 +1073,7 @@ fn main() {
         clear: args.iter().any(|a| a == "--clear"),
         opaque: args.iter().any(|a| a == "--opaque"),
         stripes: value("--stripes").and_then(|n| n.parse().ok()),
+        title_later: value("--title-later"),
         fixed: args.iter().position(|a| a == "--fixed").map(|i| (args[i + 1].parse().expect("a width"), args[i + 2].parse().expect("a height"))),
         blur: None,
         pq: None,
@@ -1405,6 +1409,11 @@ impl WindowHandler for Client {
         let w = configure.new_size.0.map_or(own.0, |v| v.get());
         let h = configure.new_size.1.map_or(own.1, |v| v.get());
         self.configured(qh, w, h);
+        if let Some(t) = self.title_later.take() {
+            window.set_title(t);
+            window.commit();
+            println!("retitled");
+        }
         if let (Some((x, y, sw, sh)), Some(sub)) = (self.sub_wanted.take(), &self.subcompositor) {
             let (subsurface, surface) = sub.create_subsurface(window.wl_surface().clone(), qh);
             let (buffer, canvas) = self.pool.create_buffer(sw, sh, sw * 4, wl_shm::Format::Xrgb8888).expect("a buffer");

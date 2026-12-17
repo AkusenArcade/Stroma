@@ -135,6 +135,9 @@ pub struct Rule {
     /// Only a dialog (a window with a parent), or only a window without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<WindowKind>,
+    /// Floating, or tiled. Matched again on a title the window is given in
+    /// its first seconds, while another window of its program is open: a
+    /// browser names a window a page opened (a sign-in) only once it shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floating: Option<bool>,
     /// A declared room's name.

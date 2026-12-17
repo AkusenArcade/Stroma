@@ -5,6 +5,23 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- **A browser's sign-in window can float.** A window a page opens (signing in
+  with Google, paying with PayPal) is named by the browser like any other
+  window and takes its page's title only once it has shown, so a rule on
+  that title never found it. A rule's `floating` and `size` now also take a
+  window by a title it is given in its first seconds, while another window
+  of its program is open. For example:
+
+  ```toml
+  [[rule]]
+  app-id = "^(zen|firefox|chromium|google-chrome|brave-browser)$"
+  title = "(?i)(sign ?in|log ?in|accedi|paypal|authori[sz]e)"
+  floating = true
+  size = [560, 720]
+  ```
+
 ## 0.1.0-beta.13 — 2026-12-17
 
 - **A Windows program's dialog under Wine takes the keys and the clicks, and
