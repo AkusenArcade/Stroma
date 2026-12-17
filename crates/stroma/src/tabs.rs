@@ -6,11 +6,16 @@
 //! as a drop would (Bioma's tab component). Stroma draws it, so every shell
 //! has it, in the colours the shell gives.
 //!
+//! Each capsule leads with its program's icon (found by its app id, as
+//! Genoma's cells find it, on a thread of its own: the lookup reads the
+//! icon themes on disk), where there is one.
+//!
 //! A group is formed by a window dragged onto the middle of another, by
 //! `group-with`, or by a rule's `group = true`; a window leaves it dragged
 //! out by its capsule, or by `ungroup`, and a group of one is none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use genoma_core::timing::Timing;
 use genoma_scene::{Kind, NodeId, Prop, Role, Value};
@@ -28,16 +33,21 @@ const OUT: f64 = 40.0;
 const MIDDLE: f64 = 0.3;
 
 const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
-const MUTED: [f32; 4] = [0.92, 0.95, 0.90, 0.6];
+const MUTED: [f32; 4] = [0.92, 0.95, 0.90, QUIET];
 const EXPRESSIVE: &str = "IBM Plex Serif";
+/// A program's icon in its capsule, and the space after it.
+const ICON: f32 = 16.0;
+const ICON_GAP: f32 = 7.0;
+/// What a tab not shown is drawn at, its icon as its title.
+const QUIET: f32 = 0.6;
 
 pub(crate) struct Group {
     members: Vec<WindowId>,
     shown: usize,
     track: NodeId,
     pill: NodeId,
-    /// Each tab's cell and the title in it.
-    labels: Vec<(NodeId, NodeId)>,
+    /// Each tab's cell, its program's icon and the title in it.
+    labels: Vec<(NodeId, NodeId, NodeId)>,
     /// Where its strip was laid last, on the plane, and its head.
     band: Option<(Rect, usize)>,
 }
@@ -51,6 +61,12 @@ pub(crate) struct Tabs {
     pub(crate) joining: Option<WindowId>,
     /// New windows a rule puts into a group once they show.
     pub(crate) wanting: HashSet<WindowId>,
+    /// Each program's icon, by app id, once looked up (none found: none).
+    icons: HashMap<String, Option<PathBuf>>,
+    /// App ids whose icon is being looked up.
+    asked: HashSet<String>,
+    /// Where a lookup's thread gives its answer back to the loop.
+    pub(crate) icons_found: Option<calloop::channel::Sender<(String, Option<PathBuf>)>>,
 }
 
 impl App {
@@ -66,6 +82,40 @@ impl App {
     /// A window kept in a group, not the one it shows.
     pub(crate) fn tab_hidden(&self, w: WindowId) -> bool {
         self.group_of(w).is_some_and(|g| self.tabs.groups[g].members[self.tabs.groups[g].shown] != w)
+    }
+
+    /// A program's icon for its capsule: known, or looked up on a thread
+    /// (the capsule shows its title alone until it is found).
+    fn tab_icon(&mut self, app: &str) -> Option<PathBuf> {
+        if app.is_empty() {
+            return None;
+        }
+        if let Some(found) = self.tabs.icons.get(app) {
+            return found.clone();
+        }
+        if let Some(tx) = self.tabs.icons_found.clone()
+            && self.tabs.asked.insert(app.to_owned())
+        {
+            let owned = app.to_owned();
+            let spawned = std::thread::Builder::new().name("stroma-icon".into()).spawn(move || {
+                let found = genoma_core::icons::app_icon(&owned);
+                let _ = tx.send((owned, found));
+            });
+            if spawned.is_err() {
+                self.tabs.asked.remove(app);
+                self.tabs.icons.insert(app.to_owned(), None);
+            }
+        }
+        None
+    }
+
+    /// A lookup's answer: kept, and the strips laid again with it.
+    pub(crate) fn tab_icon_found(&mut self, app: String, found: Option<PathBuf>) {
+        self.tabs.asked.remove(&app);
+        self.tabs.icons.insert(app, found);
+        if !self.tabs.groups.is_empty() {
+            self.arrange();
+        }
     }
 
     /// The scene nodes of the groups' strips, over the tiles.
@@ -264,7 +314,6 @@ impl App {
         }
         let placed = self.space.arrange();
         let look = self.look;
-        let overview = self.overview.open || self.overview.amount > 0.0;
         for gi in 0..self.tabs.groups.len() {
             let shown = self.tabs.groups[gi].members[self.tabs.groups[gi].shown];
             let p = placed.iter().find(|p| p.window == shown);
@@ -279,7 +328,9 @@ impl App {
             let band = Rect::new(p.rect.x, p.rect.y - BAND, p.rect.w, f64::from(TRACK));
             let was = self.tabs.groups[gi].band;
             self.tabs.groups[gi].band = Some((band, head));
-            let titles: Vec<String> = self.tabs.groups[gi].members.iter().map(|m| self.windows.get(m).map(|w| w.toplevel.title_and_app()).map(|(t, a)| if t.is_empty() { a } else { t }).unwrap_or_default()).collect();
+            let named: Vec<(String, String)> = self.tabs.groups[gi].members.iter().map(|m| self.windows.get(m).map(|w| w.toplevel.title_and_app()).unwrap_or_default()).collect();
+            let titles: Vec<String> = named.iter().map(|(t, a)| if t.is_empty() { a.clone() } else { t.clone() }).collect();
+            let icons: Vec<Option<PathBuf>> = named.iter().map(|(_, a)| self.tab_icon(a)).collect();
             let n = titles.len();
             let chosen = self.tabs.groups[gi].shown;
             let (track, pill) = (self.tabs.groups[gi].track, self.tabs.groups[gi].pill);
@@ -291,16 +342,23 @@ impl App {
                 let _ = s.set(cell, Prop::Attach, Value::Text("corner".into()), None);
                 let _ = s.set(cell, Prop::Align, Value::Text("center".into()), None);
                 let _ = s.set(cell, Prop::Justify, Value::Text("center".into()), None);
+                let _ = s.set(cell, Prop::Direction, Value::Text("row".into()), None);
+                let _ = s.set(cell, Prop::Gap, Value::Number(ICON_GAP), None);
+                let icon = s.create(Kind::Image, Role::None);
+                let _ = s.set(icon, Prop::Width, Value::Number(ICON), None);
+                let _ = s.set(icon, Prop::Height, Value::Number(ICON), None);
+                let _ = s.set(icon, Prop::Present, Value::Bool(false), None);
+                s.append(cell, icon);
                 let t = s.create(Kind::Text, Role::None);
                 let _ = s.set(t, Prop::Font, Value::Text(EXPRESSIVE.into()), None);
                 let _ = s.set(t, Prop::FontSize, Value::Number(13.0), None);
                 let _ = s.set(t, Prop::Ellipsize, Value::Text("end".into()), None);
                 s.append(cell, t);
                 s.append(track, cell);
-                self.tabs.groups[gi].labels.push((cell, t));
+                self.tabs.groups[gi].labels.push((cell, icon, t));
             }
             while self.tabs.groups[gi].labels.len() > n {
-                let (cell, _) = self.tabs.groups[gi].labels.pop().expect("more than n");
+                let (cell, _, _) = self.tabs.groups[gi].labels.pop().expect("more than n");
                 self.scene.remove(cell);
             }
             let x = origin.0 + (band.x - view.x) as f32;
@@ -311,7 +369,8 @@ impl App {
             let t = if was.is_some() { timing } else { None };
             let labels = self.tabs.groups[gi].labels.clone();
             let s = &mut self.scene;
-            let _ = s.set(track, Prop::Present, Value::Bool(!overview && !full), None);
+            // In the overview too, through its lens as the windows are.
+            let _ = s.set(track, Prop::Present, Value::Bool(!full), None);
             num(s, track, Prop::OffsetX, x, t);
             num(s, track, Prop::OffsetY, y, t);
             num(s, track, Prop::Width, w, t);
@@ -329,8 +388,18 @@ impl App {
             col(s, pill, Prop::Fill, [look.tint[0], look.tint[1], look.tint[2], 0.22]);
             col(s, pill, Prop::RimTop, look.ring_from);
             col(s, pill, Prop::RimBottom, look.ring_to);
-            for (i, ((cell, text), title)) in labels.iter().zip(&titles).enumerate() {
-                let (cell, text) = (*cell, *text);
+            for (i, (((cell, icon, text), title), file)) in labels.iter().zip(&titles).zip(&icons).enumerate() {
+                let (cell, icon, text) = (*cell, *icon, *text);
+                let quiet = if i == chosen { 1.0 } else { QUIET };
+                let _ = s.set(icon, Prop::Present, Value::Bool(file.is_some()), None);
+                if let Some(file) = file {
+                    let src = file.display().to_string();
+                    if !matches!(s.value(icon, Prop::Src), Some(Value::Text(was)) if was == src) {
+                        let _ = s.set(icon, Prop::Src, Value::Text(src), None);
+                    }
+                    num(s, icon, Prop::Opacity, quiet, None);
+                }
+                let beside = if file.is_some() { ICON + ICON_GAP } else { 0.0 };
                 num(s, cell, Prop::OffsetX, each * i as f32, t);
                 num(s, cell, Prop::OffsetY, 0.0, None);
                 num(s, cell, Prop::Width, each, t);
@@ -339,9 +408,35 @@ impl App {
                 col(s, cell, Prop::RimTop, [0.0; 4]);
                 col(s, cell, Prop::RimBottom, [0.0; 4]);
                 let _ = s.set(text, Prop::Text, Value::Text(title.clone()), None);
-                let _ = s.set(text, Prop::MaxWidth, Value::Number((each - 20.0).max(10.0)), None);
+                let _ = s.set(text, Prop::MaxWidth, Value::Number((each - 20.0 - beside).max(10.0)), None);
                 let _ = s.set(text, Prop::Color, Value::Color(if i == chosen { TEXT } else { MUTED }), None);
             }
+        }
+    }
+
+    /// The tab drawn at a point of the scene (in the overview, through its
+    /// lens): the window its group shows, and the tab's.
+    pub(crate) fn tab_drawn_at(&self, x: f32, y: f32) -> Option<(WindowId, WindowId)> {
+        self.tabs.groups.iter().find_map(|g| {
+            // Shown only where laid, and not over a fullscreen window.
+            if g.band.is_none() || self.windows.get(&g.members[g.shown]).is_some_and(|w| w.fullscreen) {
+                return None;
+            }
+            let e = self.scene.extent(g.track)?;
+            if !(x >= e[0] && x < e[0] + e[2] && y >= e[1] && y < e[1] + e[3]) {
+                return None;
+            }
+            let n = g.members.len();
+            let i = (((x - e[0]) / (e[2] / n as f32)) as usize).min(n - 1);
+            Some((g.members[g.shown], g.members[i]))
+        })
+    }
+
+    /// `w`'s tab shown in its group, with the focus.
+    pub(crate) fn tab_choose(&mut self, w: WindowId) {
+        if let Some(g) = self.group_of(w) {
+            let i = self.tabs.groups[g].members.iter().position(|m| *m == w).expect("found above");
+            self.tab_show(g, i);
         }
     }
 
@@ -395,10 +490,7 @@ impl App {
     pub(crate) fn tab_released(&mut self, x: f64, y: f64) {
         let Some((w, at)) = self.tabs.pressed.take() else { return };
         if self.tab_at(x, y) == Some(w) {
-            if let Some(g) = self.group_of(w) {
-                let i = self.tabs.groups[g].members.iter().position(|m| *m == w).expect("found above");
-                self.tab_show(g, i);
-            }
+            self.tab_choose(w);
         } else if (x - at.0).hypot(y - at.1) > OUT && self.tab_at(x, y).is_none() {
             self.tab_leave(w);
         }

@@ -244,6 +244,17 @@ fn run(o: Options) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     app.rendered_tx = Some(rendered_tx);
+    // A program's icon for its tab, looked up on a thread.
+    let (icons_found, icon_found) = channel::channel::<(String, Option<std::path::PathBuf>)>();
+    events
+        .handle()
+        .insert_source(icon_found, |e, _, app: &mut App| {
+            if let channel::Event::Msg((id, found)) = e {
+                app.tab_icon_found(id, found);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    app.tabs.icons_found = Some(icons_found);
     ipc::listen(&events.handle(), &socket_path)?;
     if let Err(e) = watch::Watch::start(&events.handle(), &app.config.watched()) {
         log::warn!("config not watched: {e}");

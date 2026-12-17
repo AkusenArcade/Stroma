@@ -481,7 +481,17 @@ impl App {
                 best = Some((rank, *id));
             }
         }
-        best.map(|(_, id)| id)
+        // A group's strip, over its window: the group's.
+        best.map(|(_, id)| id).or_else(|| self.tab_drawn_at(px, py).map(|(shown, _)| shown).filter(|w| self.head_of_window(*w) == head))
+    }
+
+    /// The tab drawn at a point of a head's screen, in a group's strip:
+    /// the window it shows.
+    fn tab_in_overview(&self, head: usize, x: f64, y: f64) -> Option<WindowId> {
+        let lens = self.lens(head);
+        let o = self.heads[head].origin;
+        let (lx, ly) = lens.local(x as f32, y as f32);
+        self.tab_drawn_at(lx + o.0, ly + o.1).filter(|(shown, _)| self.head_of_window(*shown) == head).map(|(_, tab)| tab)
     }
 
     /// The scratchpad's window drawn at a point of its plate.
@@ -1011,7 +1021,14 @@ impl App {
                 self.toggle_selected(id);
                 self.relight();
             }
-            Press { window: Some(id), .. } => self.leave_overview(Some(id), true),
+            // A tab of a group's strip: that tab shown, and onto it.
+            Press { window: Some(id), .. } => match self.tab_in_overview(head, lx, ly).filter(|tab| *tab != id) {
+                Some(tab) => {
+                    self.tab_choose(tab);
+                    self.leave_overview(Some(tab), false);
+                }
+                None => self.leave_overview(Some(id), true),
+            },
             // The camera moved by hand: the map stays.
             Press { window: None, dragged: true, .. } => self.overview.panning = None,
             Press { window: None, .. } => {

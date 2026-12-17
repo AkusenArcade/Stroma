@@ -6539,6 +6539,92 @@ fn a_group_of_tabs_shows_one_window_under_its_strip() {
     assert_ne!(s.place(a)[0], s.place(b)[0]);
 }
 
+/// Each tab leads with its program's icon, found by its app id as a
+/// desktop entry names it; a program without one has its title alone.
+#[test]
+fn a_tab_shows_its_programs_icon() {
+    let data = std::env::temp_dir().join(format!("stroma-test-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("applications")).unwrap();
+    let icon = data.join("green.svg");
+    std::fs::write(&icon, r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#00ff00"/></svg>"##).unwrap();
+    std::fs::write(data.join("applications/stroma.icon.desktop"), format!("[Desktop Entry]\nType=Application\nName=Icon\nIcon={}\n", icon.display())).unwrap();
+    // The system's after it: Vulkan finds its drivers there.
+    let dirs = std::ffi::OsString::from(format!("{}:/usr/local/share:/usr/share", data.display()));
+    let mut s = Stroma::start_with(&[("XDG_DATA_DIRS", dirs.as_os_str()), ("XDG_DATA_HOME", data.as_os_str())]);
+    let a = s.coloured("c06040");
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--app-id", "stroma.icon", "--colour", "4080c0"]);
+    s.settle();
+    let b = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).expect("a new window");
+    s.act(Action::FocusWindow(b));
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    // The lookup's answer comes back from its thread.
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    let p = s.place(b);
+    let shot = s.dir.join("tabs.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgba8();
+    let green = |from: f64, to: f64| -> usize {
+        let y = (p[1] - 34.0 + 14.0) as u32;
+        (from as u32..to as u32).filter(|x| {
+            let px = img.get_pixel(*x, y).0;
+            px[1] > 200 && px[0] < 60 && px[2] < 60
+        }).count()
+    };
+    // a's tab first, b's second: b's icon is in its half, none in a's.
+    let half = p[0] + p[2] / 2.0;
+    assert!(green(half, p[0] + p[2]) >= 10, "no icon in b's tab; {}", s.log());
+    assert_eq!(green(p[0], half), 0, "an icon in a's tab");
+    let _ = a;
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// In the overview a group's strip is drawn over its window, through the
+/// lens; a click on a tab not shown shows it and leaves onto it.
+#[test]
+fn a_tab_is_chosen_in_the_overview() {
+    let mut s = Stroma::start();
+    let a = s.coloured("c06040");
+    let b = s.coloured("4080c0");
+    s.act(Action::FocusWindow(b));
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    s.act(Action::ToggleOverview);
+    s.settle();
+    // b's picture, drawn back: its bounds.
+    let shot = s.dir.join("overview.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    let img = image::open(&shot).unwrap().to_rgba8();
+    let blue = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y).0;
+        p[0].abs_diff(0x40) < 12 && p[1].abs_diff(0x80) < 12 && p[2].abs_diff(0xc0) < 12
+    };
+    let (mut left, mut top, mut right) = (u32::MAX, u32::MAX, 0);
+    for y in 0..img.height() {
+        for x in 0..img.width() {
+            if blue(x, y) {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+            }
+        }
+    }
+    assert!(right > left, "b not drawn in the overview; {}", s.log());
+    // The strip over it, at the overview's distance (0.5): a's tab is its
+    // first half. Drawn there, not the wallpaper.
+    let (x, y) = (f64::from(left) + f64::from(right - left) * 0.25, f64::from(top) - (34.0 - 14.0) * 0.5);
+    s.input(Input::Motion { x, y });
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.focused(), Some(a), "{}", s.log());
+    let p = s.place(a);
+    assert_eq!(s.pixel(p[0] + p[2] / 2.0, p[1] + p[3] / 2.0), [0xc0, 0x60, 0x40], "a shown, the overview gone");
+}
+
 /// A tab shown after its group moved shows in the group's place at once:
 /// kept out of the space, its frame stayed where it was before it joined,
 /// and it came in from the side the first time (Akusen 2026-12-14).

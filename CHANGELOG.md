@@ -7,6 +7,10 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **Tabs show their program's icon**, before the title, quieter on the
+  tabs not shown. **The strip shows in the overview too**, over its
+  window, and a click on a tab there shows that window and leaves onto
+  it.
 - **The configuration says whether it was read.** Each reading of the
   configuration, at the start and at each change of its files, is told on
   the event stream (`config`): what was wrong, on one line (the file, where

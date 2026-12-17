@@ -1104,7 +1104,10 @@ saved as a preset and applied to a room.
     change the one shown; `ungroup` (or `toggle-group` again) or a tab pulled away
     from the strip takes a window out. The shown one closing gives its place
     to the next; a group of one is none. Hidden tabs are not in `windows`.
-    Not yet: the strip in the overview, icons in the tabs.
+    Progress (2026-12-17): each tab leads with its program's icon (found
+    by app id on a thread, genoma_core::icons); the strip is drawn in the
+    overview through its lens, and a click on a tab there shows it and
+    leaves onto it.
 
 ### 8. The map — 4 weeks
 
