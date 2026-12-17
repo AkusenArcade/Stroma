@@ -5,6 +5,22 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.15 — 2026-12-17
+
+- **Escape cancels a drag of data**: a file dragged from a window is let
+  go with nothing dropped, its program told so. In the overview the first
+  Escape lets the drag go and the overview stays.
+- **The overview carries a file to its window.** Dragged near a screen's
+  edge, a file moves the map's camera as a dragged window does (once it
+  has left the edges, so a hot corner does not pan it). Held still over a
+  window for a second, it leaves the overview onto that window, the drag
+  still going: a lit ring grows from the pointer to the window's outline
+  as the second passes.
+- **The scroll speed is yours to set**: `[input.mouse] scroll-factor` and
+  `[input.touchpad] scroll-factor` (0.1 to 10; 0.5 half as far). A
+  high-resolution wheel slowed down loses none of its steps; binds on the
+  wheel still take one notch an action.
+
 ## 0.1.0-beta.14 — 2026-12-17
 
 - **A program's own ICC profile describes its pixels**
