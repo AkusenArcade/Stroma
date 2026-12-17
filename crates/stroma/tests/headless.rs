@@ -1848,12 +1848,18 @@ impl Stroma {
     /// Started with Xwayland (headless runs without, unless asked), and
     /// its display once it is ready; None where Xwayland is not installed.
     fn start_x11() -> Option<(Stroma, String)> {
+        Stroma::start_x11_on("--headless")
+    }
+
+    /// The same on the heads `headless` says (`--headless=…`).
+    fn start_x11_on(headless: &str) -> Option<(Stroma, String)> {
         let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("Xwayland").is_file()));
         if !found {
             eprintln!("no Xwayland: skipped");
             return None;
         }
-        let s = Stroma::start_with(&[("STROMA_XWAYLAND", std::ffi::OsStr::new("1"))]);
+        let x = [("STROMA_XWAYLAND", std::ffi::OsStr::new("1"))];
+        let s = Stroma::start_full(&x, headless);
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(d) = s.log().lines().find_map(|l| l.split("Xwayland ready: DISPLAY=").nth(1).map(str::to_owned)) {
@@ -7423,3 +7429,45 @@ fn an_x11_window_left_in_its_room_stays_fullscreen() {
     s.settle();
     assert_eq!(full(&s), Some(true), "fullscreen again in its room");
 }
+
+/// A dialog of a fullscreen window shows over it as a dialog: asking to be
+/// fullscreen too, it is refused (Resolve's did, and was drawn under its
+/// window or past the screen, Akusen 2026-12-17); it is on top, its pixels
+/// are seen and the pointer over it is its.
+#[test]
+fn a_dialog_over_a_fullscreen_window_shows_over_it() {
+    dialog_over_fullscreen(&["--fullscreen-state", "--transient", "--dialog-fullscreen"], "x11 dialog asked fullscreen");
+    dialog_over_fullscreen(&["--fullscreen-state", "--transient"], "x11 dialog");
+}
+
+fn dialog_over_fullscreen(args: &[&str], said: &str) {
+    let Some((mut s, display)) = Stroma::start_x11_on("--headless=3440x1440+1920x1080") else { return };
+    s.client(&["--bar", "56"]);
+    s.settle();
+    let x = s.client_x11(&display, args);
+    x.wait_for(said, Duration::from_secs(10));
+    s.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    let windows = s.windows();
+    let of = |app: &str| windows.iter().find(|w| w.app_id.as_deref() == Some(app)).cloned().expect(app);
+    let (parent, dialog) = (of("stroma-x11"), of("stroma-x11-dialog"));
+    assert!(parent.fullscreen, "its window fullscreen");
+    assert!(!dialog.fullscreen, "the dialog not");
+    assert_eq!((dialog.place[2], dialog.place[3]), (300.0, 200.0), "at its own size");
+    let (cx, cy) = (dialog.place[0] + 150.0, dialog.place[1] + 100.0);
+    assert_eq!(s.pixel_of("STROMA-1", cx, cy), [0xc0, 0x40, 0x40], "seen over its window");
+    let under = match s.ask(Request::Under(Some([cx, cy]))) {
+        Reply::Under(l) => l,
+        r => panic!("{r:?}"),
+    };
+    let here = under.iter().find(|l| l.starts_with("window here")).expect("a window line");
+    assert!(here.contains(&format!(": {} at", dialog.id)), "the pointer over it is its: {here}");
+    let elsewhere = match s.ask(Request::Under(Some([20.0, 20.0]))) {
+        Reply::Under(l) => l,
+        r => panic!("{r:?}"),
+    };
+    let there = elsewhere.iter().find(|l| l.starts_with("window here")).expect("a window line");
+    assert!(there.contains(&format!(": {} at", parent.id)), "and elsewhere its window's: {there}");
+}
+

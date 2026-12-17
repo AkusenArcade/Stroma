@@ -7,6 +7,14 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A dialog over a fullscreen window shows over it, as a dialog.** A
+  window made fullscreen was the whole screen to Stroma: its dialogs were
+  drawn under it, the pointer never reached them and what they drew was
+  not shown, so a program's dialog was seen only made fullscreen too, and
+  that one was asked two sizes in turn (DaVinci Resolve's, over Resolve
+  fullscreen). A fullscreen window's dialogs now go with it, over it, have
+  the pointer where they are and are drawn as they change; one asking to be
+  fullscreen over its fullscreen window is told no and stays a dialog.
 - **A first start writes a configuration**, as niri and Hyprland do: where
   `~/.config/stroma/config.toml` is missing, Stroma writes one, with a few
   settings shown in comments and the rule below. Bioma's install, run

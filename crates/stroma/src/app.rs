@@ -1327,6 +1327,32 @@ impl App {
         (x - f64::from(h.origin.0) + f64::from(h.at.0), y - f64::from(h.origin.1) + f64::from(h.at.1))
     }
 
+    /// Whether a window is a dialog of a fullscreen one (or of one of its
+    /// dialogs): shown over it, given the pointer where it is, drawn when
+    /// it changes.
+    pub(crate) fn over_fullscreen(&self, id: WindowId) -> bool {
+        self.windows.iter().any(|(f, w)| w.fullscreen && *f != id && self.space.is_dialog_of(id, *f))
+    }
+
+    /// A program asks one of its windows fullscreen. A dialog of a window
+    /// fullscreen already is not: it shows over that one as a dialog, at
+    /// its own size (Resolve's, asked fullscreen over Resolve fullscreen,
+    /// Akusen 2026-12-17). False: refused, and its program told so.
+    pub fn client_fullscreen(&mut self, surface: &WlSurface) -> bool {
+        let Some(id) = self.window_of(surface) else { return false };
+        let parent = self.windows[&id].toplevel.parent().and_then(|p| self.parent_window(p));
+        if parent.is_some_and(|p| self.windows.get(&p).is_some_and(|w| w.fullscreen)) {
+            log::info!("window {id}: fullscreen refused, a dialog over its fullscreen window");
+            if let Some(win) = self.windows.get(&id) {
+                win.toplevel.set_fullscreen(false);
+                win.toplevel.resend();
+            }
+            return false;
+        }
+        self.set_fullscreen(surface, true);
+        true
+    }
+
     /// A window over its whole monitor, or back: told so (and its size),
     /// its frame without rim or corners, over the other windows and the
     /// bars; focused when it goes fullscreen.
@@ -1472,7 +1498,7 @@ impl App {
         use smithay::wayland::shell::wlr_layer::Layer;
         if let Some(id) = self.window_of(root) {
             let head = self.head_of_window(id);
-            if self.fullscreen_window(head).is_none_or(|f| f == id) {
+            if self.fullscreen_window(head).is_none_or(|f| f == id || self.space.is_dialog_of(id, f)) {
                 self.touched.insert(head);
             }
         } else if let Some(head) = self.head_of_layer(root) {
@@ -1594,7 +1620,8 @@ impl App {
         // then the fullscreen ones, then what is still leaving, over all
         // of them.
         ids.extend(floating.iter().filter(|id| self.windows.contains_key(id)));
-        ids.sort_by_key(|id| self.windows[id].fullscreen);
+        // A fullscreen window's dialogs go with it, over it.
+        ids.sort_by_key(|id| self.windows[id].fullscreen || self.over_fullscreen(*id));
         // The scratchpads over everything, a fullscreen game too, on their
         // plate.
         ids.sort_by_key(|id| self.space.in_pad(*id));
@@ -1698,7 +1725,9 @@ impl App {
         }
         self.reshape_drawn(id);
         // A floating window is the size its client drew it.
-        if self.space.is_floating(id) && !parts.is_empty() {
+        // Fullscreen, it is its screen's size, bars and all: not fitted
+        // between them (asked one size, then the other, again and again).
+        if self.space.is_floating(id) && !self.windows[&id].fullscreen && !parts.is_empty() {
             let (w, h) = self.windows[&id].toplevel.geometry_size().map_or_else(
                 || parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1))),
                 |g| (g.0 as f32, g.1 as f32),
@@ -2767,6 +2796,14 @@ impl App {
         // scratchpad over it.
         let pad = self.space.pad_shown() == Some(self.heads[head].monitor) && self.space.window_at_on(Point { x: lx + view.x, y: ly + view.y }, Some(self.heads[head].monitor)).is_some_and(|w| self.space.in_pad(w));
         if !pad && let Some(id) = self.fullscreen_window(head) {
+            // Its dialogs over it have the point they cover.
+            let p = Point { x: lx + view.x, y: ly + view.y };
+            let dialog = self.space.arrange().into_iter().rev().find(|w| self.space.is_dialog_of(w.window, id) && self.windows.get(&w.window).is_some_and(|x| x.mapped) && w.rect.contains(p));
+            if let Some(d) = dialog {
+                let o = self.windows[&d.window].toplevel.geometry_offset();
+                let at = self.heads[head].at;
+                return Some((d.window, (d.rect.x - view.x - o.0 as f64 + f64::from(at.0), d.rect.y - view.y - o.1 as f64 + f64::from(at.1))));
+            }
             let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
             return Some((id, (f64::from(at.0 - o.0), f64::from(at.1 - o.1))));

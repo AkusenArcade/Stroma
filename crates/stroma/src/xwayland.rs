@@ -225,9 +225,8 @@ impl App {
         let fullscreen = self.asked_fullscreen(&window) || (window.is_decorated() && monitor_sized && window.is_transient_for().is_none());
         self.window_opened(crate::window::Toplevel::X11(window.clone(), surface.clone()));
         self.place_new(&surface);
-        if fullscreen {
+        if fullscreen && self.client_fullscreen(&surface) {
             log::info!("X11 window {:?} ({}) fullscreen from the start", window.window_id(), window.class());
-            self.set_fullscreen(&surface, true);
         }
         // Its picture, if it came before its surface was known as its, as
         // for the menus above. A window with none is not mapped, so never
@@ -761,7 +760,7 @@ impl XwmHandler for App {
 
     fn fullscreen_request(&mut self, _: XwmId, window: X11Surface) {
         if let Some(surface) = self.window_of_x11(&window) {
-            self.set_fullscreen(&surface, true);
+            self.client_fullscreen(&surface);
         } else {
             let _ = window.set_fullscreen(true);
         }

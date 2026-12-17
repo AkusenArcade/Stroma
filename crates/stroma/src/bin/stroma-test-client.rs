@@ -74,7 +74,10 @@
 //! menu of its own (override-redirect, on the same connection, 120 × 60,
 //! 40c040) DX, DY from its corner, and says `x11 menu`. With `--transient`
 //! it opens, once placed, a dialog of its own (WM_TRANSIENT_FOR, 300 × 200
-//! and no other size), and says `x11 dialog`. `--argb` makes it of
+//! and no other size), and says `x11 dialog`; with `--dialog-fullscreen`
+//! the dialog asks to be fullscreen once mapped (_NET_WM_STATE), as
+//! Resolve's do over a fullscreen window, and says `x11 dialog configured
+//! X Y W H` at each of its configures. `--argb` makes it of
 //! depth 32 (an alpha, as Steam's windows). `--leave-after MS` unmaps and
 //! destroys it that long after mapping (`x11 left`); with `--emptied`, it is
 //! painted clear first.
@@ -706,6 +709,8 @@ fn x11(args: &[String]) {
     let mut seen_mapped = false;
     let mut menu: Option<(i16, i16)> = args.iter().position(|a| a == "--menu").map(|i| (args[i + 1].parse().expect("an x"), args[i + 2].parse().expect("a y")));
     let mut dialog = args.iter().any(|a| a == "--transient");
+    let dialog_full = args.iter().any(|a| a == "--dialog-fullscreen");
+    let mut dialog_win: Option<u32> = None;
     // `--xsettings`: what the XSETTINGS manager says, one `xsetting NAME=VALUE`
     // line each, then `xsettings read`.
     if args.iter().any(|a| a == "--xsettings") {
@@ -852,6 +857,20 @@ fn x11(args: &[String]) {
                 println!("pasted {}", String::from_utf8_lossy(&got.value));
             }
             Event::SelectionNotify(_) => println!("pasted nothing"),
+            Event::MapNotify(e) if Some(e.window) == dialog_win => {
+                if dialog_full {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    let state = conn.intern_atom(false, b"_NET_WM_STATE").expect("asked").reply().expect("an atom").atom;
+                    let full = conn.intern_atom(false, b"_NET_WM_STATE_FULLSCREEN").expect("asked").reply().expect("an atom").atom;
+                    let ask = ClientMessageEvent::new(32, e.window, state, [1, full, 0, 1, 0]);
+                    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).expect("asked");
+                    conn.flush().expect("flushed");
+                    println!("x11 dialog asked fullscreen");
+                }
+            }
+            Event::ConfigureNotify(e) if Some(e.window) == dialog_win => {
+                println!("x11 dialog configured {} {} {} {}", e.x, e.y, e.width, e.height);
+            }
             Event::MapNotify(_) => {
                 seen_mapped = true;
                 println!("x11 mapped");
@@ -901,7 +920,8 @@ fn x11(args: &[String]) {
                 }
                 if seen_mapped && (e.x, e.y) != (0, 0) && std::mem::take(&mut dialog) {
                     let d = conn.generate_id().expect("an id");
-                    let aux = CreateWindowAux::new().background_pixel(0xc0_40_40);
+                    let aux = CreateWindowAux::new().background_pixel(0xc0_40_40).event_mask(EventMask::STRUCTURE_NOTIFY);
+                    dialog_win = Some(d);
                     conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, d, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).expect("a dialog");
                     conn.change_property8(PropMode::REPLACE, d, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-x11-dialog\0stroma-x11-dialog\0").expect("its class");
                     conn.change_property32(PropMode::REPLACE, d, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[win]).expect("its parent");

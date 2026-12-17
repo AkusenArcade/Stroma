@@ -309,7 +309,7 @@ impl XdgShellHandler for App {
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
         // On the monitor it is on: a monitor of its choice waits for
         // moving windows between monitors.
-        self.set_fullscreen(surface.wl_surface(), true);
+        self.client_fullscreen(surface.wl_surface());
     }
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         self.set_fullscreen(surface.wl_surface(), false);
