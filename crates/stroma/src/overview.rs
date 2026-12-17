@@ -57,6 +57,9 @@ const EDGE_SPEED: f64 = 1400.0;
 /// it (Akusen 2026-12-17), moving no further than `STILL`, logical units.
 const DWELL: std::time::Duration = std::time::Duration::from_secs(1);
 const STILL: f64 = 10.0;
+/// How deep the theme's primary washes a window a file is held over: the
+/// window still shows through (Akusen 2026-12-17: a fill, not a ring).
+const DWELL_WASH: f32 = 0.3;
 /// A room's border lights as a dragged window comes within this of it,
 /// screen units: the nearer, the brighter.
 const REACH: f32 = 320.0;
@@ -1393,10 +1396,10 @@ impl App {
                 nodes.push(badge(&mut over, &(i + 1).to_string(), [corner[0] + 10.0, corner[1] + 10.0], look));
             }
         }
-        // A file held over a window: a lit ring grows from where the
-        // pointer stopped to the window's outline, reaching it as the
-        // second is up and the overview leaves onto it. How far it has
-        // grown is how long it has been held.
+        // A file held over a window: a wash of the theme's primary grows
+        // from where the pointer stopped to the window's outline, filling
+        // it as the second is up and the overview leaves onto it. How far
+        // it has grown is how long it has been held.
         if self.overview.open
             && self.overview.dragging_data
             && let Some((id, at, since)) = self.overview.dwell
@@ -1411,9 +1414,14 @@ impl App {
             let r: [f32; 4] = std::array::from_fn(|i| from[i] + (win[i] - from[i]) * t);
             // Round while small, the window's corners once it is near them.
             let radius = (r[2].min(r[3]) / 2.0).min(look.radius * of.z);
-            let ring = lit_ring(&mut over, r, radius, look);
-            let _ = over.set(ring, Prop::Opacity, Value::Number((t * 4.0).min(1.0)), None);
-            nodes.push(ring);
+            let n = over.create(Kind::Capsule, Role::None);
+            set_box(&mut over, n, r);
+            let _ = over.set(n, Prop::Radius, Value::Number(radius), None);
+            let mut fill = look.tint;
+            fill[3] = DWELL_WASH;
+            let _ = over.set(n, Prop::Fill, Value::Color(fill), None);
+            let _ = over.set(n, Prop::Opacity, Value::Number((t * 4.0).min(1.0)), None);
+            nodes.push(n);
         }
         if picked == Some(Picked::Screen) {
             let i = look.ring_width.max(2.0);
