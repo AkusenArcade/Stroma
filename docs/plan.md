@@ -1328,6 +1328,14 @@ Leads already known:
   Smithay 0.7 has no `tearing-control`); and an **IME** tried with a real
   input method (fcitx5, IBus): text-input-v3 and input-method-v2 are in,
   never seen with one.
+- **InputCapture portal** (Akusen, 2026-12-18), so that this machine can be
+  a Deskflow server: Deskflow 1.27 on Wayland refuses to start without
+  `org.freedesktop.portal.InputCapture` (only GNOME and KDE have it). A
+  portal backend with zones and pointer barriers on the screens' edges;
+  past a barrier Stroma stops giving input to clients and sends it to the
+  capturing program over EIS (reis, as RemoteDesktop already does);
+  Release gives the pointer back where it re-enters. As a Deskflow client
+  Stroma's RemoteDesktop should already serve.
 
 ## Outside Stroma, from the same rounds
 
