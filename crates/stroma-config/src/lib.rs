@@ -29,6 +29,7 @@ pub struct Config {
     pub layout: Layout,
     pub window: Window,
     pub scratchpad: Scratchpad,
+    pub switcher: Switcher,
     pub input: Input,
     pub hot_corners: HotCorners,
     pub gestures: Gestures,
@@ -202,11 +203,48 @@ pub struct Window {
     /// window is whole.
     pub opacity_focused: f64,
     pub opacity_unfocused: f64,
+    /// A title bar on each window that draws none of its own: its
+    /// program's icon and title, and buttons to send it to the scratchpad,
+    /// make it fullscreen and close it. Off: for those who reach for the
+    /// mouse first.
+    pub title_bars: bool,
 }
 
 impl Default for Window {
     fn default() -> Window {
-        Window { opacity_focused: 0.95, opacity_unfocused: 0.75 }
+        Window { opacity_focused: 0.95, opacity_unfocused: 0.75, title_bars: false }
+    }
+}
+
+/// The windows in the order they were last used (`switch-window`, Alt+Tab),
+/// as niri's `recent-windows`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Switcher {
+    /// None: `switch-window` does nothing.
+    pub off: bool,
+    /// How long a window keeps the focus before it counts as used, so one
+    /// passed through on the way to another is not; a key typed into it
+    /// counts it at once. Milliseconds.
+    pub debounce_ms: u64,
+    /// How long the keys are held before the windows are shown: a quick
+    /// Alt+Tab goes back to the last window with nothing drawn.
+    /// Milliseconds.
+    pub open_delay_ms: u64,
+    /// The tallest a window is drawn among the others, logical units…
+    pub max_height: f64,
+    /// …and the most of its size.
+    pub max_scale: f64,
+    /// While it is shown, the windows behind it out of focus, as behind a
+    /// shell's open cell (`[accessibility]`'s reduced motion aside, on the
+    /// same spring), logical units; 0: left sharp. A shell that has told
+    /// how far it softens them behind its cells sets it instead.
+    pub soften: f64,
+}
+
+impl Default for Switcher {
+    fn default() -> Switcher {
+        Switcher { off: false, debounce_ms: 750, open_delay_ms: 150, max_height: 480.0, max_scale: 0.5, soften: 3.0 }
     }
 }
 
@@ -1261,6 +1299,12 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+S" = "toggle-selected"
 
 "Mod+Tab" = "toggle-overview"
+# The windows in the order they were last used, as niri's; Grave, one
+# program's windows.
+"Alt+Tab" = "switch-window 1"
+"Alt+Shift+Tab" = "switch-window -1"
+"Alt+Grave" = "switch-window 1 app"
+"Alt+Shift+Grave" = "switch-window -1 app"
 "Mod+Ctrl+Space" = "room-layout next"
 "Mod+Ctrl+Shift+Space" = "room-preset next"
 "Mod+MouseMiddle" = "toggle-scratchpad"

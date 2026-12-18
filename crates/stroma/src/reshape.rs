@@ -90,11 +90,12 @@ impl App {
     /// The size a window's picture is drawn at.
     fn drawn_size(&self, id: WindowId) -> Option<(f32, f32)> {
         let w = self.windows.get(&id)?;
+        // With its title bar over it, as its frame is measured.
         if let Some((gw, gh)) = w.toplevel.geometry_size().filter(|g| g.0 > 0 && g.1 > 0) {
-            return Some((gw as f32, gh as f32));
+            return Some((gw as f32, gh as f32 + w.bar));
         }
         let (x, y) = w.pictures.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1)));
-        (x > 0.0 && y > 0.0).then_some((x, y))
+        (x > 0.0 && y > 0.0).then_some((x, y + w.bar))
     }
 
     /// The size a window's frame is now.

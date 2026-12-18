@@ -22,6 +22,10 @@ pub const PICKABLE: &[&str] = &[
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
+    "switch-window 1",
+    "switch-window -1",
+    "switch-window 1 app",
+    "switch-window -1 app",
     "room-layout next",
     "room-preset next",
     "room-preset none",
@@ -191,6 +195,11 @@ pub enum Action {
     SendToMonitor(i32),
     /// Every room of every monitor seen at once, or back.
     ToggleOverview,
+    /// The windows in the order they were last used, one chosen so many
+    /// places on (negative: back), as niri's Alt+Tab: shown while the
+    /// bind's modifiers are held, the one chosen focused as they are let
+    /// go. `true`: only the windows of the focused one's program.
+    SwitchWindow(i32, bool),
     /// The overview drawn further back (1) or nearer (-1), a notch: past
     /// niri's distance until every room fits, opened by the first notch
     /// back and left by a notch nearer than niri's.
@@ -254,6 +263,7 @@ impl Action {
             Action::Tab(_) => "tab",
             Action::ToggleMaximized => "toggle-maximized",
             Action::ToggleOverview => "toggle-overview",
+            Action::SwitchWindow(..) => "switch-window",
             Action::ZoomOverview(_) => "zoom-overview",
             Action::Zoom(_) => "zoom",
             Action::ZoomTo(..) => "zoom-to",
@@ -278,6 +288,7 @@ impl fmt::Display for Action {
             Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) | Action::RoomLayout(s) | Action::RoomPreset(s) | Action::SavePreset(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
+            Action::SwitchWindow(n, app) => write!(f, " {n}{}", if *app { " app" } else { "" }),
             Action::FocusColumn(n)
             | Action::MoveColumn(n)
             | Action::SwitchRoom(n)
@@ -373,6 +384,14 @@ impl FromStr for Action {
             "tab" => Ok(Action::Tab(by()?)),
             "toggle-maximized" => none(Action::ToggleMaximized),
             "toggle-overview" => none(Action::ToggleOverview),
+            "switch-window" => {
+                let (n, app) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
+                match (n.parse::<i32>(), app) {
+                    (Ok(n), "") if n != 0 => Ok(Action::SwitchWindow(n, false)),
+                    (Ok(n), "app") if n != 0 => Ok(Action::SwitchWindow(n, true)),
+                    _ => Err("`switch-window` needs a number of places, and `app` for one program's windows: `switch-window 1`, `switch-window -1 app`".into()),
+                }
+            }
             "zoom-overview" => Ok(Action::ZoomOverview(by()?)),
             "zoom" => match by()? {
                 0 => Err("`zoom` needs a number of notches, as `zoom 1`".into()),
@@ -857,6 +876,8 @@ mod tests {
             Action::CloseWindow(None),
             Action::CloseWindow(Some(4)),
             Action::FocusWindow(2),
+            Action::SwitchWindow(1, false),
+            Action::SwitchWindow(-1, true),
             Action::ShowRoom(7),
             Action::SwitchLayout("next".into()),
             Action::CenterColumn,

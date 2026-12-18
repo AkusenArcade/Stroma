@@ -46,6 +46,8 @@ struct Stroma {
 /// A client's lines on stdout, as they come.
 struct Client {
     lines: mpsc::Receiver<String>,
+    /// Its first configure, as it said it.
+    first: String,
 }
 
 impl Client {
@@ -229,8 +231,8 @@ impl Stroma {
             }
         });
         self.clients.push(child);
-        let c = Client { lines };
-        c.wait_for("configured", Duration::from_secs(5));
+        let mut c = Client { lines, first: String::new() };
+        c.first = c.wait_for("configured", Duration::from_secs(5));
         c
     }
 
@@ -1892,7 +1894,7 @@ impl Stroma {
             }
         });
         self.clients.push(child);
-        Client { lines }
+        Client { lines, first: String::new() }
     }
 }
 
@@ -7877,4 +7879,452 @@ fn the_combinations_pressed_are_told_while_shown() {
     }
     let said: Vec<String> = seen.combos.iter().map(|k| k.join("+")).collect();
     assert_eq!(said, ["Ctrl+Shift+a", "Super+MouseLeft"]);
+}
+
+// The switcher (crate::switcher), as niri's Alt+Tab.
+const ALT: u32 = 56;
+const TAB: u32 = 15;
+const ESC: u32 = 1;
+
+/// Each new window counted as used at once, so the order is known.
+const AT_ONCE: &str = "[switcher]\ndebounce-ms = 0\n";
+
+#[test]
+fn alt_tab_goes_back_to_the_last_window_and_on_through_the_others() {
+    let mut s = Stroma::start_config(AT_ONCE);
+    let a = s.window();
+    let b = s.window();
+    let c = s.window();
+    assert_eq!(s.focused(), Some(c));
+    // A quick Alt+Tab: the last window.
+    press(&s, &[ALT], TAB);
+    assert_eq!(s.focused(), Some(b));
+    press(&s, &[ALT], TAB);
+    assert_eq!(s.focused(), Some(c), "and back again");
+    // Tab twice with Alt held: the one before.
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    press(&s, &[], TAB);
+    assert_eq!(s.focused(), Some(c), "nothing focused while Alt is held");
+    s.key(ALT, false);
+    assert_eq!(s.focused(), Some(a));
+    // Shift goes back: from a, the last of the order (b).
+    press(&s, &[ALT, 42], TAB);
+    assert_eq!(s.focused(), Some(b));
+}
+
+#[test]
+fn escape_leaves_the_switcher_with_nothing_focused() {
+    let mut s = Stroma::start_config(AT_ONCE);
+    let _a = s.window();
+    let b = s.window();
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    press(&s, &[], ESC);
+    s.key(ALT, false);
+    assert_eq!(s.focused(), Some(b));
+}
+
+#[test]
+fn the_switcher_shows_after_its_delay_and_rests_while_held() {
+    let mut s = Stroma::start_config(AT_ONCE);
+    let a = s.window();
+    let _b = s.window();
+    s.settle();
+    let before = s.frames();
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    std::thread::sleep(Duration::from_millis(400));
+    s.settle();
+    let shown = s.frames();
+    assert!(shown > before, "drawn once its delay passed");
+    // Open and still: nothing more drawn.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(s.frames(), shown, "at rest while held");
+    s.key(ALT, false);
+    assert_eq!(s.focused(), Some(a));
+}
+
+#[test]
+fn the_switchers_glass_grows_in_and_draws_back_out() {
+    let mut s = Stroma::start_config(AT_ONCE);
+    let a = s.window();
+    let _b = s.window();
+    s.settle();
+    let before = s.frames();
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let shown = s.frames();
+    // Grown over frames, not drawn whole at once (Akusen, 2026-12-18).
+    assert!(shown - before > 3, "grown over frames: {}", shown - before);
+    s.key(ALT, false);
+    assert_eq!(s.focused(), Some(a), "focused at once, as it leaves");
+    std::thread::sleep(Duration::from_millis(600));
+    s.settle();
+    let gone = s.frames();
+    assert!(gone - shown > 3, "drawn back over frames: {}", gone - shown);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(s.frames(), gone, "at rest once gone");
+}
+
+/// While the switcher is shown the windows behind it go out of focus, as
+/// behind a shell's open cell (Akusen, 2026-12-18), and come back sharp
+/// once it has gone.
+#[test]
+fn the_switcher_softens_the_windows_behind_it() {
+    let mut s = Stroma::start_config("[switcher]\ndebounce-ms = 0\nsoften = 8.0\n");
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--stripes", "48"]);
+    s.settle();
+    let id = s.windows().iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    let _b = s.window();
+    s.act(Action::FocusWindow(id));
+    s.settle();
+    // The largest step along a row near the window's top, clear of the
+    // switcher's glass in the middle of the screen.
+    let step = |s: &mut Stroma, name: &str| -> u32 {
+        let place = s.windows().into_iter().find(|w| w.id == id).unwrap().place;
+        let shot = s.dir.join(name);
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let p = image::open(&shot).unwrap().to_rgb8();
+        let y = (place[1] + place[3] * 0.08) as u32;
+        let (from, to) = ((place[0] + place[2] * 0.3) as u32, (place[0] + place[2] * 0.7) as u32);
+        let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+        (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap()
+    };
+    let sharp = step(&mut s, "switcher-soften-before.png");
+    assert!(sharp > 300, "soft before the switcher: a step of {sharp}");
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    std::thread::sleep(Duration::from_millis(400));
+    s.settle();
+    let soft = step(&mut s, "switcher-soften-shown.png");
+    assert!(soft < 120, "sharp behind the switcher: a step of {soft}");
+    s.key(ALT, false);
+    s.settle();
+    let after = step(&mut s, "switcher-soften-after.png");
+    assert!(after > 300, "still soft after the switcher: a step of {after}");
+}
+
+#[test]
+fn a_window_passed_through_does_not_count_as_used() {
+    let mut s = Stroma::start();
+    let used = Duration::from_millis(1000);
+    let _a = s.window();
+    std::thread::sleep(used);
+    let _b = s.window();
+    std::thread::sleep(used);
+    let c = s.window();
+    std::thread::sleep(used);
+    // c → b → a, b passed through quickly, a kept.
+    press(&s, &[SUPER], LEFT);
+    press(&s, &[SUPER], LEFT);
+    std::thread::sleep(used);
+    press(&s, &[ALT], TAB);
+    assert_eq!(s.focused(), Some(c), "back to c, not to b passed through");
+}
+
+// Title bars (crate::bars).
+const BAR_BUTTON: u32 = 0x110;
+const TITLE_BARS: &str = "[window]\ntitle-bars = true\n";
+
+/// The last line starting with `start` the client said within `within`.
+fn last_said(c: &Client, start: &str, within: Duration) -> Option<String> {
+    let until = Instant::now() + within;
+    let mut last = None;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match c.lines.recv_timeout(left) {
+            Ok(l) if l.starts_with(start) => last = Some(l),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    last
+}
+
+fn window_of(s: &Stroma, id: u64) -> Window {
+    s.windows().into_iter().find(|w| w.id == id).expect("the window")
+}
+
+fn click_at(s: &Stroma, x: f64, y: f64) {
+    s.input(Input::Motion { x, y });
+    s.input(Input::Button { button: BAR_BUTTON, pressed: true });
+    s.input(Input::Button { button: BAR_BUTTON, pressed: false });
+}
+
+#[test]
+fn title_bars_are_off_unless_asked() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--decorated"]);
+    s.settle();
+    let id = s.windows()[0].id;
+    let w = window_of(&s, id);
+    let said = last_said(&c, "configured ", Duration::from_millis(300)).unwrap_or(c.first.clone());
+    assert_eq!(said, format!("configured {} {}", w.rect[2], w.rect[3]));
+}
+
+#[test]
+fn a_title_bar_takes_the_top_of_the_frame_and_the_pointer_there() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    let c = s.client(&["--decorated"]);
+    s.settle();
+    let id = s.windows()[0].id;
+    let w = window_of(&s, id);
+    let said = last_said(&c, "configured ", Duration::from_millis(500)).unwrap_or(c.first.clone());
+    assert_eq!(said, format!("configured {} {}", w.rect[2], w.rect[3] - 40.0));
+    // Over the bar: the client is not told.
+    s.input(Input::Motion { x: w.rect[0] + 200.0, y: w.rect[1] + 20.0 });
+    assert!(last_said(&c, "entered", Duration::from_millis(300)).is_none(), "the bar is Stroma's");
+    // Under it: the client, from its own top.
+    s.input(Input::Motion { x: w.rect[0] + 200.0, y: w.rect[1] + 60.0 });
+    let entered = last_said(&c, "entered", Duration::from_millis(500)).expect("the client entered");
+    assert_eq!(entered, "entered 200 20");
+}
+
+#[test]
+fn a_surface_over_a_title_bar_takes_its_press() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start_config(TITLE_BARS);
+    s.client(&["--decorated"]);
+    s.settle();
+    let id = s.windows()[0].id;
+    // A shell's cell over the windows, across their bars (Akusen,
+    // 2026-12-18: a Bioma cell's buttons there went to the bar).
+    let cell = s.client(&["--bar", "200", "--zone", "0"]);
+    s.settle();
+    let w = window_of(&s, id);
+    // Over the close button: the cell is pressed, the window stays.
+    s.input(Input::Motion { x: w.rect[0] + w.rect[2] - 5.0 - 15.0, y: w.rect[1] + 20.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    cell.wait_for("pressed", Duration::from_secs(5));
+    s.settle();
+    assert!(s.windows().iter().any(|w| w.id == id), "the window is not closed");
+}
+
+#[test]
+fn a_window_drawing_its_own_decorations_gets_no_bar() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    let c = s.client(&[]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    let said = last_said(&c, "configured ", Duration::from_millis(300)).unwrap_or(c.first.clone());
+    assert_eq!(said, format!("configured {} {}", w.rect[2], w.rect[3]));
+}
+
+#[test]
+fn a_title_bars_buttons_fullscreen_and_close_their_window() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    s.client(&["--decorated"]);
+    s.settle();
+    let id = s.windows()[0].id;
+    let w = window_of(&s, id);
+    // Right to left: close at 5 from the edge, fullscreen beside it.
+    let (right, y) = (w.rect[0] + w.rect[2] - 5.0, w.rect[1] + 20.0);
+    click_at(&s, right - 15.0 - 34.0, y);
+    s.settle();
+    assert!(window_of(&s, id).fullscreen, "fullscreen");
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let w = window_of(&s, id);
+    click_at(&s, w.rect[0] + w.rect[2] - 5.0 - 15.0, w.rect[1] + 20.0);
+    let until = Instant::now() + Duration::from_secs(3);
+    while s.windows().iter().any(|w| w.id == id) {
+        assert!(Instant::now() < until, "closed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_floating_window_is_moved_by_its_title_bar() {
+    let mut s = Stroma::start_config(&format!("{TITLE_BARS}\n[[rule]]\napp-id = \"^stroma\\\\.test$\"\nfloating = true\n"));
+    s.client(&["--decorated", "--size", "400", "300"]);
+    s.settle();
+    let w = s.windows()[0].clone();
+    assert!(w.floating);
+    let (x, y) = (w.rect[0] + 100.0, w.rect[1] + 20.0);
+    s.input(Input::Motion { x, y });
+    s.input(Input::Button { button: BAR_BUTTON, pressed: true });
+    s.input(Input::Motion { x: x + 60.0, y: y + 40.0 });
+    s.input(Input::Button { button: BAR_BUTTON, pressed: false });
+    s.settle();
+    let moved = window_of(&s, w.id);
+    assert_eq!((moved.rect[0] - w.rect[0], moved.rect[1] - w.rect[1]), (60.0, 40.0));
+}
+
+/// A see-through window's title bar is frosted as the rest of it: cut to
+/// the client's picture, the frost stopped under the bar, and the
+/// wallpaper showed sharp and light through it (Akusen, 2026-12-18:
+/// "sfondo troppo chiaro"). Over stripes, their edges are soft in the bar.
+#[test]
+fn a_see_through_windows_title_bar_is_frosted() {
+    let mut s = Stroma::start_config(&format!("{TITLE_BARS}opacity-focused = 0.85\nopacity-unfocused = 0.85\n"));
+    let _wall = s.client(&["--wallpaper", "--stripes", "96"]);
+    s.settle();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--decorated"]);
+    s.settle();
+    let w = s.windows().into_iter().find(|w| !before.contains(&w.id)).unwrap();
+    let shot = s.dir.join("bar-frost.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    if let Ok(out) = std::env::var("STROMA_LOOK_OUT") {
+        let _ = std::fs::copy(&shot, out);
+    }
+    let p = image::open(&shot).unwrap().to_rgb8();
+    // In the bar, between the icon and the buttons.
+    let y = (w.place[1] + 20.0) as u32;
+    let (from, to) = ((w.place[0] + w.place[2] * 0.4) as u32, (w.place[0] + w.place[2] - 160.0) as u32);
+    let light = |x: u32| p.get_pixel(x, y).0.iter().map(|c| u32::from(*c)).sum::<u32>();
+    let step = (from..to).map(|x| light(x).abs_diff(light(x + 1))).max().unwrap();
+    assert!(step < 60, "the stripes sharp through the bar: a step of {step}");
+    // And the bar's own glass over them: dark, as the shell's background.
+    let brightest = (from..to).map(light).max().unwrap();
+    assert!(brightest < 3 * 140, "the bar lets the white stripes through: {brightest}");
+}
+
+/// How a title bar looks over a wallpaper, to be seen, not checked:
+/// `STROMA_LOOK_WALL` the picture, `STROMA_LOOK_OUT` where the screenshot
+/// goes (cargo test -- --ignored title_bar_look).
+#[test]
+#[ignore]
+fn title_bar_look() {
+    let wall = std::env::var("STROMA_LOOK_WALL").expect("STROMA_LOOK_WALL");
+    let out = std::env::var("STROMA_LOOK_OUT").expect("STROMA_LOOK_OUT");
+    let mut s = Stroma::start_config(&format!("[background]\nimage = \"{wall}\"\n{TITLE_BARS}opacity-focused = 0.85\nopacity-unfocused = 0.85\n"));
+    s.client(&["--decorated"]);
+    s.client(&["--decorated"]);
+    s.settle();
+    std::thread::sleep(Duration::from_millis(800));
+    s.ask(Request::Screenshot(out));
+}
+
+/// How the switcher grows in and draws back, slowed twenty times, to be
+/// seen, not checked: `STROMA_LOOK_OUT` a folder for the screenshots
+/// (cargo test -- --ignored switcher_growing_look).
+#[test]
+#[ignore]
+fn switcher_growing_look() {
+    let wall = std::env::var("STROMA_LOOK_WALL").expect("STROMA_LOOK_WALL");
+    let out = std::env::var("STROMA_LOOK_OUT").expect("STROMA_LOOK_OUT");
+    let mut s = Stroma::start_config(&format!("[background]\nimage = \"{wall}\"\n[timing]\nspeed = 20.0\n[switcher]\nopen-delay-ms = 0\n"));
+    s.client(&[]);
+    s.client(&[]);
+    s.client(&[]);
+    // The windows' own opening, slowed too.
+    std::thread::sleep(Duration::from_secs(9));
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    for (i, ms) in [300u64, 700, 1300, 2000, 3500].iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(if i == 0 { *ms } else { ms - [300u64, 700, 1300, 2000, 3500][i - 1] }));
+        s.ask(Request::Screenshot(format!("{out}/open-{ms}.png")));
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    s.key(ALT, false);
+    for (i, ms) in [400u64, 1300, 2200, 3000].iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(if i == 0 { *ms } else { ms - [400u64, 1300, 2200, 3000][i - 1] }));
+        s.ask(Request::Screenshot(format!("{out}/close-{ms}.png")));
+    }
+}
+
+/// A working window's spinner glyph shows Bioma's loader in its bar: the
+/// segment travels, and frames are drawn while it does; a title without
+/// one leaves the bar at rest.
+#[test]
+fn a_working_windows_bar_shows_the_loader() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    let c = s.client(&["--decorated", "--title-later", "\u{280b} Working"]);
+    c.wait_for("retitled", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(800));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(s.frames() > before + 5, "the loader still: {} → {}", before, s.frames());
+    drop(c);
+    drop(s);
+    let mut s = Stroma::start_config(TITLE_BARS);
+    let c = s.client(&["--decorated", "--title-later", "Resting"]);
+    c.wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = s.frames();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(s.frames(), before, "a bar with nothing to say moved");
+}
+
+/// A fullscreen window has no bar until the pointer reaches the top edge:
+/// then its bar comes down over it, the client left its whole size, and
+/// its buttons work; away from it, the bar goes back up and the top is
+/// the client's again.
+#[test]
+fn a_fullscreen_windows_bar_comes_down_from_the_top_edge() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    let c = s.client(&["--decorated"]);
+    s.settle();
+    let id = s.windows()[0].id;
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    let w = window_of(&s, id);
+    assert!(w.fullscreen);
+    let said = last_said(&c, "configured ", Duration::from_millis(500)).unwrap_or(c.first.clone());
+    assert_eq!(said, format!("configured {} {}", w.rect[2], w.rect[3]), "the client its whole screen");
+    // Away from the edge, the top is the client's.
+    s.input(Input::Motion { x: w.rect[0] + 200.0, y: w.rect[1] + 20.0 });
+    assert!(last_said(&c, "entered", Duration::from_millis(500)).is_some(), "the client under the pointer");
+    // At the edge, the bar's: the client is not told of the pointer there.
+    s.input(Input::Motion { x: w.rect[0] + 200.0, y: w.rect[1] });
+    s.input(Input::Motion { x: w.rect[0] + 210.0, y: w.rect[1] + 20.0 });
+    s.settle();
+    // Its client was not asked another size.
+    assert!(last_said(&c, "configured ", Duration::from_millis(300)).is_none(), "the client resized under the bar");
+    // Down the screen, the bar goes back up and the client has the pointer
+    // again (entered: the bar had taken it); a click at the top is its.
+    s.input(Input::Motion { x: w.rect[0] + 200.0, y: w.rect[1] + 300.0 });
+    assert!(last_said(&c, "entered", Duration::from_millis(500)).is_some(), "the bar never took the pointer");
+    s.settle();
+    click_at(&s, w.rect[0] + w.rect[2] - 5.0 - 15.0, w.rect[1] + 20.0);
+    s.settle();
+    assert!(s.windows().iter().any(|w| w.id == id), "a hidden bar's close button closed the window");
+    // Brought down again, its close button closes it.
+    s.input(Input::Motion { x: w.rect[0] + w.rect[2] - 20.0, y: w.rect[1] });
+    s.settle();
+    click_at(&s, w.rect[0] + w.rect[2] - 5.0 - 15.0, w.rect[1] + 20.0);
+    let until = Instant::now() + Duration::from_secs(3);
+    while s.windows().iter().any(|w| w.id == id) {
+        assert!(Instant::now() < until, "closed from the bar brought down");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The switcher's title pill leads with the chosen program's icon: drawn
+/// in a scene made anew each frame, it was never decoded in time to show
+/// (Akusen, 2026-12-18).
+#[test]
+fn the_switchers_title_shows_the_programs_icon() {
+    let data = std::env::temp_dir().join(format!("stroma-test-switch-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("applications")).unwrap();
+    let icon = data.join("green.svg");
+    std::fs::write(&icon, r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#00ff00"/></svg>"##).unwrap();
+    std::fs::write(data.join("applications/stroma.icon.desktop"), format!("[Desktop Entry]\nType=Application\nName=Icon\nIcon={}\n", icon.display())).unwrap();
+    let dirs = std::ffi::OsString::from(format!("{}:/usr/local/share:/usr/share", data.display()));
+    CONFIG.with(|c| *c.borrow_mut() = Some(AT_ONCE.to_owned()));
+    let mut s = Stroma::start_with(&[("XDG_DATA_DIRS", dirs.as_os_str()), ("XDG_DATA_HOME", data.as_os_str())]);
+    s.client(&["--app-id", "stroma.icon", "--colour", "4080c0"]);
+    s.client(&["--app-id", "stroma.icon", "--colour", "c06040"]);
+    s.settle();
+    s.key(ALT, true);
+    press(&s, &[], TAB);
+    std::thread::sleep(Duration::from_millis(700));
+    s.settle();
+    let shot = s.dir.join("switcher.png");
+    s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+    s.key(ALT, false);
+    if let Ok(out) = std::env::var("STROMA_LOOK_OUT") {
+        let _ = std::fs::copy(&shot, out);
+    }
+    let img = image::open(&shot).unwrap().to_rgba8();
+    let green = img.pixels().filter(|p| p.0[1] > 200 && p.0[0] < 60 && p.0[2] < 60).count();
+    assert!(green >= 100, "no icon in the switcher's title: {green} green pixels");
+    let _ = std::fs::remove_dir_all(&data);
 }

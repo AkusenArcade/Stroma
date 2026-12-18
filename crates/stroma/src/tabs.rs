@@ -86,7 +86,7 @@ impl App {
 
     /// A program's icon for its capsule: known, or looked up on a thread
     /// (the capsule shows its title alone until it is found).
-    fn tab_icon(&mut self, app: &str) -> Option<PathBuf> {
+    pub(crate) fn tab_icon(&mut self, app: &str) -> Option<PathBuf> {
         if app.is_empty() {
             return None;
         }
@@ -116,6 +116,9 @@ impl App {
         if !self.tabs.groups.is_empty() {
             self.arrange();
         }
+        // The switcher and the title bars show icons too.
+        self.switcher_redraw();
+        self.bars_named();
     }
 
     /// The scene nodes of the groups' strips, over the tiles.

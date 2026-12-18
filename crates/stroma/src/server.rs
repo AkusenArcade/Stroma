@@ -322,11 +322,13 @@ impl XdgShellHandler for App {
     }
 }
 
-// Stroma draws no decorations, ever: the client is told the server does,
-// so it draws none either, and the frame is Bioma's glass.
+// The client is told the server draws its decorations, so it draws none:
+// the frame is Bioma's glass, and a title bar of Stroma's where the config
+// asks for them (crate::bars). A client that never asks draws its own.
 impl XdgDecorationHandler for App {
     fn new_decoration(&mut self, t: ToplevelSurface) {
         t.with_pending_state(|s| s.decoration_mode = Some(Decoration::ServerSide));
+        self.server_side.insert(t.wl_surface().clone());
     }
     fn request_mode(&mut self, t: ToplevelSurface, _: Decoration) {
         t.with_pending_state(|s| s.decoration_mode = Some(Decoration::ServerSide));
@@ -335,8 +337,13 @@ impl XdgDecorationHandler for App {
         }
     }
     fn unset_mode(&mut self, _: ToplevelSurface) {}
-    // Stroma's frame stays Bioma's glass whatever the client says.
-    fn decoration_destroyed(&mut self, _: ToplevelSurface) {}
+    // Stroma's frame stays Bioma's glass whatever the client says; its
+    // title bar goes, the client drawing its own from now on.
+    fn decoration_destroyed(&mut self, t: ToplevelSurface) {
+        if self.server_side.remove(t.wl_surface()) {
+            self.arrange();
+        }
+    }
 }
 
 impl ShmHandler for App {

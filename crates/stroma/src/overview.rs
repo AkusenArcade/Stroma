@@ -1580,12 +1580,17 @@ fn field(s: &mut Scene, r: [f32; 4], query: &str, f: f32, look: crate::app::Look
 
 /// Where Stroma's own icons are found: Bioma's drawings it carries
 /// (`icons/`), written out once where a scene can read them.
-fn icon_dirs() -> Vec<std::path::PathBuf> {
+pub(crate) fn icon_dirs() -> Vec<std::path::PathBuf> {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("stroma-icons");
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(dir.join("search.svg"), include_str!("../icons/search.svg")).ok()?;
+        // The title bars' buttons (crate::bars).
+        std::fs::write(dir.join("close.svg"), include_str!("../icons/close.svg")).ok()?;
+        std::fs::write(dir.join("app-fallback.svg"), include_str!("../icons/app-fallback.svg")).ok()?;
+        std::fs::write(dir.join("fullscreen.svg"), include_str!("../icons/fullscreen.svg")).ok()?;
+        std::fs::write(dir.join("scratchpad.svg"), include_str!("../icons/scratchpad.svg")).ok()?;
         Some(dir)
     })
     .clone()

@@ -5,6 +5,40 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- **Alt+Tab, as niri's**: the windows in the order they were last used,
+  every room's and monitor's. A quick Alt+Tab goes back to the last
+  window with nothing drawn; held, the windows are shown live on the
+  shell's glass after 150 ms, Tab and Shift+Tab move the choice and
+  letting Alt go focuses it. Alt+` shows only the focused window's
+  program. While it is open: Escape leaves, Enter focuses, the arrows,
+  Home and End move, A, W and O show every window, the room's or the
+  monitor's (S the next of them), the keys of `close-window` and
+  `focus-column` work without their modifiers; the pointer chooses, a
+  click focuses. A window counts as used once it has kept the focus for
+  750 ms or a key has been typed into it. The action is
+  `switch-window 1|-1 [app]`; `[switcher]` sets `off`, `debounce-ms`,
+  `open-delay-ms`, `max-height` and `max-scale` (niri's defaults) and
+  `soften`. Its glass grows from its middle and draws back as a Bioma
+  cell's, what is on it coming after and leaving first; while it is
+  shown the windows behind it go out of focus, as behind a shell's open
+  cell (`soften = 3`, or as far as the shell softens them; 0 leaves them
+  sharp). Nested, where Mod is Alt, Mod+Tab stays the overview.
+- **Title bars, for those who reach for the mouse first**:
+  `[window] title-bars = true` (off by default; a switch on Bioma's
+  STROMA page). A window that draws none of its own gets one inside its
+  corners, drawn as Bioma's title cell: its program's icon in a dark disc,
+  its title, and three round buttons, send to the scratchpad, fullscreen
+  and close. A drag on it moves the window (a tiled one as Mod and a drag
+  do), a double click maximizes it. A window that says it is working (a
+  spinner glyph in front of its title, as Claude Code's) shows Bioma's
+  loader beside the icon instead of the glyph. On a fullscreen window it
+  comes down from the top edge of the screen when the pointer reaches it,
+  over the window, and goes back up when the pointer leaves. Never on one
+  that draws its own (GTK 4's header bars). A see-through window is
+  frosted under its bar too.
+
 ## 0.1.0-beta.16 — 2026-12-17
 
 - **The keyboard's lights follow Caps Lock, Num Lock and Scroll Lock**:

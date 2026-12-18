@@ -39,6 +39,8 @@ pub(crate) struct Frame {
     /// The selection's ring inside the focus's, on the window both lit and
     /// selected: else one hid the other.
     pub(crate) mark: NodeId,
+    /// Its title bar (crate::bars), over the content's top when it has one.
+    pub(crate) bar: crate::bars::BarNodes,
 }
 
 /// How the windows are drawn: Bioma's default palette until the shell says
@@ -76,6 +78,9 @@ pub fn srgb(c: u32) -> [f32; 4] {
 pub(crate) struct Win {
     pub(crate) toplevel: crate::window::Toplevel,
     pub(crate) frame: Frame,
+    /// How tall its title bar is (crate::bars), 0 with none: its client is
+    /// that much shorter than its frame, and that much lower.
+    pub(crate) bar: f32,
     pub(crate) images: Vec<NodeId>,
     pub(crate) mapped: bool,
     /// The size last asked of the client.
@@ -171,7 +176,7 @@ fn us_sym_at(code: xkb::Keycode, pressed: Keysym) -> Option<Keysym> {
 }
 
 /// How far a press may stray and still be one, logical units.
-const PRESS: f64 = 6.0;
+pub(crate) const PRESS: f64 = 6.0;
 /// How much wider than the others a selected window's ring is, logical
 /// units: with the theme's primary, plain, it says selected at a glance.
 const SELECTED_WIDTH: f32 = 1.0;
@@ -179,7 +184,7 @@ const SELECTED_WIDTH: f32 = 1.0;
 pub(crate) struct Key {
     pub(crate) mods: u8,
     pub(crate) trigger: Trigger,
-    action: Action,
+    pub(crate) action: Action,
     when_locked: bool,
 }
 
@@ -279,6 +284,13 @@ pub struct App {
     active: Option<WindowId>,
     /// Every room seen at once (crate::overview).
     pub overview: crate::overview::Overview,
+    /// The windows in the order they were last used (crate::switcher).
+    pub(crate) switcher: crate::switcher::Switcher,
+    /// The title bars' state: the button under the pointer, the last click.
+    pub(crate) bars: crate::bars::Bars,
+    /// The toplevels told the server draws their decorations
+    /// (xdg-decoration): only they get a title bar.
+    pub(crate) server_side: HashSet<WlSurface>,
     /// The windows out of focus behind the shell, by monitor
     /// (crate::soften).
     pub(crate) soften: crate::soften::Soften,
@@ -379,6 +391,10 @@ pub struct App {
     pub(crate) pad_leaving: HashMap<WindowId, Instant>,
     /// Windows drawn see-through: what is behind them frosted.
     pub(crate) see_through: HashSet<WindowId>,
+    /// A frame is asked for on the beat the scene named: what moves at
+    /// fewer frames a second than the screen's (a title bar's loader at
+    /// 60), or an image still decoding.
+    scene_waking: bool,
     /// Screen casts and the portal's sessions (crate::casting).
     pub(crate) casting: crate::casting::Casting,
     /// Stroma's portal backend, when it is served (crate::portal).
@@ -488,6 +504,8 @@ impl App {
         let c = config.config();
         let space = Space::new(stroma_space::Settings { gap: c.layout.gap, column: c.layout.column, room_gap: c.layout.room_gap, centre_single: c.layout.center_single_column, layout: layout_of(c.layout.mode), ..Default::default() });
         let mut scene = Scene::new(fonts.clone());
+        // The title bars' buttons (crate::bars).
+        scene.set_icon_dirs(crate::overview::icon_dirs());
         let (pad_plate, pad_lens) = crate::scratchpad::new_plate(&mut scene);
         let scene_protocol = SceneState::new(&server.handle, fonts.clone());
         let cursor = crate::cursor::Cursor::new(&c.input.cursor);
@@ -550,6 +568,7 @@ impl App {
             carried_tray: None,
             pad_leaving: HashMap::new(),
             see_through: HashSet::new(),
+            scene_waking: false,
             pad_jumps: false,
             stacked: Vec::new(),
             pad_plate,
@@ -565,6 +584,9 @@ impl App {
             lit: None,
             active: None,
             overview: Default::default(),
+            switcher: Default::default(),
+            bars: Default::default(),
+            server_side: HashSet::new(),
             soften: Default::default(),
             crossing: HashMap::new(),
             frames: 0,
@@ -639,8 +661,13 @@ impl App {
 
     fn resolve(&self, binds: &[Bind]) -> Vec<Key> {
         let mod_key = self.backend.mod_key();
+        // Where Mod is Alt (nested in a compositor that keeps Super), a
+        // key written with Mod wins over the same written with Alt:
+        // Mod+Tab stays the overview, Alt+Tab is not the switcher there.
+        let mut binds: Vec<&Bind> = binds.iter().collect();
+        binds.sort_by_key(|b| b.chord.mods & mods::MOD == 0);
         binds
-            .iter()
+            .into_iter()
             .filter_map(|b| {
                 let trigger = match pointer_trigger(&b.chord.key) {
                     Some(t) => t,
@@ -805,7 +832,7 @@ impl App {
         self.next_window += 1;
         let id = self.next_window;
         let frame = self.new_frame();
-        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false, held: false, centre_after: None, shown: None });
+        self.windows.insert(id, Win { toplevel, frame, images: Vec::new(), mapped: false, asked: None, shape: None, parts: Vec::new(), pictures: Vec::new(), origin: None, asked_place: None, fullscreen: false, urgent: false, held: false, centre_after: None, shown: None, bar: 0.0 });
         self.order();
     }
 
@@ -844,15 +871,26 @@ impl App {
         let _ = s.set(mark, Prop::Overlay, Value::Bool(true), None);
         let _ = s.set(mark, Prop::Present, Value::Bool(false), None);
         s.append(frame, mark);
-        Frame { node: frame, cut, content, ring, mark }
+        // The title bar inside the cut, over the content: its top corners
+        // the window's.
+        let bar = crate::bars::new_bar(s, cut, look);
+        Frame { node: frame, cut, content, ring, mark, bar }
     }
 
     /// A frame's size, its content's and its ring's with it.
     pub(crate) fn size_frame(s: &mut Scene, f: Frame, w: f32, h: f32, g: Option<Timing>) {
-        for n in [f.node, f.cut, f.content, f.ring] {
+        for n in [f.node, f.cut, f.ring] {
             num(s, n, Prop::Width, w, g);
             num(s, n, Prop::Height, h, g);
         }
+        // The content under its title bar, the bar's height lower.
+        let bar = match s.value(f.content, Prop::OffsetY) {
+            Some(Value::Number(b)) => b,
+            _ => 0.0,
+        };
+        num(s, f.content, Prop::Width, w, g);
+        num(s, f.content, Prop::Height, (h - bar).max(0.0), g);
+        crate::bars::fit_bar(s, f.bar, w);
     }
 
     /// A window's ring as its focus and state say: lit along the look's
@@ -887,6 +925,7 @@ impl App {
         };
         col(s, f.ring, Prop::RimTop, top);
         col(s, f.ring, Prop::RimBottom, bottom);
+        crate::bars::light_bar(s, f.bar, lit, look);
         let marked = lit && chosen && !full && look.ring_width > 0.0;
         let _ = s.set(f.mark, Prop::Present, Value::Bool(marked), None);
         if marked {
@@ -936,6 +975,7 @@ impl App {
         }
         let s = &mut self.scene;
         num(s, f.content, Prop::Opacity, opacity, soft);
+        num(s, f.bar.bar, Prop::Opacity, (opacity - crate::bars::SHEER).max(0.0), soft);
         col(s, f.cut, Prop::Fill, [0.07, 0.075, 0.10, if opacity < 1.0 { 0.0 } else { 1.0 }]);
     }
 
@@ -953,6 +993,12 @@ impl App {
             return None;
         }
         let win = self.windows.get(&id)?;
+        // A title bar is Stroma's, over no picture: cut to the client's, the
+        // frost left the bar showing the wallpaper sharp through it (Akusen,
+        // 2026-12-18: "sfondo troppo chiaro"). The whole shape is frosted.
+        if win.bar > 0.0 {
+            return None;
+        }
         let [picture] = win.pictures.as_slice() else { return None };
         let e = self.scene.extent(*win.images.first()?)?;
         let (x, y, w, h) = (e[0] - o.0, e[1] - o.1, e[2], e[3]);
@@ -1292,6 +1338,7 @@ impl App {
             self.shade(id);
             let (title, app_id) = self.title_of(surface);
             self.list_window(surface, &title, &app_id);
+            self.bar_named(id);
             self.placed_by_title(id);
         }
     }
@@ -1506,7 +1553,7 @@ impl App {
     pub fn window_origin(&self, root: &WlSurface) -> Option<(f64, f64)> {
         let w = &self.windows[&self.window_of(root)?];
         let e = self.scene.extent(w.frame.node)?;
-        Some((e[0] as f64, e[1] as f64))
+        Some((e[0] as f64, (e[1] + w.bar) as f64))
     }
 
     /// Where a window's geometry will have its corner in the scene of
@@ -1517,7 +1564,8 @@ impl App {
         let view = self.view(head);
         let o = self.heads[head].origin;
         let r = self.space.arrange().into_iter().find(|p| p.window == id)?.rect;
-        Some(((r.x - view.x).round() + f64::from(o.0), (r.y - view.y).round() + f64::from(o.1)))
+        let bar = f64::from(self.windows[&id].bar);
+        Some(((r.x - view.x).round() + f64::from(o.0), (r.y - view.y).round() + f64::from(o.1) + bar))
     }
 
     pub(crate) fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
@@ -1580,6 +1628,7 @@ impl App {
         let Some(id) = self.window_of(surface) else { return };
         self.reshaped(id);
         let w = self.windows.remove(&id).expect("found above");
+        self.server_side.remove(surface);
         self.window_cast_gone(id);
         self.unlist_window(surface);
         self.opening.remove(&id);
@@ -1795,13 +1844,15 @@ impl App {
                 || parts.iter().fold((0.0f32, 0.0f32), |a, p| (a.0.max(p.at.0 + p.size.0), a.1.max(p.at.1 + p.size.1))),
                 |g| (g.0 as f32, g.1 as f32),
             );
-            let drawn = Size { w: w as f64, h: h as f64 };
+            // Its frame: what it drew and its title bar over it.
+            let bar = f64::from(self.windows[&id].bar);
+            let drawn = Size { w: w as f64, h: h as f64 + bar };
             // Drawn wider or taller than its screen (a size remembered from
             // a bigger one): asked to fit it.
             let size = self.space.fit_floating(id, drawn);
             if size != drawn {
                 let win = self.windows.get_mut(&id).expect("found above");
-                let asked = (size.w.round() as i32, size.h.round() as i32);
+                let asked = (size.w.round() as i32, (size.h - bar).round() as i32);
                 if win.asked != Some(asked) {
                     log::info!("window {id} drawn {}x{}, larger than its screen: asked {}x{}", w, h, asked.0, asked.1);
                     win.asked = Some(asked);
@@ -1904,6 +1955,8 @@ impl App {
                 holder = Some((at.0, at.1, r.w.round() as f32, r.h.round() as f32));
                 continue;
             }
+            // Its title bar, if it has one now (crate::bars).
+            self.update_bar(p.window);
             let Some(win) = self.windows.get_mut(&p.window) else { continue };
             // Fullscreen: its whole room, exclusive zones and all (a tiled
             // one's place says so already, where its column is).
@@ -1911,13 +1964,15 @@ impl App {
                 Some(room) if win.fullscreen && p.floating => room,
                 _ => p.rect,
             };
-            let size = (r.w.round() as i32, r.h.round() as i32);
+            // The client under its title bar: that much shorter and lower.
+            let bar = win.bar.round() as i32;
+            let size = (r.w.round() as i32, r.h.round() as i32 - bar);
             // Where it is in the layout: an X11 window is told. Its room
             // not shown, it keeps the place it was last told: told it is
             // off its monitor, Wine takes a fullscreen window for one no
             // longer so and asks to leave it (a Proton game came back
             // windowed from another room, Akusen 2026-12-15).
-            let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1);
+            let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1 + bar);
             let shown = monitor.and_then(|m| self.space.active_room(m)) == Some(p.room);
             let at = if shown || win.toplevel.x11().is_none() { at } else { win.asked_place.unwrap_or(at) };
             // A floating window's size is its client's. What the fingers
@@ -1984,7 +2039,7 @@ impl App {
                 // frame and its picture differ, and what is behind shows
                 // through (a flicker). Its far edge where the layout has it.
                 let (fw, fh) = match (resizing, win.toplevel.geometry_size().filter(|(w, h)| *w > 0 && *h > 0)) {
-                    (true, Some((w, h))) if !p.floating && !win.fullscreen => (w as f32, h as f32),
+                    (true, Some((w, h))) if !p.floating && !win.fullscreen => (w as f32, h as f32 + win.bar),
                     _ => (r.w.round() as f32, r.h.round() as f32),
                 };
                 let (left, top) = self.resizing.as_ref().map_or((false, false), |z| z.from_far(p.window));
@@ -2060,6 +2115,7 @@ impl App {
         if let Some(w) = self.space.focused().and_then(|id| self.windows.get_mut(&id)) {
             w.urgent = false;
         }
+        self.switcher_focus_seen();
         self.relight();
     }
 
@@ -2207,10 +2263,14 @@ impl App {
             // (and a program's shortcut is told it is let go).
             self.shortcut_released(code, time);
             k.input::<(), _>(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |_, _, _| FilterResult::Intercept(()));
+            self.switcher_keys_changed();
             return;
         }
         let tty = matches!(self.backend, Backend::Tty(_));
         let mut shown = None;
+        // A key that is no modifier, pressed: if a window has it, it is
+        // used (crate::switcher).
+        let mut typed = false;
         let took = k.input(self, (code + 8).into(), state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |app, m, h| {
             if !pressed {
                 return FilterResult::Forward;
@@ -2239,6 +2299,7 @@ impl App {
                 return FilterResult::Intercept(Took::Bind(Action::ReleasePointer));
             }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
+            typed = App::switcher_takes(sym);
             // A window moved by hand: Escape puts it back.
             if sym == Keysym::Escape && app.moving.is_some() {
                 return FilterResult::Intercept(Took::PutBack);
@@ -2254,6 +2315,15 @@ impl App {
             }
             // By the symbol the layout gives, else by the key's place.
             let bound = app.bound(m, Trigger::Key(sym)).or_else(|| us_sym_at(h.raw_code(), sym).and_then(|us| app.bound(m, Trigger::Key(us))));
+            // The switcher open: its bind moves its choice, every other
+            // key but the modifiers is its own (crate::switcher).
+            if app.switcher_open() && !app.lock.is_locked() {
+                return match bound {
+                    Some(a @ Action::SwitchWindow(..)) => FilterResult::Intercept(Took::Bind(a)),
+                    _ if App::switcher_takes(sym) => FilterResult::Intercept(Took::Switcher(us_sym_at(h.raw_code(), sym).unwrap_or(sym))),
+                    _ => FilterResult::Forward,
+                };
+            }
             match bound {
                 Some(a) => FilterResult::Intercept(Took::Bind(a)),
                 // A program's shortcut (the GlobalShortcuts portal).
@@ -2266,12 +2336,16 @@ impl App {
         if let Some((m, sym)) = shown {
             self.key_shown(&m, sym);
         }
+        if took.is_none() && typed {
+            self.switcher_typed();
+        }
         if let Some(t) = took {
             self.suppressed.insert(code);
             match t {
                 Took::Bind(a) => self.run(a),
                 Took::Shortcut(session, id) => self.shortcut_pressed(code, session, id, time),
                 Took::Overview(sym) => self.overview_key(sym),
+                Took::Switcher(sym) => self.switcher_key(sym),
                 Took::PutBack => self.move_cancel(),
                 Took::CancelDrag => self.cancel_drag(),
                 Took::Question(allow) => self.own_question_key(allow),
@@ -2286,6 +2360,8 @@ impl App {
                 }
             }
         }
+        // The switcher's modifiers let go: its choice focused.
+        self.switcher_keys_changed();
     }
 
     /// The action a chord is bound to: in a mode, that mode's keys only, and
@@ -2310,7 +2386,7 @@ impl App {
 
     /// Mod and the left button pressed on a window at (x, y): a floating
     /// one dragged, a tiled one moved by hand. Whether it was.
-    fn mod_press(&mut self, id: WindowId, x: f64, y: f64) -> bool {
+    pub(crate) fn mod_press(&mut self, id: WindowId, x: f64, y: f64) -> bool {
         if self.space.is_floating(id) {
             self.space.mark_room_of(id);
             self.dragging = Some((id, (x, y)));
@@ -2351,6 +2427,11 @@ impl App {
 
     pub fn pointer_moved(&mut self, x: f64, y: f64, time: u32) {
         if self.select_press.is_some() && self.select_dragged(x, y) {
+            self.pointer = (x, y);
+            return;
+        }
+        // A title bar held: past a press, the window is moved (crate::bars).
+        if self.bars.pressed.is_some() && self.bar_dragged(x, y) {
             self.pointer = (x, y);
             return;
         }
@@ -2422,6 +2503,14 @@ impl App {
             let (lx, ly) = self.heads[head].local(x, y);
             self.hot_corner(lx, ly);
         }
+        // A fullscreen window's title bar brought down from the top edge,
+        // and a title bar's button under the pointer lit.
+        self.bar_reveal(x, y);
+        self.bar_hover(x, y);
+        // The switcher shown: the window the pointer is over is its choice.
+        if self.switcher_open() {
+            self.switcher_moved(x, y);
+        }
         // In the overview the pointer reaches the bars, never a window: the
         // window under it is lit instead.
         if self.overview.open {
@@ -2484,6 +2573,10 @@ impl App {
         let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
         if let Some(t) = popup.or_else(|| crate::layers::under(output, lx, ly, over).map(on_layout)) {
             return (Some(t), None);
+        }
+        // A window's title bar is Stroma's: its client is not told.
+        if let Some((id, _)) = self.bar_at(x, y) {
+            return (None, Some(id));
         }
         match self.under(x, y) {
             // The window's subsurface there, if one takes the pointer.
@@ -2570,11 +2663,21 @@ impl App {
             self.toggle_selected(id);
             return;
         }
+        // A title bar clicked, not dragged: its window focused, no more.
+        if !pressed && button == BTN_LEFT && self.bars.pressed.take().is_some() {
+            self.suppressed_buttons.remove(&button);
+            return;
+        }
         if !pressed && self.suppressed_buttons.remove(&button) {
             return;
         }
         // Stroma's own question takes a press on it, and its release.
         if pressed && !self.lock.is_locked() && self.own_question_press(x, y) {
+            self.suppressed_buttons.insert(button);
+            return;
+        }
+        // The switcher shown takes a press, and its release.
+        if !self.lock.is_locked() && self.switcher_button(x, y, pressed) {
             self.suppressed_buttons.insert(button);
             return;
         }
@@ -2639,6 +2742,14 @@ impl App {
                 self.suppressed_buttons.insert(button);
                 return;
             }
+        }
+        // A title bar pressed: its buttons, a drag that moves the window,
+        // a double click that maximizes it (crate::bars).
+        if pressed && !self.lock.is_locked() && !self.overview.open && let Some((id, part)) = self.bar_at(x, y) {
+            if self.bar_press(id, part, button, x, y) {
+                self.suppressed_buttons.insert(button);
+            }
+            return;
         }
         if button == BTN_LEFT && !self.lock.is_locked() {
             // Let go: the window under the pointer is entered again, if
@@ -2915,8 +3026,9 @@ impl App {
             let dialog = self.space.arrange().into_iter().rev().find(|w| self.space.is_dialog_of(w.window, id) && self.windows.get(&w.window).is_some_and(|x| x.mapped) && w.rect.contains(p));
             if let Some(d) = dialog {
                 let o = self.windows[&d.window].toplevel.geometry_offset();
+                let bar = f64::from(self.windows[&d.window].bar);
                 let at = self.heads[head].at;
-                return Some((d.window, (d.rect.x - view.x - o.0 as f64 + f64::from(at.0), d.rect.y - view.y - o.1 as f64 + f64::from(at.1))));
+                return Some((d.window, (d.rect.x - view.x - o.0 as f64 + f64::from(at.0), d.rect.y - view.y - o.1 as f64 + f64::from(at.1) + bar)));
             }
             let o = self.windows[&id].toplevel.geometry_offset();
             let at = self.heads[head].at;
@@ -2932,7 +3044,7 @@ impl App {
         let win = self.windows.get(&id).filter(|w| w.mapped)?;
         let o = win.toplevel.geometry_offset();
         let at = self.heads[head].at;
-        Some((id, (rect.x - view.x - o.0 as f64 + f64::from(at.0), rect.y - view.y - o.1 as f64 + f64::from(at.1))))
+        Some((id, (rect.x - view.x - o.0 as f64 + f64::from(at.0), rect.y - view.y - o.1 as f64 + f64::from(at.1) + f64::from(win.bar))))
     }
 
     // Actions.
@@ -2986,6 +3098,7 @@ impl App {
                     self.space.focus(id);
                 }
             }
+            Action::SwitchWindow(step, app) => self.switch_window(step, app),
             Action::ShowRoom(id) => self.space.show_room(stroma_space::RoomId(id)),
             Action::CenterColumn => self.space.center_column(),
             Action::ToggleFullscreen => {
@@ -3608,6 +3721,7 @@ impl App {
         } else {
             self.draw_layers(&mut list, head, over);
         }
+        self.draw_switcher(&mut list, head);
         self.draw_own_question(&mut list, head);
         self.draw_drag_icon(&mut list, head);
         if cursor {
@@ -4015,6 +4129,19 @@ impl App {
         self.switch_modes();
         self.sweep_closing(now);
         let mut motion = self.scene.advance(now, 1.0);
+        // Still now, moving again on its beat: woken then.
+        if !motion.moving
+            && let Some(after) = motion.wake
+            && !self.scene_waking
+        {
+            self.scene_waking = true;
+            let timer = smithay::reexports::calloop::timer::Timer::from_duration(after);
+            let _ = self.server.events.insert_source(timer, |_, _, app: &mut App| {
+                app.scene_waking = false;
+                app.backend.redraw();
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            });
+        }
         motion.moving |= self.step_reshapes(now);
         // The overview drawing back or coming in: every head with it.
         let lens_moving = self.step_overview(now);
@@ -4023,6 +4150,7 @@ impl App {
         motion.moving |= self.step_found(now);
         motion.moving |= self.zones_settle(now);
         motion.moving |= self.step_soften(now);
+        motion.moving |= self.step_switcher(now);
         // Changed for every head: Stroma's own scene, what is
         // not one surface's. Changed for some: the surfaces touched.
         let all = std::mem::take(&mut self.layers_dirty) | lens_moving;
@@ -4030,7 +4158,10 @@ impl App {
         let touched = std::mem::take(&mut self.touched);
         let by_shell = std::mem::take(&mut self.touched_by_shell);
         let grounds: Vec<bool> = self.heads.iter_mut().map(|h| h.ground.take_dirty()).collect();
-        let fullscreen: Vec<bool> = (0..self.heads.len()).map(|i| self.fullscreen_on(i)).collect();
+        // A fullscreen window whose title bar is brought down is drawn
+        // with Stroma's scene, as any other (crate::bars).
+        let revealed = self.bars.revealed.filter(|id| self.windows.contains_key(id)).map(|id| self.head_of_window(id));
+        let fullscreen: Vec<bool> = (0..self.heads.len()).map(|i| self.fullscreen_on(i) && revealed != Some(i)).collect();
         log::trace!("frame: all {all}, scene {scene}, touched {touched:?}, by the shell {by_shell:?}, moving {}", motion.moving);
         // Each head shows what changed on it, when it can take a frame: on a
         // terminal at its own vertical blank, so a 60 Hz monitor does not
@@ -4326,6 +4457,8 @@ enum Took {
     Shortcut(String, String),
     /// A key in the overview that no bind took.
     Overview(Keysym),
+    /// A key while the switcher is open.
+    Switcher(Keysym),
     /// Ctrl+Alt+Fn on a terminal: that virtual terminal.
     Terminal(i32),
     /// Ctrl+Alt+Backspace on a terminal.

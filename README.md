@@ -103,6 +103,7 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+T | a terminal (`xdg-terminal-exec`) |
 | Mod+Q | close the window |
 | Mod+Tab | the overview |
+| Alt+Tab / Alt+Shift+Tab | the windows by last use, as niri's (Alt+`: one program's) |
 | Mod+arrows | focus the column or row beside |
 | Mod+F / Mod+Shift+F | maximise / fullscreen |
 | Mod+Shift+V | floating |

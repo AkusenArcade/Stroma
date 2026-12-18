@@ -26,6 +26,9 @@ const LEAST: f64 = 0.05;
 pub struct Soften {
     by_output: HashMap<String, Blur>,
     last: Option<Instant>,
+    /// How far the shell softens them behind its cells, the last time it
+    /// said some: the switcher softens them as far (crate::switcher).
+    chosen: Option<f64>,
 }
 
 /// One monitor's: where the shell would have it, where it is, how fast it
@@ -41,6 +44,9 @@ impl App {
     /// What the shell said for a monitor.
     pub fn soften_told(&mut self, output: String, blur: f64) {
         let to = if blur.is_finite() { blur.clamp(0.0, MOST) } else { 0.0 };
+        if to > 0.0 {
+            self.soften.chosen = Some(to);
+        }
         let b = self.soften.by_output.entry(output).or_default();
         if b.to != to {
             log::debug!("soften: {to:.1}");
@@ -52,17 +58,29 @@ impl App {
     /// The monitors' blurs a step on: whether any still moves.
     pub(crate) fn step_soften(&mut self, now: Instant) -> bool {
         let timing = self.motion.soften;
+        // The switcher shown over a monitor softens its windows as a
+        // shell's cell does (Akusen, 2026-12-18), as far as the shell
+        // chose for its cells.
+        let switcher = self.switcher_softens().map(|(name, own)| (name, self.soften.chosen.unwrap_or(own)));
         let s = &mut self.soften;
-        if s.by_output.values().all(|b| b.now == b.to && b.velocity == 0.0) {
+        if let Some((name, _)) = &switcher {
+            s.by_output.entry(name.clone()).or_default();
+        }
+        let aim = |name: &String, b: &Blur| match &switcher {
+            Some((n, by)) if n == name => b.to.max(by.clamp(0.0, MOST)),
+            _ => b.to,
+        };
+        if s.by_output.iter().all(|(n, b)| b.now == aim(n, b) && b.velocity == 0.0) {
             s.last = None;
             return false;
         }
         let dt = s.last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f64()).min(1.0 / 30.0);
         s.last = Some(now);
-        for b in s.by_output.values_mut() {
-            spring(&timing, dt, &mut b.now, &mut b.velocity, b.to);
+        for (n, b) in s.by_output.iter_mut() {
+            let to = aim(n, b);
+            spring(&timing, dt, &mut b.now, &mut b.velocity, to);
             // A spring carried past none would ask for a blur below it.
-            if b.now < 0.0 && b.to == 0.0 {
+            if b.now < 0.0 && to == 0.0 {
                 (b.now, b.velocity) = (0.0, 0.0);
             }
         }

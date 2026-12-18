@@ -1296,6 +1296,20 @@ Leads already known:
   bwrap) is told the version and nothing else; what restyles the whole
   desktop through stroma-scene-v1 is the shell's alone.
 
+### Added 2026-12-18
+
+- **Alt+Tab as niri's** (Akusen, 2026-12-18): the windows in the order
+  last used, drawn by Stroma (live, on the shell's glass, with or without
+  Bioma), every window at first, the room's or the monitor's by a key;
+  niri's keys, delays and limits (`switch-window`, `[switcher]`).
+- **Title bars** (Akusen, 2026-12-18, for users who go by the mouse;
+  he uses none): optional, off by default, on every window that draws no
+  decorations of its own; on a fullscreen one only brought down from the
+  top edge by the pointer; Bioma's title cell on the left (its loader for
+  a spinner glyph in the title), scratchpad, fullscreen and close on the
+  right; drag moves, double click maximizes; `[window] title-bars` and a
+  switch in Bioma's Settings.
+
 ## Later, or maybe
 
 - Activity memory: things used together drawn near; "as yesterday at 18"

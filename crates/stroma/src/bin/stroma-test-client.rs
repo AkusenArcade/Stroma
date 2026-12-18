@@ -1033,7 +1033,10 @@ fn main() {
             Shell::Bar(l)
         }
         None => {
-            let window = xdg.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
+            // `--decorated`: decorations asked of the server (xdg-decoration),
+            // as most programs that draw none of their own do.
+            let decorations = if args.iter().any(|a| a == "--decorated") { WindowDecorations::RequestServer } else { WindowDecorations::None };
+            let window = xdg.create_window(compositor.create_surface(&qh), decorations, &qh);
             window.set_title("Stroma test client");
             window.set_app_id(app_id);
             if let Some(i) = args.iter().position(|a| a == "--fixed") {

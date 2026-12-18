@@ -12,6 +12,7 @@
 mod access;
 mod app;
 mod arrival;
+mod bars;
 mod backend;
 mod config_cli;
 mod constraints;
@@ -58,6 +59,7 @@ mod server;
 mod shortcuts;
 mod soften;
 mod surfaces;
+mod switcher;
 mod touch;
 mod sync;
 mod tabs;
