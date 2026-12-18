@@ -7,6 +7,8 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+## 0.1.0-beta.17 — 2026-12-18
+
 - **Alt+Tab, as niri's**: the windows in the order they were last used,
   every room's and monitor's. A quick Alt+Tab goes back to the last
   window with nothing drawn; held, the windows are shown live on the
