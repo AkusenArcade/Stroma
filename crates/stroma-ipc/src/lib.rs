@@ -790,6 +790,14 @@ pub struct WindowFrames {
     pub inputs: Vec<u32>,
     /// The refresh interval of the monitor it is on, in microseconds.
     pub refresh: u32,
+    /// Each of its new pictures as it came (a commit bringing a new
+    /// buffer), shown or not, as the time since the one before, in
+    /// microseconds: the rate the program makes them at, as an in-game
+    /// counter reads it. A picture replaced by the next before the monitor
+    /// showed it is here and not in `frames`. The first after a second
+    /// with none is left out.
+    #[serde(default)]
+    pub made: Vec<u32>,
 }
 
 /// A combination pressed ([`Event::Combo`]).

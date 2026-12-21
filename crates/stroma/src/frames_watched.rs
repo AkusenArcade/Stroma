@@ -6,7 +6,9 @@
 //! A picture is counted when a commit brought the window a new buffer and
 //! a head frame holding it is on screen. An input given to the window
 //! (holding the keyboard) waits for the first such commit after it; the
-//! time from the input to that picture on screen is told too. Once a
+//! time from the input to that picture on screen is told too. Each new
+//! picture as it came is counted apart (`made`), shown or not: a program
+//! with no vsync makes more than the monitor shows. Once a
 //! second, what was gathered goes to the shell's streams (crate::ipc) as
 //! [`stroma_ipc::Event::WindowFrames`], and only while the shell asks.
 
@@ -37,7 +39,10 @@ pub struct Watched {
     waiting: Option<Duration>,
     /// When its last new picture reached the screen.
     last: Option<Duration>,
+    /// When its last new picture came.
+    last_made: Option<Duration>,
     frames: Vec<u32>,
+    made: Vec<u32>,
     inputs: Vec<u32>,
     refresh: u32,
     /// The timer that tells each second is running.
@@ -73,7 +78,9 @@ impl App {
             flying: None,
             waiting: None,
             last: None,
+            last_made: None,
             frames: Vec::new(),
+            made: Vec::new(),
             inputs: Vec::new(),
             refresh: 0,
             ticking,
@@ -103,11 +110,15 @@ impl App {
             if w.frames.is_empty() {
                 w.last = None;
             }
+            if w.made.is_empty() {
+                w.last_made = None;
+            }
             let told = stroma_ipc::Event::WindowFrames(stroma_ipc::WindowFrames {
                 window: w.window,
                 frames: std::mem::take(&mut w.frames),
                 inputs: std::mem::take(&mut w.inputs),
                 refresh: w.refresh,
+                made: std::mem::take(&mut w.made),
             });
             app.subscribers.tell_shell(&told);
             TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -123,6 +134,11 @@ impl App {
         let Some(w) = self.frames_watched.as_mut().filter(|w| w.window == id) else { return };
         let new = with_states(root, |s| matches!(s.cached_state.get::<SurfaceAttributes>().current().buffer, Some(BufferAssignment::NewBuffer(_))));
         if new {
+            let at = now();
+            if let Some(last) = w.last_made {
+                w.made.push(micros(at.saturating_sub(last)));
+            }
+            w.last_made = Some(at);
             w.fresh = true;
             if w.fresh_answers.is_none() {
                 w.fresh_answers = w.waiting.take();

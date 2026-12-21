@@ -1316,7 +1316,9 @@ Leads already known:
   session cell): while the shell asks (`watch-frames`, a window's id),
   once a second its shell streams are told (`window-frames`) each of the
   window's new pictures that reached the screen, as the time since the one
-  before (wp-presentation's vertical blank), and the time from a key,
+  before (wp-presentation's vertical blank), each picture as it came,
+  shown or not (`made`: Xwayland hands over each one even with no vsync,
+  so this is the rate MangoHud reads), and the time from a key,
   button, scroll or pointer motion it took holding the keyboard to the
   first new picture committed after it on screen, a floor (the device's
   and the panel's time are not in it; controllers are never seen). The

@@ -8072,6 +8072,8 @@ fn a_window_followed_tells_its_frames_and_inputs_each_second() {
     sorted.sort_unstable();
     let median = sorted[sorted.len() / 2];
     assert!((12_000..40_000).contains(&median), "median frame {median} µs");
+    // Each made: as many as shown, the client waiting for its frame callback.
+    assert!(f.made.len() + 2 >= f.frames.len(), "{} made, {} shown", f.made.len(), f.frames.len());
     assert!(!f.inputs.is_empty(), "no input answered");
     assert!(f.inputs.iter().all(|&i| i < 200_000), "inputs {:?}", f.inputs);
     s.ask(Request::WatchFrames(None));
@@ -8528,4 +8530,53 @@ fn the_switchers_title_shows_the_programs_icon() {
     let green = img.pixels().filter(|p| p.0[1] > 200 && p.0[0] < 60 && p.0[2] < 60).count();
     assert!(green >= 100, "no icon in the switcher's title: {green} green pixels");
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// An X11 Vulkan program with no vsync (a Proton game's), faster than the
+/// monitor: Xwayland hands Stroma each of its pictures, so `made` counts
+/// what it makes (as MangoHud does) and `frames` what is shown (Akusen
+/// 2026-12-21: 132 made, 99 shown). PRESENT_MODE=1 tries mailbox.
+#[test]
+#[ignore = "needs vkcube and a GPU"]
+fn an_unsynced_x11_program_makes_more_pictures_than_are_shown() {
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let events = s.events();
+    let mode = std::env::var("PRESENT_MODE").unwrap_or_else(|_| "0".into());
+    let mut child = Command::new("vkcube")
+        .args(["--present_mode", &mode])
+        .env_clear()
+        .env("DISPLAY", &display)
+        .env("HOME", std::env::var("HOME").unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("vkcube");
+    let until = Instant::now() + Duration::from_secs(10);
+    let id = loop {
+        if let Some(w) = s.windows().first() {
+            break w.id;
+        }
+        assert!(Instant::now() < until, "no window: {}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    s.ask(Request::WatchFrames(Some(id)));
+    let mut told: Vec<stroma_ipc::WindowFrames> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        while let Ok(e) = events.try_recv() {
+            if let Event::WindowFrames(f) = e {
+                told.push(f);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    for f in &told {
+        let rate = |v: &[u32]| if v.is_empty() { 0.0 } else { 1e6 * v.len() as f64 / v.iter().map(|x| f64::from(*x)).sum::<f64>() };
+        let min = f.made.iter().min().copied().unwrap_or(0);
+        println!("made {:4} ({:7.1}/s, shortest {min} µs)  shown {:4} ({:6.1}/s)  refresh {} µs", f.made.len(), rate(&f.made), f.frames.len(), rate(&f.frames), f.refresh);
+    }
+    let f = told.get(1).expect("two seconds told");
+    assert!(f.made.len() > 2 * f.frames.len(), "{} made, {} shown", f.made.len(), f.frames.len());
 }
