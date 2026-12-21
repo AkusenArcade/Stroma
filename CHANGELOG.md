@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.19 — 2026-12-22
 
 - **A window's frames, followed for the shell.** A shell can ask Stroma
   to follow a window (`watch-frames`, a game's) and is told once a second
@@ -18,6 +18,10 @@ marked **Breaking** with what to change.
   makes the scratchpad a third of the screen, half, two thirds, all of it,
   then a third again; its windows, as wide as it, follow. Hidden, the key
   shows it as it is.
+- **Floating windows cast a shadow.** Every floating window, focused or
+  not, casts Bioma's floating shadow (24 below, 52 soft; darker on a dark
+  theme than on a light one), so it reads as above the tiles. Not a
+  fullscreen one, nor the scratchpad's, whose plate casts its own.
 
 ## 0.1.0-beta.18 — 2026-12-21
 
