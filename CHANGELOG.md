@@ -7,6 +7,35 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A Wine or Proton game keeps its keys when come back to.** A window
+  that takes the focus itself (Wine's) and does not take it when told to
+  is given X's focus while it holds Stroma's keys: a fullscreen Proton
+  game left for another window and come back to took no key until
+  something outside set X's focus. A window that asked to start
+  minimized is told it is shown, since Stroma minimizes nothing: Wine
+  read it as minimized and turned the focus down.
+- **A window dropped into a zone that holds no more changes places with
+  the one there**, as sending it there does: the middle of center-focus
+  or stage ended with two windows, one laid out past the zone's edge and
+  never seen again. A window that has no place to give (one that was
+  floating, a tissue) stays, and the one there goes where there is room.
+- **In the overview a divided room unfolds.** Each zone lays all its
+  windows out in a row along the monitor, none scrolled out of sight and
+  none cut at the zone's edge, with a bare line between the zones; the
+  plate stays the monitor's size, and what unfolds runs on past it, as an
+  undivided strip's windows do. The main zone keeps its place, the others
+  unfold away from it from their own divider, a zone stacked with the
+  main one goes to its free side; a zone whose windows fit stays where it
+  is. A window dragged past the plate lands in the zone there. Leaving
+  the overview, every window goes back to its place at rest. Windows
+  moved in the overview of a zoned room no longer vanish. There the
+  direction keys go by where the windows lie: left and right step
+  through a vertical zone's windows in their row, and past its end into
+  the zone beside; moving a window follows the row the same way.
+- **A window sent to another room keeps its width.** A column widened or
+  narrowed by hand came back to the default width in the room beside;
+  now only a zone that sets its own columns' width gives it a new one.
+
 ## 0.1.0-beta.17 — 2026-12-18
 
 - **Alt+Tab, as niri's**: the windows in the order they were last used,

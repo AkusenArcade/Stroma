@@ -253,6 +253,13 @@ impl Space {
             return false;
         }
         let axis = self.rooms[&room].zones[zone].axis;
+        // Unfolded in the overview, a zone across the monitor lies in a
+        // row along it (unfold.rs): before and after are along the row,
+        // and nothing goes into another's column, which would be beside it
+        // too, a window halved.
+        let monitor = self.room_home(room).map(|(m, _)| self.monitors[m].axis);
+        let unfolded_across = self.unfolded && self.rooms[&room].zones.len() > 1 && monitor.is_some_and(|a| a != axis);
+        let axis = if unfolded_across { monitor.unwrap_or(axis) } else { axis };
         let layout = self.rooms[&room].zones[zone].layout;
         let (dwindle, one) = (layout == Layout::Dwindle, layout == Layout::Monocle);
         let others: Vec<&(WindowId, Rect)> = placed.iter().filter(|(w, _)| *w != HOLDER).collect();
@@ -280,7 +287,7 @@ impl Space {
                 } else {
                     Beside::Below(*w)
                 }
-            } else if one {
+            } else if one || unfolded_across {
                 if fa < 0.5 { Beside::Before(*w) } else { Beside::After(*w) }
             } else if fc < 0.25 {
                 Beside::Above(*w)
@@ -396,10 +403,16 @@ impl Space {
         if lifted.selected {
             self.selection.push(w);
         }
+        // Into a zone that holds no more: the one there takes its place.
+        let swapped = self.place(HOLDER).and_then(|place| self.occupant(&lifted, place));
         let to = match (self.place(HOLDER), lifted.floating) {
             (Some(place), _) => {
                 let r = self.rooms.get_mut(&place.room).expect("found");
                 r.zones[place.zone].strip.replace(HOLDER, w);
+                if let Some((o, _)) = swapped {
+                    r.zones[place.zone].strip.take(o);
+                    self.put_with(o, lifted.from, lifted.width);
+                }
                 place
             }
             // Floating and held over no tile: floating again, where it was.
@@ -428,11 +441,39 @@ impl Space {
         if lifted.floating.is_some() {
             self.log.record(vec![Change::Moved { window: w, from: None, to: Some(to) }]);
         } else if to != lifted.from {
-            self.log.record(vec![Change::Moved { window: w, from: Some(lifted.from), to: Some(to) }]);
+            let mut changes = vec![Change::Moved { window: w, from: Some(lifted.from), to: Some(to) }];
+            if let Some((o, was)) = swapped {
+                changes.push(Change::Moved { window: o, from: Some(was), to: self.place(o) });
+            }
+            self.log.record(changes);
         }
         self.focus(w);
         self.tidy();
         Some(to)
+    }
+
+    /// The window to change places with one let go at `place`, the
+    /// placeholder's, and where it is: there when its zone holds no more
+    /// and the one let go comes from another zone. The one it was held
+    /// beside, else the zone's focus, else its first. A tissue carried, or
+    /// a window that was floating, has no place of its own to give: the
+    /// zone's overflow takes the one too many (`Room::overflow`).
+    fn occupant(&self, lifted: &Lifted, place: Place) -> Option<(WindowId, Place)> {
+        if self.block.is_some() || lifted.floating.is_some() || (place.room, place.zone) == (lifted.from.room, lifted.from.zone) {
+            return None;
+        }
+        let zone = self.rooms.get(&place.room)?.zones.get(place.zone)?;
+        let n = zone.holds?;
+        let there: Vec<WindowId> = zone.strip.windows().filter(|x| *x != HOLDER).collect();
+        if there.len() < n.max(1) {
+            return None;
+        }
+        let beside = match lifted.held {
+            Some((room, z, Beside::Before(x) | Beside::After(x) | Beside::Above(x) | Beside::Below(x))) if (room, z) == (place.room, place.zone) => Some(x),
+            _ => None,
+        };
+        let o = beside.filter(|x| there.contains(x)).or(zone.strip.focused().filter(|x| there.contains(x))).or(there.first().copied())?;
+        Some((o, self.place(o)?))
     }
 
     /// Put back where it was, as if never lifted.

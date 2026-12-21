@@ -181,6 +181,28 @@ impl Room {
         out
     }
 
+    /// A zone that holds so many keeps no more: the rest go to the zones
+    /// with room, the emptiest first, `keep` the last to go. Where none has
+    /// room they stay. One more than a zone holds is laid out past its edge
+    /// and cut away there: a window lost from sight for good.
+    pub(crate) fn overflow(&mut self, keep: Option<WindowId>, column: f64) {
+        for i in 0..self.zones.len() {
+            while self.zones[i].holds.is_some_and(|n| self.zones[i].strip.windows().count() > n.max(1)) {
+                let Some(w) = self.zones[i].strip.windows().find(|w| Some(*w) != keep) else { break };
+                // Never into a rack: that is its program's.
+                let Some(to) = (0..self.zones.len())
+                    .filter(|k| *k != i && !self.zones[*k].rack && self.zones[*k].holds.is_none_or(|n| self.zones[*k].strip.windows().count() < n))
+                    .min_by_key(|k| self.zones[*k].strip.windows().count())
+                else {
+                    break;
+                };
+                self.zones[i].strip.take(w);
+                let z = &mut self.zones[to];
+                z.strip.open(w, z.column.unwrap_or(column));
+            }
+        }
+    }
+
     /// The zone the focus is for, and `swaps` swaps with.
     pub(crate) fn main_zone(&self) -> usize {
         self.zones.iter().position(|z| z.main).unwrap_or(0)
@@ -282,7 +304,7 @@ impl Space {
 
     /// The zone at a point of the plane, of a room.
     pub fn zone_at(&self, room: RoomId, p: Point) -> Option<usize> {
-        let areas = self.zone_areas(room);
+        let areas = self.laid_zone_areas(room);
         if areas.len() == 1 {
             return Some(0);
         }
@@ -347,22 +369,7 @@ impl Space {
             let z = &mut r.zones[main];
             z.strip.open(w, z.column.unwrap_or(column));
         }
-        // A zone that holds so many: the rest go where there is room, the
-        // one with the focus the last to go.
-        for i in 0..r.zones.len() {
-            while r.zones[i].holds.is_some_and(|n| r.zones[i].strip.windows().count() > n.max(1)) {
-                let Some(w) = r.zones[i].strip.windows().find(|w| Some(*w) != focus) else { break };
-                let Some(to) = (0..r.zones.len())
-                    .filter(|k| *k != i && r.zones[*k].holds.is_none_or(|n| r.zones[*k].strip.windows().count() < n))
-                    .min_by_key(|k| r.zones[*k].strip.windows().count())
-                else {
-                    break;
-                };
-                r.zones[i].strip.take(w);
-                let z = &mut r.zones[to];
-                z.strip.open(w, z.column.unwrap_or(column));
-            }
-        }
+        r.overflow(focus, column);
         if let Some((zone, axis)) = rack {
             r.add_rack(zone, axis);
         }
@@ -519,11 +526,12 @@ impl Space {
         }
     }
 
-    /// The zone beside another in a direction, one of (±1, 0) and (0, ±1);
-    /// `full`: only those with a window.
+    /// The zone beside another in a direction, one of (±1, 0) and (0, ±1),
+    /// as they lie now (unfolded in the overview); `full`: only those with
+    /// a window.
     fn zone_beside(&self, room: RoomId, zone: usize, (dx, dy): (i32, i32), full: bool) -> Option<usize> {
         let r = self.rooms.get(&room)?;
-        let areas: Vec<(WindowId, Rect)> = self.zone_areas(room).into_iter().enumerate().filter(|(i, _)| *i == zone || !full || !r.zones[*i].strip.is_empty()).map(|(i, a)| (i as WindowId, a)).collect();
+        let areas: Vec<(WindowId, Rect)> = self.laid_zone_areas(room).into_iter().enumerate().filter(|(i, _)| *i == zone || !full || !r.zones[*i].strip.is_empty()).map(|(i, a)| (i as WindowId, a)).collect();
         dwindle::neighbour(&areas, zone as WindowId, dx, dy).map(|i| i as usize)
     }
 
@@ -584,7 +592,10 @@ impl Space {
     fn send_to_zone_of(&mut self, place: Place, to: usize, way: Option<(i32, i32)>) -> bool {
         let Some(w) = self.focused else { return false };
         let width = self.settings.column;
+        // Unfolded, every zone's windows lie in a row along the room's axis.
+        let row = self.unfolded_room(place.room).is_some();
         let r = self.rooms.get_mut(&place.room).expect("its room");
+        let row = row.then_some(r.axis);
         let z = &r.zones[to];
         if z.holds.is_some_and(|n| z.strip.windows().count() >= n)
             && let Some(other) = z.strip.focused()
@@ -594,7 +605,7 @@ impl Space {
         r.zones[place.zone].strip.take(w);
         let z = &mut r.zones[to];
         let width = z.column.unwrap_or(width);
-        let along = way.map(|(dx, dy)| if z.axis == Axis::Horizontal { dx } else { dy }).unwrap_or(0);
+        let along = way.map(|(dx, dy)| if row.unwrap_or(z.axis) == Axis::Horizontal { dx } else { dy }).unwrap_or(0);
         let spot = match along {
             1 => Some(0),
             -1 => Some(usize::MAX),
@@ -841,6 +852,64 @@ mod tests {
         assert_eq!(s.arrange().len(), 3);
     }
 
+    /// Every window inside its zone's area, the room's whole shown.
+    fn each_in_its_zone(s: &Space, room: RoomId) {
+        let areas = s.zone_areas(room);
+        for p in s.arrange().into_iter().filter(|p| p.room == room && !p.floating) {
+            let a = areas[zone(s, p.window)];
+            let r = p.rect;
+            assert!(r.x >= a.x - 1e-6 && r.x + r.w <= a.x + a.w + 1e-6, "window {} at {r:?} outside its zone {a:?}", p.window);
+        }
+    }
+
+    /// Dropped by hand into a zone that holds no more, a window changes
+    /// places with the one there: the middle of center-focus ended with two,
+    /// one laid out past the zone's edge and cut away for good (Akusen,
+    /// 2026-12-20: windows moved in the overview vanished).
+    #[test]
+    fn a_window_dropped_in_a_full_zone_changes_places_with_its_own() {
+        let (mut s, _, room) = space(3);
+        s.focus(2);
+        s.set_room_preset(room, Some(&center_focus()));
+        let side = zone(&s, 1);
+        let middle = s.zone_areas(room)[1];
+        assert!(s.lift(1));
+        s.hold_over(room, Point { x: middle.x + middle.w * 0.3, y: middle.y + middle.h / 2.0 });
+        s.drop_lifted();
+        assert_eq!((zone(&s, 1), zone(&s, 2)), (1, side), "they changed places");
+        assert_eq!(s.focused(), Some(1));
+        each_in_its_zone(&s, room);
+        // Undone: each back where it was.
+        s.undo();
+        assert_eq!((zone(&s, 1), zone(&s, 2)), (side, 1));
+        each_in_its_zone(&s, room);
+    }
+
+    /// A floating window tiled by hand into a zone that holds no more has
+    /// no place to give: it stays, and the one there goes where there is
+    /// room.
+    #[test]
+    fn a_floating_window_dropped_in_a_full_zone_moves_the_one_there() {
+        let (mut s, _, room) = space(3);
+        s.focus(2);
+        s.set_room_preset(room, Some(&center_focus()));
+        s.open(4);
+        s.focus(4);
+        s.toggle_floating(4, Size { w: 300.0, h: 200.0 });
+        // 2 in the middle again, which 4 had taken.
+        s.focus(2);
+        s.swap_in(2);
+        let held = 1;
+        assert_eq!(zone(&s, 2), held);
+        let middle = s.zone_areas(room)[held];
+        assert!(s.lift_floating(4));
+        s.hold_over(room, Point { x: middle.x + middle.w * 0.3, y: middle.y + middle.h / 2.0 });
+        s.drop_lifted();
+        assert_eq!(zone(&s, 4), held);
+        assert_ne!(zone(&s, 2), held, "two in a zone that holds one");
+        each_in_its_zone(&s, room);
+    }
+
     #[test]
     fn a_rack_comes_and_goes_with_its_windows() {
         let (mut s, m, room) = space(2);
@@ -938,5 +1007,141 @@ mod tests {
             assert_eq!(three.x + three.w, at - 10.0, "at {at}: no gap before the line");
         }
         assert_eq!(rect(&s, 1).x + rect(&s, 1).w, 0.0, "the first out of sight, its gap at the edge");
+    }
+
+    fn placed(s: &Space, w: WindowId) -> crate::Placed {
+        s.arrange().into_iter().find(|p| p.window == w).unwrap()
+    }
+
+    /// In the overview a zone shows every window it has, in a row along
+    /// the monitor from its divider, none cut; a zone whose windows fit
+    /// stays as it is (Akusen, 2026-12-20: windows scrolled out of a zone
+    /// vanished in the overview, a drag scrolled the others out too).
+    #[test]
+    fn a_zone_unfolds_in_a_row_from_its_divider() {
+        let (mut s, _, room) = space(4);
+        s.set_room_preset(room, Some(&beside()));
+        for w in 2..=4 {
+            s.focus(w);
+            s.send_to_zone(1);
+        }
+        assert_eq!((zone(&s, 1), zone(&s, 2), zone(&s, 3), zone(&s, 4)), (0, 1, 1, 1));
+        let rest: Vec<Rect> = (1..=4).map(|w| rect(&s, w)).collect();
+        let cut = (2..=4).filter(|w| placed(&s, *w).zone.is_some_and(|z| !z.contains(Point { x: rect(&s, *w).x + 1.0, y: rect(&s, *w).y + 1.0 }))).count();
+        assert!(cut > 0, "at rest a window of the strip is past its zone's edge");
+        s.set_unfolded(true);
+        assert_eq!(rect(&s, 1), rest[0], "the main zone's window where it was");
+        let row: Vec<Rect> = (2..=4).map(|w| rect(&s, w)).collect();
+        // The strip's windows side by side from the divider, at their size.
+        assert_eq!(row[0].x, 810.0);
+        for (r, was) in row.iter().zip(&rest[1..]) {
+            assert_eq!((r.y, r.w, r.h), (10.0, was.w, was.h));
+        }
+        assert_eq!(row[1].x, row[0].x + row[0].w + 10.0);
+        assert_eq!(row[2].x, row[1].x + row[1].w + 10.0);
+        assert!((1..=4).all(|w| placed(&s, w).zone.is_none()), "nothing cut");
+        let areas = s.laid_zone_areas(room);
+        assert_eq!(areas[0], s.zone_areas(room)[0]);
+        assert_eq!((areas[1].x, areas[1].x + areas[1].w), (800.0, row[2].x + row[2].w + 10.0));
+        assert!(s.room_extent(room).unwrap().w > 1200.0, "past the plate");
+        // Back at rest, as before.
+        s.set_unfolded(false);
+        assert_eq!((1..=4).map(|w| rect(&s, w)).collect::<Vec<_>>(), rest);
+    }
+
+    /// Where the main zone has zones on both sides, each unfolds away from
+    /// it from its own divider, the main one in its place.
+    #[test]
+    fn the_wings_unfold_away_from_the_middle() {
+        let (mut s, _, room) = space(5);
+        s.focus(3);
+        s.set_room_preset(room, Some(&center_focus()));
+        let areas = s.zone_areas(room);
+        let middle: Vec<WindowId> = (1..=5).filter(|w| zone(&s, *w) == 1).collect();
+        let rest: Vec<Rect> = middle.iter().map(|w| rect(&s, *w)).collect();
+        s.set_unfolded(true);
+        assert_eq!(middle.iter().map(|w| rect(&s, *w)).collect::<Vec<_>>(), rest);
+        for side in [0, 2] {
+            let mut row: Vec<Rect> = (1..=5).filter(|w| zone(&s, *w) == side).map(|w| rect(&s, w)).collect();
+            assert!(row.len() >= 2, "a wing with {} windows", row.len());
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for pair in row.windows(2) {
+                assert!(pair[0].x + pair[0].w <= pair[1].x, "overlapping in a row: {row:?}");
+            }
+            if side == 0 {
+                assert_eq!(row.last().map(|r| r.x + r.w + 10.0), Some(areas[0].x + areas[0].w), "the last at the divider");
+            } else {
+                assert_eq!(row[0].x, areas[2].x + 10.0, "the first at the divider");
+            }
+        }
+    }
+
+    /// Unfolded, the keys go by where the windows lie: a vertical zone's
+    /// windows in a row are stepped through and moved left and right, and
+    /// past the row's end the zone beside it is reached (Akusen,
+    /// 2026-12-21: up and down there went against what is seen).
+    #[test]
+    fn the_keys_follow_a_zone_unfolded() {
+        let (mut s, _, room) = space(4);
+        s.set_room_preset(room, Some(&beside()));
+        for w in 2..=4 {
+            s.focus(w);
+            s.send_to_zone(1);
+        }
+        s.set_unfolded(true);
+        let in_row = |s: &Space| {
+            let mut row: Vec<WindowId> = (2..=4).filter(|w| zone(s, *w) == 1).collect();
+            row.sort_by(|a, b| rect(s, *a).x.total_cmp(&rect(s, *b).x));
+            row
+        };
+        let row = in_row(&s);
+        assert_eq!(row.len(), 3);
+        s.focus(row[1]);
+        s.focus_column(1);
+        assert_eq!(s.focused, Some(row[2]), "right goes along the row");
+        s.focus_column(-1);
+        s.focus_column(-1);
+        assert_eq!(s.focused, Some(row[0]), "left goes back along it");
+        s.focus_row(1);
+        assert_eq!(s.focused, Some(row[0]), "nothing lies below in the row");
+        s.focus_column(-1);
+        assert_eq!(s.focused, Some(1), "past the row's end, the zone beside");
+        // Moved: along the row, then out of it past its end.
+        s.focus(row[0]);
+        s.move_column(1);
+        assert_eq!(in_row(&s), vec![row[1], row[0], row[2]]);
+        s.move_column(-1);
+        s.move_column(-1);
+        assert_eq!(zone(&s, row[0]), 0, "out of the row into the zone beside");
+        // At rest the zone's own axis again: down steps through its strip.
+        s.set_unfolded(false);
+        s.focus(row[1]);
+        let below = (2..=4).filter(|w| zone(&s, *w) == 1 && *w != row[1]).find(|w| rect(&s, *w).y > rect(&s, row[1]).y);
+        s.focus_row(1);
+        assert_eq!(s.focused, below.or(Some(row[1])));
+    }
+
+    /// Held over a zone's window past the plate, a window dropped lands in
+    /// that zone.
+    #[test]
+    fn a_window_lands_in_a_zone_past_the_plate() {
+        let (mut s, _, room) = space(4);
+        s.set_room_preset(room, Some(&beside()));
+        for w in 2..=4 {
+            s.focus(w);
+            s.send_to_zone(1);
+        }
+        let p = Point { x: 1650.0, y: 150.0 };
+        assert_eq!(s.zone_at(room, p), None, "nothing there at rest");
+        s.set_unfolded(true);
+        assert_eq!(s.zone_at(room, p), Some(1));
+        s.focus(1);
+        s.open(5);
+        assert!(s.lift(5));
+        s.hold_over(room, p);
+        s.drop_lifted();
+        assert_eq!(zone(&s, 5), 1);
+        assert_eq!(rect(&s, 5).w, rect(&s, 2).w, "a row of its own, not half of another's");
+        assert!((1..=5).all(|w| placed(&s, w).zone.is_none()), "nothing cut");
     }
 }

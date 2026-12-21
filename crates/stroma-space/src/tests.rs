@@ -966,3 +966,20 @@ fn a_window_focused_in_place_moves_nothing() {
     let r = s.arrange().into_iter().find(|p| p.window == 1).unwrap().rect;
     assert!(r.x >= 0.0 && r.x + r.w <= WIDE.w, "in view: {r:?}");
 }
+
+/// Sent to the room beside, a column keeps the width a hand gave it
+/// (Akusen: it came back to half).
+#[test]
+fn a_window_sent_to_another_room_keeps_its_width() {
+    let (mut s, m) = space();
+    s.open(1);
+    s.open(2);
+    s.focus(2);
+    s.resize_column(0.2);
+    let wide = s.column_width(2).unwrap();
+    assert!((wide - s.settings.column).abs() > 0.1, "widened: {wide}");
+    s.send_to_room(1);
+    assert_ne!(s.room_of(2), s.room_of(1));
+    assert!((s.column_width(2).unwrap() - wide).abs() < 1e-9, "kept {wide}, now {:?}", s.column_width(2));
+    let _ = m;
+}

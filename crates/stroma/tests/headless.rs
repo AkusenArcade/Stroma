@@ -2337,6 +2337,59 @@ fn a_disabled_wine_window_leaves_the_keys_with_its_dialog() {
     assert_eq!(s.pixel(centre.0, centre.1), [0xc0, 0x60, 0x40], "an enabled window still under the dialog");
 }
 
+/// A window that takes the focus itself (no input hint, WM_TAKE_FOCUS)
+/// and is told to and does not, still gets X's focus while it holds the
+/// keys, the first time and when come back to from a Wayland window. A
+/// Proton game in fullscreen took no key after a switch away and back:
+/// X's focus stayed on nothing (Rogue Trader, a tester's report
+/// 2026-12-18). It starts iconic, as that one did, and is told it is
+/// shown: Stroma minimizes nothing.
+#[test]
+fn an_x11_window_that_does_not_take_the_focus_is_given_it() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    let Some((mut s, display)) = Stroma::start_x11() else { return };
+    let (c, screen) = x11rb::rust_connection::RustConnection::connect(Some(&display)).expect("Xwayland's display");
+    let root = c.setup().roots[screen].root;
+    let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let (protocols, take_focus, wm_state, net_state, hidden) =
+        (atom(b"WM_PROTOCOLS"), atom(b"WM_TAKE_FOCUS"), atom(b"WM_STATE"), atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_HIDDEN"));
+    let win = c.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x00c0_6040).event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE);
+    c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, 0, 0, 600, 400, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    c.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"stroma-game\0stroma-game\0").unwrap();
+    // Input and initial state given: no input, iconic.
+    c.change_property32(PropMode::REPLACE, win, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1 | 2, 0, 3, 0, 0, 0, 0, 0, 0]).unwrap();
+    c.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[take_focus]).unwrap();
+    c.map_window(win).unwrap();
+    c.flush().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while s.windows().is_empty() {
+        assert!(Instant::now() < until, "no window; the log:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.settle();
+    let game = s.windows()[0].id;
+    let focus = || -> u32 {
+        std::thread::sleep(Duration::from_millis(400));
+        c.get_input_focus().unwrap().reply().unwrap().focus
+    };
+    assert_eq!(focus(), win, "X's focus on nothing; the log:\n{}", s.log());
+    let state = c.get_property(false, win, wm_state, wm_state, 0, 2).unwrap().reply().unwrap().value32().and_then(|mut v| v.next());
+    assert_eq!(state, Some(1), "WM_STATE not Normal");
+    let states: Vec<u32> = c.get_property(false, win, net_state, AtomEnum::ATOM, 0, 32).unwrap().reply().unwrap().value32().map(|v| v.collect()).unwrap_or_default();
+    assert!(!states.contains(&hidden), "a shown window said hidden");
+    // Away to a Wayland window, and back.
+    s.window();
+    assert_ne!(focus(), win, "a Wayland window has the keys");
+    s.act(Action::FocusWindow(game));
+    s.settle();
+    assert_eq!(focus(), win, "X's focus on nothing after coming back; the log:\n{}", s.log());
+}
+
 /// An X11 window that draws its own shadow says how wide it is
 /// (_GTK_FRAME_EXTENTS): its geometry, not the shadow, fills its tile, as
 /// Mutter and KWin place it; told none any more (maximized by its own
@@ -3044,6 +3097,58 @@ fn a_window_dragged_in_the_overview_changes_room() {
     s.settle();
     let green = s.windows().into_iter().find(|w| w.room != room(&s, c)).unwrap().id;
     assert_eq!(s.focused(), Some(green), "Escape leaves with the window under the pointer");
+}
+
+/// In the overview a divided room's zones unfold: a window its strip had
+/// scrolled out of its zone is seen past the plate, and a window dragged
+/// onto it lands in that zone (Akusen 2026-12-20: windows moved in the
+/// overview of a zoned room vanished).
+#[test]
+fn a_zone_unfolds_in_the_overview_and_takes_a_window_past_the_plate() {
+    const YELLOW: [u8; 3] = [0xe0, 0xe0, 0x20];
+    let mut s = Stroma::start();
+    let new = |s: &mut Stroma, colour: &str| {
+        let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+        s.client(&["--colour", colour]);
+        s.settle();
+        s.windows().into_iter().map(|w| w.id).find(|id| !before.contains(id)).expect("a new window")
+    };
+    let red = new(&mut s, "c06040");
+    s.act(Action::RoomPreset("beside".into()));
+    s.settle();
+    for colour in ["40c060", "4060c0", "e0e020"] {
+        let id = new(&mut s, colour);
+        s.act(Action::FocusWindow(id));
+        s.act(Action::SendToZone(1));
+        s.settle();
+    }
+    s.act(Action::FocusWindow(red));
+    s.settle();
+    let strip = [GREEN, BLUE, YELLOW];
+    let seen = |s: &Stroma| strip.iter().filter_map(|c| colour_at(s, *c)).collect::<Vec<_>>();
+    assert_eq!(seen(&s).len(), 2, "at rest one of the strip's three is out of its zone");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (rx, ry, _) = colour_at(&s, RED).unwrap();
+    let row = seen(&s);
+    assert_eq!(row.len(), 3, "unfolded, all three are seen");
+    let ys: Vec<f64> = row.iter().map(|r| r.1).collect();
+    assert!(ys.iter().all(|y| (y - ys[0]).abs() < 2.0), "in a row along the monitor: {row:?}");
+    let (yx, yy, _) = row.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    s.input(Input::Motion { x: rx, y: ry });
+    s.input(Input::Button { button: 272, pressed: true });
+    for k in 1..=10 {
+        let t = f64::from(k) / 10.0;
+        s.input(Input::Motion { x: rx + (yx - rx) * t, y: ry + (yy - ry) * t });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let w = s.windows();
+    let rect = |id: u64| w.iter().find(|x| x.id == id).unwrap().rect;
+    let strip = w.iter().filter(|x| x.id != red).map(|x| x.rect[0]).fold(f64::INFINITY, f64::min);
+    assert!((rect(red)[0] - strip).abs() < 1.0, "the red window in the strip's zone: {:?}, the strip at {strip}", rect(red));
 }
 
 /// A layer surface taking input under a pointer that does not move is told

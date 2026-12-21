@@ -36,7 +36,7 @@ use genoma_render::DrawList;
 use genoma_scene::{Kind, Prop, Role, Scene, Value};
 use smithay::input::keyboard::Keysym;
 use stroma_config::Corner;
-use stroma_space::{RoomId, WindowId};
+use stroma_space::{Axis, RoomId, WindowId};
 
 use crate::App;
 
@@ -72,6 +72,10 @@ const RETURN: i32 = 3;
 /// plate of the room its monitor shows.
 const PLATE: f32 = 0.4;
 const PLATE_SHOWN: f32 = 0.7;
+/// The bare line between two zones of a room unfolded: how thick, logical
+/// units, and how much of the theme's primary it holds.
+const ZONE_LINE: f32 = 1.5;
+const ZONE_LINE_ALPHA: f32 = 0.6;
 /// The wallpaper's frost in the overview, physical pixels.
 pub const FROST: f32 = 28.0;
 /// The field of what is typed: its size and its text's, logical units.
@@ -473,9 +477,64 @@ impl App {
         self.rooms_on(head).into_iter().map(|(r, rect)| (r, lens.screen(rect))).collect()
     }
 
-    /// The room drawn at a point of a head's screen.
+    /// The room drawn at a point of a head's screen: on its plate, or
+    /// past it over its zones unfolded there.
     pub(crate) fn room_at(&self, head: usize, x: f64, y: f64) -> Option<RoomId> {
-        self.plates(head).into_iter().find(|(_, r)| inside(*r, x as f32, y as f32)).map(|(id, _)| id)
+        if let Some((id, _)) = self.plates(head).into_iter().find(|(_, r)| inside(*r, x as f32, y as f32)) {
+            return Some(id);
+        }
+        let lens = self.lens(head);
+        let view = self.drawn_view(head);
+        let m = self.space.monitor(self.heads[head].monitor)?;
+        m.rooms().iter().copied().find(|room| {
+            self.space.room_extent(*room).is_some_and(|e| {
+                let r = lens.screen([(e.x - view.x) as f32, (e.y - view.y) as f32, e.w as f32, e.h as f32]);
+                inside(r, x as f32, y as f32)
+            })
+        })
+    }
+
+    /// The bare lines between a head's rooms' zones unfolded, on its
+    /// screen: one where a zone ends and the next begins along the
+    /// monitor's axis, across the room's whole (Akusen 2026-12-20: lines,
+    /// whatever the preset).
+    fn zone_lines(&self, head: usize) -> Vec<(RoomId, [f32; 4])> {
+        let lens = self.lens(head);
+        let view = self.drawn_view(head);
+        let Some(m) = self.space.monitor(self.heads[head].monitor) else { return Vec::new() };
+        let horizontal = m.axis == Axis::Horizontal;
+        let gap = self.space.settings.gap;
+        let mut out = Vec::new();
+        for room in m.rooms() {
+            let areas = self.space.laid_zone_areas(*room);
+            let Some(plate) = self.space.room_rect(*room).filter(|_| areas.len() > 1) else { continue };
+            let span = |a: &stroma_space::Rect| if horizontal { (a.x, a.x + a.w) } else { (a.y, a.y + a.h) };
+            let mut at: Vec<f64> = Vec::new();
+            for a in &areas {
+                let end = span(a).1;
+                // Another zone begins there, or a gap after.
+                let next = areas.iter().filter(|b| *b != a).map(|b| span(b).0).filter(|s| *s >= end - 1.0 && *s <= end + gap + 1.0).fold(f64::INFINITY, f64::min);
+                if next.is_finite() && !at.iter().any(|x| (x - (end + next) / 2.0).abs() < 1.0) {
+                    at.push((end + next) / 2.0);
+                }
+            }
+            for x in at {
+                let r = if horizontal {
+                    [(x - view.x) as f32 - ZONE_LINE / 2.0, (plate.y - view.y) as f32, ZONE_LINE, plate.h as f32]
+                } else {
+                    [(plate.x - view.x) as f32, (x - view.y) as f32 - ZONE_LINE / 2.0, plate.w as f32, ZONE_LINE]
+                };
+                let mut r = lens.screen(r);
+                // As thin at every distance.
+                if horizontal {
+                    r[2] = ZONE_LINE;
+                } else {
+                    r[3] = ZONE_LINE;
+                }
+                out.push((*room, r));
+            }
+        }
+        out
     }
 
     /// The window drawn at a point of a head's screen: the topmost whose
@@ -582,6 +641,10 @@ impl App {
             return;
         }
         self.overview.open = true;
+        // Its divided rooms unfolded: every zone's windows in a row, none
+        // cut (stroma_space::unfold), coming there on the windows' spring.
+        self.space.set_unfolded(true);
+        self.arrange();
         self.overview.far = 1.0;
         self.overview.far_now = 1.0;
         self.overview.far_velocity = 0.0;
@@ -624,6 +687,8 @@ impl App {
             Some((((px + o.0 - e[0]) / e[2].max(1.0)).clamp(0.0, 1.0), ((py + o.1 - e[1]) / e[3].max(1.0)).clamp(0.0, 1.0)))
         });
         self.overview.open = false;
+        // The zones folded back, each window to its place at rest.
+        self.space.set_unfolded(false);
         self.overview.press = None;
         self.overview.panning = None;
         self.overview.dwell = None;
@@ -1288,6 +1353,18 @@ impl App {
                     nodes.push(ring);
                 }
             }
+        }
+        // The lines between zones unfolded, with their room's plate.
+        for (room, r) in self.zone_lines(head) {
+            let present = plates.iter().find(|(p, _, _)| *p == room).map_or(0.0, |(_, _, k)| *k);
+            let n = under.create(Kind::Capsule, Role::None);
+            set_box(&mut under, n, r);
+            let _ = under.set(n, Prop::Radius, Value::Number(ZONE_LINE / 2.0), None);
+            let mut fill = look.tint;
+            fill[3] = ZONE_LINE_ALPHA;
+            let _ = under.set(n, Prop::Fill, Value::Color(fill), None);
+            let _ = under.set(n, Prop::Opacity, Value::Number(s * present), None);
+            nodes.push(n);
         }
         under.set_children(root, &nodes);
         under.layout(Some(w), Some(h));

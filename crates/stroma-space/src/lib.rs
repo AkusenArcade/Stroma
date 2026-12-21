@@ -22,6 +22,7 @@ mod slide;
 mod tabs;
 mod tissues;
 mod undo;
+mod unfold;
 mod zones;
 
 use std::collections::HashMap;
@@ -241,6 +242,9 @@ pub struct Space {
     bands: HashMap<WindowId, f64>,
     /// Dialogs, each with the window it belongs to (dialogs.rs).
     dialogs: HashMap<WindowId, WindowId>,
+    /// Divided rooms laid out unfolded, as the overview shows them
+    /// (unfold.rs).
+    unfolded: bool,
 }
 
 impl Space {
@@ -393,11 +397,14 @@ impl Space {
                     (false, true) => Single::Centre,
                     (false, false) => Single::AsIs,
                 };
-                for (zone, area) in room.zones.iter().zip(room.zone_areas(work, gap, m.scale)) {
-                    let placed = match zone.layout {
-                        Layout::Scrolling => self.in_tissues(&zone.strip, zone.axis, zone.strip.arrange_single(area, zone.axis, gap, single)),
-                        Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
-                        Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
+                // Unfolded, in the overview: each zone's windows in a row,
+                // none cut (unfold.rs).
+                let unfolded = if divided { self.unfolded_room(*id) } else { None };
+                for (i, (zone, area)) in room.zones.iter().zip(room.zone_areas(work, gap, m.scale)).enumerate() {
+                    let laid = unfolded.as_ref().and_then(|u| u.iter().find(|z| z.zone == i));
+                    let placed = match laid {
+                        Some(z) => z.windows.clone(),
+                        None => self.zone_placed(zone, area, single),
                     };
                     // A fullscreen window is the whole room, exclusive zones
                     // and all, where its column is along the strip; in
@@ -419,7 +426,7 @@ impl Space {
                     };
                     out.extend(placed.into_iter().map(|(window, r)| {
                         let rect = whole(window, r);
-                        let zone = (divided && rect == r).then_some(area);
+                        let zone = (divided && laid.is_none() && rect == r).then_some(area);
                         Placed { window, rect, room: *id, floating: false, over: false, zone }
                     }));
                 }
@@ -456,6 +463,16 @@ impl Space {
             }
         }
         out
+    }
+
+    /// A zone's windows laid out in `area`, as its layout lays them.
+    pub(crate) fn zone_placed(&self, zone: &Zone, area: Rect, single: Single) -> Vec<(WindowId, Rect)> {
+        let gap = self.settings.gap;
+        match zone.layout {
+            Layout::Scrolling => self.in_tissues(&zone.strip, zone.axis, zone.strip.arrange_single(area, zone.axis, gap, single)),
+            Layout::Dwindle => dwindle::arrange_shared(&zone.strip.windows().collect::<Vec<_>>(), area, gap, &|w| zone.strip.split_of(w)),
+            Layout::Monocle => zone.strip.arrange_one(area, zone.axis, gap),
+        }
     }
 
     /// The window at a point of the plane: a floating one over the tiles,
@@ -1027,7 +1044,15 @@ impl Space {
     /// The focus `by` places along its room's axis, or across it: in its
     /// zone, or past its edge in the one beside.
     fn step(&mut self, by: isize, across: bool) {
-        let Some(place) = self.focused.and_then(|w| self.place(w)) else { return };
+        let Some(w) = self.focused else { return };
+        let Some(place) = self.place(w) else { return };
+        // Unfolded, by where the windows lie.
+        if let Some(found) = self.unfolded_beside(w, place.room, self.way(place.room, by, across)) {
+            if let Some(x) = found {
+                self.focus(x);
+            }
+            return;
+        }
         match self.beside(by, across) {
             Some(w) => self.focus(w),
             None => {
@@ -1044,6 +1069,10 @@ impl Space {
         let Some(w) = self.focused else { return };
         let Some(place) = self.place(w) else { return };
         let way = self.way(place.room, by, across);
+        if let Some(found) = self.unfolded_beside(w, place.room, way) {
+            self.shift_unfolded(place, way, found);
+            return;
+        }
         let zone = &self.rooms[&place.room].zones[place.zone];
         let along = (zone.axis == Axis::Horizontal) == (way.0 != 0);
         match zone.layout {
@@ -1061,6 +1090,31 @@ impl Space {
         }
         if self.place(w) == Some(place) && self.rooms[&place.room].zones.len() > 1 {
             self.move_beside_zone(way);
+        }
+    }
+
+    /// `shift` in a divided room unfolded: toward `next`, the window that
+    /// lies the way given there. In its zone: its column's other window
+    /// changes places with it, another column's swaps with its column (a
+    /// strip's), else the two swap; with none there, or another zone's,
+    /// the window goes to the zone beside that way, as it lies unfolded.
+    fn shift_unfolded(&mut self, place: Place, way: (i32, i32), next: Option<WindowId>) {
+        let to = next.and_then(|n| Some((n, self.place(n)?))).filter(|(_, p)| p.room == place.room && p.zone == place.zone);
+        let Some((n, there)) = to else {
+            self.move_beside_zone(way);
+            return;
+        };
+        let sign = |a: usize, b: usize| if b > a { 1 } else { -1 };
+        match self.rooms[&place.room].zones[place.zone].layout {
+            Layout::Scrolling if there.spot.column == place.spot.column => {
+                let by = sign(place.spot.row, there.spot.row);
+                self.reshape(|strip, _| strip.move_row(by));
+            }
+            Layout::Scrolling => {
+                let by = sign(place.spot.column, there.spot.column);
+                self.reshape(|strip, _| strip.move_column(by).is_some());
+            }
+            Layout::Dwindle | Layout::Monocle => self.reshape(|strip, _| strip.swap(n)),
         }
     }
 
@@ -1329,7 +1383,13 @@ impl Space {
                 self.rooms.get_mut(&room).expect("in the line").floating.push(f);
                 continue;
             }
-            let own = if self.tissue_of(*w).is_some() { self.place(*w).and_then(|p| self.rooms.get(&p.room)?.zones[p.zone].strip.width_of(*w)) } else { None };
+            // Its width goes with it (Akusen: sent to the room beside, a
+            // column widened by hand came back to half), unless it was its
+            // zone's, one that sets its columns' width.
+            let own = self.place(*w).and_then(|p| {
+                let z = &self.rooms.get(&p.room)?.zones[p.zone];
+                (z.column.is_none() || self.tissue_of(*w).is_some()).then(|| z.strip.width_of(*w)).flatten()
+            });
             let Some(from) = self.take(*w) else { continue };
             let r = self.rooms.get_mut(&room).unwrap();
             let zone = r.zone_for_new();
@@ -1470,6 +1530,15 @@ impl Space {
             }
         }
         self.tidy_racks();
+        // No zone holding more than it takes, however it came to (a
+        // window dropped, a tissue set down). Not while one is lifted: the
+        // placeholder is no window.
+        if self.lifted.is_none() {
+            let (keep, column) = (self.focused, self.settings.column);
+            for r in self.rooms.values_mut() {
+                r.overflow(keep, column);
+            }
+        }
         // Focused before its new strip knew: scrolled onto it again.
         if self.focused.is_some_and(|f| self.fullscreen.contains(&f)) {
             self.focus_again();
