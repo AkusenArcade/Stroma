@@ -3245,6 +3245,7 @@ impl App {
             Action::ToggleZoom => self.toggle_zoom(),
             Action::FindPointer => self.find_pointer(),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
+            Action::CycleScratchpadSize => self.cycle_scratchpad_size(),
             Action::SendToScratchpad => {
                 // Into a hidden scratchpad: the window travels to the edge
                 // it waits past, seen until it leaves the screen, not cut

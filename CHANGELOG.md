@@ -12,6 +12,10 @@ marked **Breaking** with what to change.
   each of its pictures that reached the screen and the time from an input
   it took to the first picture after it on screen: Bioma's game session
   cell draws them. Only the shell can ask.
+- **The scratchpad's size, in steps.** Mod+Shift+` (`cycle-scratchpad-size`)
+  makes the scratchpad a third of the screen, half, two thirds, all of it,
+  then a third again; its windows, as wide as it, follow. Hidden, the key
+  shows it as it is.
 
 ## 0.1.0-beta.18 — 2026-12-21
 

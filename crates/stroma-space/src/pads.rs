@@ -9,10 +9,14 @@
 
 use crate::{Axis, MonitorId, Rect, Room, RoomId, Space, WindowId};
 
-/// Of the screen, what a scratchpad covers: a third (Akusen, 2026-12-07,
-/// was half), so beside two half-screen windows it leaves most of the
-/// left one in view, and its windows, as wide as it, are a third too.
+/// Of the screen, what a scratchpad covers at first: a third (Akusen,
+/// 2026-12-07, was half), so beside two half-screen windows it leaves most
+/// of the left one in view, and its windows, as wide as it, are a third
+/// too.
 const SHARE: f64 = 1.0 / 3.0;
+/// The shares `cycle_pad_size` steps through, and back to the first
+/// (Akusen, 2026-12-21).
+pub const PAD_SHARES: [f64; 4] = [1.0 / 3.0, 1.0 / 2.0, 2.0 / 3.0, 1.0];
 /// How far past the screen's edge a hidden scratchpad waits: its shadow
 /// (Stroma draws Bioma's floating one) does not reach in.
 const PAST: f64 = 260.0;
@@ -36,9 +40,27 @@ pub(crate) struct Pads {
     /// How far a finger has not brought it in yet: 0 whole, 1 past its
     /// edge (`set_pad_in`).
     out: f64,
+    /// Of the screen, what it covers across (its height on a screen taller
+    /// than wide); 0 until changed, a third.
+    share: f64,
 }
 
 impl Space {
+    /// Of the screen, what the scratchpad covers.
+    pub fn pad_share(&self) -> f64 {
+        if self.pads.share > 0.0 { self.pads.share } else { SHARE }
+    }
+
+    /// The scratchpad's next size of `PAD_SHARES` (after the last, the
+    /// first): its windows, as wide as it, follow. The share it has now.
+    pub fn cycle_pad_size(&mut self) -> f64 {
+        let now = self.pad_share();
+        let at = PAD_SHARES.iter().position(|s| (s - now).abs() < 1e-6);
+        let next = at.map_or(PAD_SHARES[0], |i| PAD_SHARES[(i + 1) % PAD_SHARES.len()]);
+        self.pads.share = next;
+        next
+    }
+
     /// The scratchpad's room, shown or not.
     pub fn pad(&self) -> Option<RoomId> {
         self.pads.room
@@ -136,11 +158,11 @@ impl Space {
         let work = Rect::new(room.x + u.x + gap, room.y + u.y + gap, u.w - 2.0 * gap, u.h - 2.0 * gap);
         let peek = shown && self.pads.peek;
         Some(if m.size.h > m.size.w {
-            let h = (u.h - gap) * SHARE - gap;
+            let h = (u.h - gap) * self.pad_share() - gap;
             let y = if peek { work.y + work.h - STRIP } else { work.y + work.h - h };
             Rect::new(work.x, if shown { y } else { work.y + work.h + 2.0 * gap + PAST }, work.w, h)
         } else {
-            let w = (u.w - gap) * SHARE - gap;
+            let w = (u.w - gap) * self.pad_share() - gap;
             let x = if peek { work.x - w + STRIP } else { work.x };
             Rect::new(if shown { x } else { work.x - w - 2.0 * gap - PAST }, work.y, w, work.h)
         })

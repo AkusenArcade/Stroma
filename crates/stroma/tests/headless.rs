@@ -2782,6 +2782,47 @@ fn the_scratchpad_answers_the_keyboard_alone() {
     assert!(colour_at(&s, BLUE).is_none(), "hidden again");
 }
 
+/// Mod+Shift+` steps the scratchpad through a third of the screen, half,
+/// two thirds and all of it, then a third again, its window as wide as it
+/// (Akusen, 2026-12-21); hidden, the key shows it as it is.
+#[test]
+fn the_scratchpad_cycles_its_size() {
+    const KEY_LEFTMETA: u32 = 125;
+    const KEY_LEFTSHIFT: u32 = 42;
+    const KEY_GRAVE: u32 = 41;
+    let mut s = Stroma::start();
+    let chord = |s: &Stroma, keys: &[u32]| {
+        for k in keys {
+            s.input(Input::Key { code: *k, pressed: true });
+        }
+        for k in keys.iter().rev() {
+            s.input(Input::Key { code: *k, pressed: false });
+        }
+    };
+    s.client(&["--colour", "4060c0"]);
+    s.settle();
+    s.act(Action::SendToScratchpad);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_none(), "sent into the hidden scratchpad");
+    let width = |s: &Stroma| s.windows().into_iter().map(|w| w.rect[2]).fold(0.0, f64::max);
+    chord(&s, &[KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_GRAVE]);
+    s.settle();
+    assert!(colour_at(&s, BLUE).is_some(), "hidden, the key shows it");
+    let third = width(&s);
+    let mut seen = vec![third];
+    for _ in 0..4 {
+        chord(&s, &[KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_GRAVE]);
+        s.settle();
+        seen.push(width(&s));
+    }
+    assert!(seen[0] < seen[1] && seen[1] < seen[2] && seen[2] < seen[3], "a third, half, two thirds, all: {seen:?}");
+    assert!(seen[3] > 1800.0, "all of the 1920 screen, but its gaps: {seen:?}");
+    assert!((seen[1] / seen[0] - 1.5).abs() < 0.1, "half is half again a third: {seen:?}");
+    assert!((seen[4] - seen[0]).abs() < 1.0, "and a third again: {seen:?}");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "at rest: {r:?}");
+}
+
 /// A bind names its key by place, as Bioma's Keybinds page records it:
 /// Mod+Grave is the key under Escape whatever the layout gives there,
 /// `backslash` in Italian, `dead_grave` in US international (Akusen's

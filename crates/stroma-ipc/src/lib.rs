@@ -41,6 +41,7 @@ pub const PICKABLE: &[&str] = &[
     "find-pointer",
     "toggle-scratchpad",
     "send-to-scratchpad",
+    "cycle-scratchpad-size",
     "center-column",
     "cycle-width",
     "resize-column -10",
@@ -218,6 +219,9 @@ pub enum Action {
     ToggleScratchpad,
     /// The targets into the scratchpad, or out of it to the room shown.
     SendToScratchpad,
+    /// The scratchpad a third of the screen, half, two thirds, all of it,
+    /// and a third again; hidden, it is shown as it is.
+    CycleScratchpadSize,
 }
 
 impl Action {
@@ -270,6 +274,7 @@ impl Action {
             Action::ToggleZoom => "toggle-zoom",
             Action::FindPointer => "find-pointer",
             Action::ToggleScratchpad => "toggle-scratchpad",
+            Action::CycleScratchpadSize => "cycle-scratchpad-size",
             Action::SendToScratchpad => "send-to-scratchpad",
             Action::CycleWidth => "cycle-width",
             Action::ResizeColumn(_) => "resize-column",
@@ -407,6 +412,7 @@ impl FromStr for Action {
             "toggle-zoom" => none(Action::ToggleZoom),
             "find-pointer" => none(Action::FindPointer),
             "toggle-scratchpad" => none(Action::ToggleScratchpad),
+            "cycle-scratchpad-size" => none(Action::CycleScratchpadSize),
             "send-to-scratchpad" => none(Action::SendToScratchpad),
             "cycle-width" => none(Action::CycleWidth),
             "resize-column" => match by()? {

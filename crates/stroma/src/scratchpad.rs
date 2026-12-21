@@ -128,6 +128,19 @@ impl App {
         }
     }
 
+    /// The scratchpad's next size, shown; hidden, it is shown as it is
+    /// (under the pointer), so the key never acts unseen.
+    pub(crate) fn cycle_scratchpad_size(&mut self) {
+        if self.space.pad_shown().is_none() {
+            let head = self.pointer_head();
+            self.show_scratchpad(head);
+            return;
+        }
+        let share = self.space.cycle_pad_size();
+        log::info!("scratchpad {:.0}% of the screen", share * 100.0);
+        self.arrange();
+    }
+
     /// Shown over a head's monitor, unless it is.
     pub(crate) fn show_scratchpad(&mut self, head: usize) {
         let monitor = self.heads[head].monitor;
