@@ -7,6 +7,8 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+## 0.1.0-beta.18 — 2026-12-21
+
 - **A Wine or Proton game keeps its keys when come back to.** A window
   that takes the focus itself (Wine's) and does not take it when told to
   is given X's focus while it holds Stroma's keys: a fullscreen Proton
