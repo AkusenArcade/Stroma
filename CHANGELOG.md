@@ -7,6 +7,12 @@ marked **Breaking** with what to change.
 
 ## Unreleased
 
+- **A window's frames, followed for the shell.** A shell can ask Stroma
+  to follow a window (`watch-frames`, a game's) and is told once a second
+  each of its pictures that reached the screen and the time from an input
+  it took to the first picture after it on screen: Bioma's game session
+  cell draws them. Only the shell can ask.
+
 ## 0.1.0-beta.18 — 2026-12-21
 
 - **A Wine or Proton game keeps its keys when come back to.** A window

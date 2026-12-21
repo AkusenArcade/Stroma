@@ -332,6 +332,8 @@ pub struct App {
     /// how many have been told.
     pub(crate) show_keys: bool,
     pub(crate) combos: u64,
+    /// A window's pictures followed for the shell (crate::frames_watched).
+    pub(crate) frames_watched: Option<crate::frames_watched::Watched>,
     pub popups: crate::popups::Popups,
     pub protocols: crate::protocols::Protocols,
     /// Programs' questions: capture and input (crate::permissions).
@@ -604,6 +606,7 @@ impl App {
             config_files_changed: Vec::new(),
             show_keys: false,
             combos: 0,
+            frames_watched: None,
             ipc_next: 0,
             permissions: Default::default(),
             restore: Default::default(),
@@ -1768,6 +1771,7 @@ impl App {
             // A layer surface or a popup: drawn in phase 1.
             return;
         };
+        self.frames_committed(id, root);
         // An X11 window whose frame changed (_GTK_FRAME_EXTENTS) told its
         // place again, its geometry where the layout has it.
         if let Some(w) = self.windows.get(&id)
@@ -2125,6 +2129,7 @@ impl App {
     /// test, a replay): recorded if asked, then taken as a device's.
     pub fn input(&mut self, input: Input) {
         self.active();
+        self.frames_input(&input);
         // Powered off, the monitors wake at a press, a scroll or a move,
         // never at a release (the bind's own keys let go after it).
         if !self.backend.powered() && !matches!(input, Input::Key { pressed: false, .. } | Input::Button { pressed: false, .. }) {
@@ -3459,6 +3464,7 @@ impl App {
             Request::ShowingPermission(_) => Err("only the shell shows questions".into()),
             Request::ShowingPick if !(free || shell) => Err("only the shell shows the choice".into()),
             Request::ShowKeys(_) if !(free || shell) => Err("only the shell shows the keys".into()),
+            Request::WatchFrames(_) if !(free || shell) => Err("only the shell follows a window's frames".into()),
             Request::Input(_) if !may(self, stroma_ipc::Power::Input) => {
                 Err("input over the socket: only the shell, or a program `[permissions]` allows `input`".into())
             }
@@ -3524,6 +3530,7 @@ impl App {
                 self.showing_permission(id);
                 Ok(Reply::Done)
             }
+            Request::WatchFrames(window) => self.watch_frames(window).map(|()| Reply::Done),
             Request::ShowKeys(on) => {
                 self.show_keys = on;
                 log::info!("keys {}", if on { "shown" } else { "no longer shown" });

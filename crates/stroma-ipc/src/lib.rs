@@ -462,6 +462,11 @@ pub enum Request {
     /// a video): [`Event::Combo`] told to it while on. Taken from the
     /// shell only.
     ShowKeys(bool),
+    /// The shell follows a window's pictures (a game's): while it does,
+    /// [`Event::WindowFrames`] is told to it once a second. None stops it;
+    /// asking for another window follows that one instead. Taken from the
+    /// shell only: what is told follows its input.
+    WatchFrames(Option<u64>),
 }
 
 /// A program waiting for a source to share, chosen in the overview.
@@ -755,6 +760,30 @@ pub enum Event {
     /// while locked, and only with Super, Ctrl or Alt held (never plain
     /// typing, Shift's capitals included).
     Combo(Combo),
+    /// What a window followed ([`Request::WatchFrames`]) showed in the
+    /// second just gone: told to the shell's streams only.
+    WindowFrames(WindowFrames),
+}
+
+/// A followed window's second ([`Event::WindowFrames`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowFrames {
+    pub window: u64,
+    /// Each of its new pictures that reached the screen, as the time since
+    /// the one before, in microseconds: at the vertical blank it was shown
+    /// at (wp-presentation's). The first after a second with none is left
+    /// out, so a window hidden or resting is no long frame. Empty: none
+    /// shown.
+    pub frames: Vec<u32>,
+    /// From a key, button, scroll or pointer motion given to it (holding
+    /// the keyboard) to the first of its new pictures committed after it
+    /// reaching the screen, in microseconds, one for each picture that
+    /// answered one. A floor: a picture committed after the input may have
+    /// been drawn before it, and the device's and the panel's time are not
+    /// counted. Controllers are read by programs directly and never seen.
+    pub inputs: Vec<u32>,
+    /// The refresh interval of the monitor it is on, in microseconds.
+    pub refresh: u32,
 }
 
 /// A combination pressed ([`Event::Combo`]).

@@ -17,6 +17,7 @@ mod backend;
 mod config_cli;
 mod constraints;
 mod focus;
+mod frames_watched;
 mod found;
 mod foreign_toplevel;
 mod into;

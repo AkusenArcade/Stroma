@@ -26,6 +26,7 @@ impl App {
     /// The feedback of the surfaces a head just drew, kept until its frame
     /// is on screen. A frame not yet told (none should be) is discarded.
     pub fn take_feedback(&mut self, head: usize, roots: &[WlSurface]) {
+        self.frames_drawn(head, roots);
         let output = self.heads[head].output.clone();
         let mut feedback = OutputPresentationFeedback::new(&output);
         for root in roots {
@@ -42,6 +43,9 @@ impl App {
     /// fast as `fastest`). `hardware`: the time and completion are the
     /// display's own.
     pub fn head_presented(&mut self, name: &str, time: Option<Duration>, seq: u64, refresh: Duration, variable: bool, hardware: bool) {
+        if let Some(i) = self.heads.iter().position(|h| h.name == name) {
+            self.frames_presented(i, time);
+        }
         let render = self.heads.iter().find(|h| h.name == name).and_then(|h| self.renderer.stats().surfaces.get(&h.target).map(|s| s.render_ms)).unwrap_or(0.0);
         let Some(head) = self.heads.iter_mut().find(|h| h.name == name) else { return };
         if let Some(t) = time {

@@ -647,6 +647,7 @@ struct Seen {
     zoom: Vec<stroma_ipc::Zoomed>,
     config: Option<stroma_ipc::ConfigRead>,
     combos: Vec<Vec<String>>,
+    frames: Vec<stroma_ipc::WindowFrames>,
 }
 
 impl Seen {
@@ -666,6 +667,7 @@ impl Seen {
                 Ok(Event::Zoom(z)) => self.zoom = z,
                 Ok(Event::Config(c)) => self.config = Some(c),
                 Ok(Event::Combo(c)) => self.combos.push(c.keys),
+                Ok(Event::WindowFrames(f)) => self.frames.push(f),
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -7984,6 +7986,59 @@ fn the_combinations_pressed_are_told_while_shown() {
     }
     let said: Vec<String> = seen.combos.iter().map(|k| k.join("+")).collect();
     assert_eq!(said, ["Ctrl+Shift+a", "Super+MouseLeft"]);
+}
+
+/// A window followed for the shell (crate::frames_watched): each second
+/// its pictures on screen, as the time between them, and the time from an
+/// input it took to the first picture after it; nothing once let go.
+#[test]
+fn a_window_followed_tells_its_frames_and_inputs_each_second() {
+    const KEY_A: u32 = 30;
+    let mut s = Stroma::start();
+    let events = s.events();
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    // Not settled: settling waits for the drawing to stop.
+    let _c = s.client(&["--animate", "6"]);
+    let until = Instant::now() + Duration::from_secs(3);
+    let id = loop {
+        if let Some(i) = s.windows().iter().map(|w| w.id).find(|i| !before.contains(i)) {
+            break i;
+        }
+        assert!(Instant::now() < until, "no new window");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    s.ask(Request::WatchFrames(Some(id)));
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut told: Vec<stroma_ipc::WindowFrames> = Vec::new();
+    while told.len() < 2 && Instant::now() < until {
+        s.key(KEY_A, true);
+        s.key(KEY_A, false);
+        s.input(Input::Motion { x: 300.0, y: 300.0 });
+        while let Ok(e) = events.try_recv() {
+            if let Event::WindowFrames(f) = e {
+                told.push(f);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(told.len() >= 2, "told {told:?}");
+    let f = &told[1];
+    assert_eq!(f.window, id);
+    // 60 Hz headless.
+    assert!((16_000..17_400).contains(&f.refresh), "refresh {} µs", f.refresh);
+    assert!(f.frames.len() >= 30, "{} frames in a second", f.frames.len());
+    let mut sorted = f.frames.clone();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2];
+    assert!((12_000..40_000).contains(&median), "median frame {median} µs");
+    assert!(!f.inputs.is_empty(), "no input answered");
+    assert!(f.inputs.iter().all(|&i| i < 200_000), "inputs {:?}", f.inputs);
+    s.ask(Request::WatchFrames(None));
+    std::thread::sleep(Duration::from_millis(200));
+    while events.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_millis(1300));
+    let after = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, Event::WindowFrames(_))).count();
+    assert_eq!(after, 0, "told after it was let go");
 }
 
 // The switcher (crate::switcher), as niri's Alt+Tab.
