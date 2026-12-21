@@ -355,6 +355,56 @@ impl App {
             let _ = r.c.flush();
             log::debug!("X11 window {window:#x} told to take the focus at {time}");
         }
+        if matches!(x.input_model(), WmInputModel::GloballyActive) {
+            self.x11_focus_unless_taken(window);
+        }
+    }
+
+    /// A window that takes the focus itself, told to, and still without
+    /// it a moment later while it holds Stroma's keys: X's focus given to
+    /// it. A Proton game in fullscreen (Rogue Trader), left for another
+    /// window and come back to, was the active window again and took no
+    /// key: X's focus stayed on nothing, and a SetInputFocus from outside
+    /// brought the keys back until the next switch (a tester's report,
+    /// 2026-12-18). Its refusal is not a choice made for another of its
+    /// windows: a dialog that should have them already has Stroma's keys
+    /// (`x11_keys_past_disabled`), and this one is given X's focus only
+    /// while it holds them.
+    fn x11_focus_unless_taken(&mut self, window: u32) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let r = self.server.events.insert_source(Timer::from_duration(std::time::Duration::from_millis(150)), move |_, _, app: &mut App| {
+            app.x11_focus_if_none(window);
+            TimeoutAction::Drop
+        });
+        if let Err(e) = r {
+            log::warn!("X11 focus not checked: {e}");
+        }
+    }
+
+    fn x11_focus_if_none(&mut self, window: u32) {
+        use x11rb::{
+            connection::Connection as _,
+            protocol::xproto::{ConnectionExt as _, InputFocus},
+        };
+        let holds = matches!(
+            self.server.seat.get_keyboard().and_then(|k| k.current_focus()),
+            Some(crate::focus::Focus::X11(x, _)) if x.window_id() == window
+        );
+        if !holds || self.lock.is_locked() {
+            return;
+        }
+        let Some(r) = &self.x11.reader else { return };
+        let Some(focus) = r.c.get_input_focus().ok().and_then(|c| c.reply().ok()).map(|f| f.focus) else { return };
+        // None (0), PointerRoot (1) or the root: nobody's.
+        if focus != 0 && focus != 1 && focus != r.root {
+            return;
+        }
+        let Some(time) = self.x11_now() else { return };
+        if let Some(r) = &self.x11.reader {
+            let _ = r.c.set_input_focus(InputFocus::PARENT, window, time);
+            let _ = r.c.flush();
+            log::info!("X11 window {window:#x} did not take the focus it was offered: given it at {time}");
+        }
     }
 
     /// X's clock now: nothing appended to a property of Stroma's own on the
@@ -652,6 +702,15 @@ impl XwmHandler for App {
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
+        // Stroma minimizes nothing: a window that asked to start iconic
+        // (WM_HINTS) is shown, and told so before it is mapped. Smithay
+        // kept it _NET_WM_STATE_HIDDEN and wrote WM_STATE Iconic for it,
+        // and a game shown on the screen was minimized in its own eyes
+        // (Wine reads both): told Normal after, it took the change as a
+        // restore.
+        if let Err(e) = window.set_hidden(false) {
+            log::warn!("X11 window not told it is shown: {e}");
+        }
         if let Err(e) = window.set_mapped(true) {
             log::warn!("X11 window not mapped: {e}");
             return;
