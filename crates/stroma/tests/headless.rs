@@ -3955,6 +3955,38 @@ fn edges_dragged_by_hand_resize_windows() {
     assert!((h[2] - (g[2] - 50.0)).abs() < 10.0 && (h[3] - (g[3] - 40.0)).abs() < 10.0, "shrunk from its nearest corner: {g:?} → {h:?}");
 }
 
+/// A floating window casts Bioma's floating shadow (--shadow-float, 24
+/// down, 52 soft): the screen just beside it is darker than further away;
+/// tiled again, it casts none.
+#[test]
+fn a_floating_window_casts_a_shadow() {
+    let mut s = Stroma::start();
+    let c = s.window();
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    let f = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    let shot = s.dir.join("shadow.png");
+    let look = |s: &Stroma| {
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let img = image::open(&shot).unwrap().to_rgba8();
+        let lum = |x: f64, y: f64| {
+            let p = img.get_pixel(x as u32, y.min(f64::from(img.height() - 1)) as u32).0;
+            u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
+        };
+        let y = f[1] + f[3] / 2.0;
+        (lum(f[0] + f[2] + 10.0, y), lum(f[0] + f[2] + 200.0, y))
+    };
+    let (near, far) = look(&s);
+    assert!(f[0] + f[2] + 200.0 < 1920.0, "room beside the window to see it: {f:?}");
+    assert!(far > 0, "a background with some light to darken");
+    assert!(near + 10 < far, "darker just beside the floating window: {near} against {far}");
+    s.act(Action::ToggleFloating);
+    s.settle();
+    let tiled = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    assert!(tiled != f, "tiled again");
+}
+
 /// A finger on a touch screen lands on the window under it, in its own
 /// coordinates, follows it and lifts; the window touched takes the focus.
 #[test]

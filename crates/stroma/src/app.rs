@@ -30,6 +30,14 @@ use crate::{backend::Backend, scene::SceneState, server::Server, surfaces::Surfa
 /// its pictures are cut to, the box holding them, and its ring, drawn over
 /// them outside the cut: a rounded cut is a mask, and a ring inside one has
 /// its edge's coverage taken twice at the corners, thinned and jagged there.
+/// A floating window's shadow (Bioma's --shadow-float): how dark on a dark
+/// theme and on a light one (theme.luau's shadow_float), how far down, how
+/// soft.
+const FLOAT_SHADOW_DARK: f32 = 0.60;
+const FLOAT_SHADOW_LIGHT: f32 = 0.30;
+const FLOAT_SHADOW_Y: f32 = 24.0;
+const FLOAT_SHADOW_BLUR: f32 = 52.0;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
     pub(crate) node: NodeId,
@@ -1069,6 +1077,8 @@ impl App {
         for id in ids {
             self.ring_of(id);
         }
+        // A light theme or a dark one: the floating windows' shadow with it.
+        self.order();
         self.backend.redraw();
     }
 
@@ -1718,10 +1728,35 @@ impl App {
         self.order();
     }
 
+    /// A floating window casts Bioma's floating shadow (tokens.css
+    /// --shadow-float: 0 24px 52px), so it reads as above the tiles
+    /// (Akusen, 2026-12-21): not a fullscreen one, nor one on the
+    /// scratchpad's plate, which casts its own. Set only when it changes:
+    /// the order is asked for often.
+    fn shade_floating(&mut self, floating: &[WindowId]) {
+        // The theme is dark when its background, the other windows' ring,
+        // is.
+        let [r, g, b, _] = self.look.ring;
+        let dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5;
+        let shadow = [0.0, 0.0, 0.0, if dark { FLOAT_SHADOW_DARK } else { FLOAT_SHADOW_LIGHT }];
+        for (id, w) in &self.windows {
+            let on = floating.contains(id) && !w.fullscreen && !self.space.in_pad(*id);
+            let colour = if on { shadow } else { [0.0; 4] };
+            let cut = w.frame.cut;
+            if self.scene.value(cut, Prop::Shadow) == Some(Value::Color(colour)) {
+                continue;
+            }
+            let _ = self.scene.set(cut, Prop::Shadow, Value::Color(colour), None);
+            let _ = self.scene.set(cut, Prop::ShadowY, Value::Number(FLOAT_SHADOW_Y), None);
+            let _ = self.scene.set(cut, Prop::ShadowBlur, Value::Number(FLOAT_SHADOW_BLUR), None);
+        }
+    }
+
     /// The scene's order: the windows, oldest first.
     fn order(&mut self) {
         let root = self.scene.root();
         let floating: Vec<WindowId> = self.space.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect();
+        self.shade_floating(&floating);
         let mut ids: Vec<_> = self.windows.keys().copied().filter(|id| !floating.contains(id)).collect();
         // A tissue's windows together, where its newest is, so no other
         // tile passes between them: they go as one window (Akusen
