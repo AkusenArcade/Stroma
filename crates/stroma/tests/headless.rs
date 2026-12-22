@@ -3989,6 +3989,67 @@ fn a_floating_window_is_dragged_onto_another_monitor() {
     assert!((held.0 - 500.0).abs() < 2.0 && (held.1 - 300.0).abs() < 2.0, "held where it was taken: {:?}, grab {grab:?}", w.place);
 }
 
+/// In the overview a floating window dragged onto a room of another
+/// monitor goes there, dropped where it was let go (Akusen 2026-12-22:
+/// dragged with Mod it crossed, from the overview it did not).
+#[test]
+fn a_floating_window_is_dragged_in_the_overview_onto_another_monitor() {
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 900.0, y: 500.0 });
+    let before: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    s.client(&["--colour", "c06040"]);
+    s.settle();
+    let c = s.windows().into_iter().map(|w| w.id).find(|id| !before.contains(id)).unwrap();
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    assert_eq!(s.monitor_of(c), "STROMA-1");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    let (rx, ry, _) = colour_at(&s, RED).expect("the red window in the overview");
+    let to = (1920.0 + 640.0, 360.0);
+    s.input(Input::Motion { x: rx, y: ry });
+    s.input(Input::Button { button: 272, pressed: true });
+    for k in 1..=20 {
+        let t = f64::from(k) / 20.0;
+        s.input(Input::Motion { x: rx + (to.0 - rx) * t, y: ry + (to.1 - ry) * t });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.monitor_of(c), "STROMA-2", "it went to the room it was dropped on");
+    let w = s.windows().into_iter().find(|w| w.id == c).unwrap();
+    assert!(w.floating, "still floating");
+    // Taken by its middle, its middle where it was let go.
+    let red_on = |s: &Stroma, monitor: &str| {
+        let shot = s.dir.join("on.png");
+        s.ask(Request::ScreenshotOf { path: shot.to_string_lossy().into_owned(), monitor: monitor.into() });
+        let img = image::open(&shot).unwrap().to_rgb8();
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+        for (x, y, p) in img.enumerate_pixels() {
+            if p.0.iter().zip(RED).all(|(a, b)| a.abs_diff(b) < 12) {
+                (sx, sy, n) = (sx + f64::from(x), sy + f64::from(y), n + 1.0);
+            }
+        }
+        (n > 0.0).then(|| (sx / n, sy / n))
+    };
+    let (mx, my) = red_on(&s, "STROMA-2").expect("drawn on the second monitor");
+    assert!((mx - 640.0).abs() < 20.0 && (my - 360.0).abs() < 20.0, "its middle where it was let go: ({mx}, {my})");
+    // Dragged within its room, it moves as far.
+    let before = w.place;
+    let (to2x, to2y) = (to.0 - 150.0, to.1 + 80.0);
+    s.input(Input::Button { button: 272, pressed: true });
+    for k in 1..=10 {
+        let t = f64::from(k) / 10.0;
+        s.input(Input::Motion { x: to.0 + (to2x - to.0) * t, y: to.1 + (to2y - to.1) * t });
+    }
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let after = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    assert!(after[0] < before[0] - 50.0 && after[1] > before[1] + 30.0, "moved in its room: {before:?} → {after:?}");
+    let (nx, ny) = red_on(&s, "STROMA-2").unwrap();
+    assert!((nx - 490.0).abs() < 20.0 && (ny - 440.0).abs() < 20.0, "its middle where it was let go: ({nx}, {ny})");
+}
+
 /// A floating window casts Bioma's floating shadow (--shadow-float, 24
 /// down, 52 soft): the screen just beside it is darker than further away;
 /// tiled again, it casts none.

@@ -184,6 +184,9 @@ struct Press {
     at: (f64, f64),
     /// The pointer's place in the window's frame, scene units.
     grab: (f32, f32),
+    /// A floating window's: the pointer's place in its rectangle, layout
+    /// units, so it is let go with that point under the pointer.
+    held: Option<stroma_space::Point>,
     dragged: bool,
 }
 
@@ -1139,7 +1142,8 @@ impl App {
                     Some((px + o.0 - e[0], py + o.1 - e[1]))
                 })
                 .unwrap_or((0.0, 0.0));
-            self.overview.press = Some(Press { window, at: (x, y), grab, dragged: false });
+            let held = window.and_then(|id| self.held_floating(head, id, lx, ly));
+            self.overview.press = Some(Press { window, at: (x, y), grab, held, dragged: false });
             return true;
         }
         let Some(press) = self.overview.press.take() else { return false };
@@ -1166,11 +1170,20 @@ impl App {
                 self.overview.hovered = self.window_at(head, lx, ly);
                 self.relight();
             }
-            Press { window: Some(id), dragged: true, .. } => {
+            Press { window: Some(id), dragged: true, held, .. } => {
                 if let Some(room) = self.room_at(head, lx, ly) {
                     let before = self.rooms_now();
                     self.space.send_window_to(id, room);
                     self.tissue_sent(&before);
+                    // Floating, it lands where it was let go, in its own
+                    // room too (Akusen 2026-12-22: dragged onto another
+                    // monitor in the overview it kept the place it had on
+                    // its own, cut at the edge).
+                    if let Some(held) = held
+                        && self.space.room_of(id) == Some(room)
+                    {
+                        self.floating_let_go(head, id, held, lx, ly);
+                    }
                     self.focus_keyboard();
                 }
                 self.arrange();
@@ -1202,6 +1215,34 @@ impl App {
             }
         }
         true
+    }
+
+    /// A floating window pressed in the overview at `lx, ly` on `head`:
+    /// that point in its rectangle, layout units. None for any other
+    /// window, and for the scratchpad's, which is drawn through its own
+    /// lens and lands in the middle of a room.
+    fn held_floating(&self, head: usize, id: WindowId, lx: f64, ly: f64) -> Option<stroma_space::Point> {
+        if !self.space.is_floating(id) || self.space.room_of(id) == self.space.pad() {
+            return None;
+        }
+        let rect = self.space.arrange().into_iter().find(|p| p.window == id)?.rect;
+        let (px, py) = self.lens(head).local(lx as f32, ly as f32);
+        let view = self.drawn_view(head);
+        Some(stroma_space::Point { x: f64::from(px) + view.x - rect.x, y: f64::from(py) + view.y - rect.y })
+    }
+
+    /// A floating window let go in the overview at `lx, ly` on `head`: the
+    /// point it was held by (`held`, from `held_floating`) put under the
+    /// pointer, those selected with it moved as far.
+    fn floating_let_go(&mut self, head: usize, id: WindowId, held: stroma_space::Point, lx: f64, ly: f64) {
+        if !self.space.is_floating(id) || self.space.room_of(id) == self.space.pad() {
+            return;
+        }
+        let Some(rect) = self.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect) else { return };
+        let (px, py) = self.lens(head).local(lx as f32, ly as f32);
+        let view = self.drawn_view(head);
+        let by = stroma_space::Point { x: f64::from(px) + view.x - held.x - rect.x, y: f64::from(py) + view.y - held.y - rect.y };
+        self.space.move_floating_with(id, by);
     }
 
     /// The press in the overview is nothing more: other fingers have come
