@@ -1431,6 +1431,27 @@ impl App {
             list.split();
             list.append(part);
         }
+        // Their popups with them, through the same lens (Akusen 2026-12-22:
+        // Meristema's keypad, a popup under its window, was gone in the
+        // overview).
+        let pads = self.all_pad_nodes();
+        for (id, win) in &self.windows {
+            if !win.mapped || self.head_of_window(*id) != head || self.tab_hidden(*id) || pads.contains(&win.frame.node) || lifted.contains(&win.frame.node) {
+                continue;
+            }
+            let root = win.toplevel.wl_surface();
+            if smithay::desktop::PopupManager::popups_for_surface(root).next().is_none() {
+                continue;
+            }
+            let Some(e) = self.scene.extent(win.frame.node) else { continue };
+            let of = self.lens_of(head, *id);
+            let at = of.screen([e[0] - o.0, e[1] - o.1, e[2], e[3]]);
+            let mut popups = DrawList::default();
+            self.cast_popups(&mut popups, root);
+            list.split();
+            // `shifted` takes the view's corner: the window's, negated.
+            list.append(popups.scaled(of.z).shifted(-at[0], -at[1]));
+        }
         // The scratchpad, through a lens of its own, on frost of its own:
         // drawn alone, its glass has nothing of the scene under it.
         if let Some((pad, plate)) = self.pad_lens(head) {
