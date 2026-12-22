@@ -2478,15 +2478,6 @@ impl App {
         let from = std::mem::replace(&mut self.pointer, (x, y));
         self.own_question_hover(x, y);
         self.casts_follow_pointer(from);
-        if let Some((id, _)) = self.dragging {
-            self.space.move_floating_with(id, Point { x: x - from.0, y: y - from.1 });
-            // Mod+Shift: over the tiles, to be tiled where it is let go.
-            if self.mod_held() && self.shift_held() && self.tile_by_hand(id, x, y) {
-                return;
-            }
-            self.arrange();
-            return;
-        }
         if from != (x, y) {
             self.pointer_shaken(x, y);
         }
@@ -2499,6 +2490,22 @@ impl App {
         if zoomed || (!planes && !matches!(self.cursor.shown(), smithay::input::pointer::CursorImageStatus::Hidden)) || self.drag_icon.surface().is_some() {
             self.layers_dirty = true;
             self.backend.redraw();
+        }
+        // A floating window dragged: after the pointer's own picture is
+        // placed, so the cursor goes with it (Akusen 2026-12-22: it stayed
+        // where the drag began while the window moved).
+        if let Some((id, _)) = self.dragging {
+            self.space.move_floating_with(id, Point { x: x - from.0, y: y - from.1 });
+            // Onto another monitor: into the room shown there, still under
+            // the pointer where it was taken (Akusen 2026-12-22: a floating
+            // window stayed on its own monitor, cut at its edge).
+            self.floating_crosses(id, from, (x, y));
+            // Mod+Shift: over the tiles, to be tiled where it is let go.
+            if self.mod_held() && self.shift_held() && self.tile_by_hand(id, x, y) {
+                return;
+            }
+            self.arrange();
+            return;
         }
         // A tab pulled off its strip: its window out of the group, moved by
         // hand from here.

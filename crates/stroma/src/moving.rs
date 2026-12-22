@@ -137,6 +137,36 @@ impl App {
         true
     }
 
+    /// A floating window dragged from `from` to `to` (layout coordinates):
+    /// with the pointer on another monitor, it goes to the room shown
+    /// there, the point it was taken by still under the pointer, those
+    /// selected with it beside it as they were.
+    pub(crate) fn floating_crosses(&mut self, id: WindowId, from: (f64, f64), to: (f64, f64)) {
+        let (was, now) = (self.head_at(from.0, from.1), self.head_at(to.0, to.1));
+        if was == now {
+            return;
+        }
+        let monitor = self.heads[now].monitor;
+        if self.space.room_of(id).and_then(|r| self.space.monitor_of_room(r)) == Some(monitor) {
+            return;
+        }
+        let Some(room) = self.space.active_room(monitor) else { return };
+        let rect_of = |app: &Self| app.space.arrange().into_iter().find(|p| p.window == id).map(|p| p.rect);
+        // Where the pointer holds it, from its corner, on the monitor it
+        // leaves (already moved to `to`, so measured from there).
+        let Some(old) = rect_of(self) else { return };
+        let view = self.view(was);
+        let (lx, ly) = self.heads[was].local(to.0, to.1);
+        let grab = Point { x: lx + view.x - old.x, y: ly + view.y - old.y };
+        self.space.send_window_to(id, room);
+        let Some(new) = rect_of(self) else { return };
+        let view = self.view(now);
+        let (lx, ly) = self.heads[now].local(to.0, to.1);
+        let by = Point { x: lx + view.x - grab.x - new.x, y: ly + view.y - grab.y - new.y };
+        self.space.move_floating_with(id, by);
+        log::info!("window {id}: dragged floating onto another monitor");
+    }
+
     /// Shift let go while a floating window was held over the tiles: it
     /// floats again, moved as far as the pointer went, and is dragged on.
     pub(crate) fn untile_by_hand(&mut self) {

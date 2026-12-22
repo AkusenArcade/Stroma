@@ -3955,6 +3955,40 @@ fn edges_dragged_by_hand_resize_windows() {
     assert!((h[2] - (g[2] - 50.0)).abs() < 10.0 && (h[3] - (g[3] - 40.0)).abs() < 10.0, "shrunk from its nearest corner: {g:?} → {h:?}");
 }
 
+/// A floating window dragged with Mod onto another monitor goes to the
+/// room shown there, still held where it was taken (Akusen 2026-12-22: it
+/// stayed on its own monitor, cut at the edge).
+#[test]
+fn a_floating_window_is_dragged_onto_another_monitor() {
+    const BTN_LEFT: u32 = 272;
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 900.0, y: 500.0 });
+    let c = s.window();
+    s.act(Action::FocusWindow(c));
+    s.act(Action::ToggleFloating);
+    s.settle();
+    assert_eq!(s.monitor_of(c), "STROMA-1");
+    let f = s.windows().into_iter().find(|w| w.id == c).unwrap().place;
+    let grab = (f[2] / 3.0, f[3] / 4.0);
+    let from = (f[0] + grab.0, f[1] + grab.1);
+    let to = (1920.0 + 500.0, 300.0);
+    s.key(SUPER, true);
+    s.input(Input::Motion { x: from.0, y: from.1 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    for i in 1..=20 {
+        let t = f64::from(i) / 20.0;
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * t, y: from.1 + (to.1 - from.1) * t });
+    }
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    assert_eq!(s.monitor_of(c), "STROMA-2", "it went with the pointer");
+    let w = s.windows().into_iter().find(|w| w.id == c).unwrap();
+    assert!(w.floating, "still floating");
+    let held = (w.place[0] + grab.0, w.place[1] + grab.1);
+    assert!((held.0 - 500.0).abs() < 2.0 && (held.1 - 300.0).abs() < 2.0, "held where it was taken: {:?}, grab {grab:?}", w.place);
+}
+
 /// A floating window casts Bioma's floating shadow (--shadow-float, 24
 /// down, 52 soft): the screen just beside it is darker than further away;
 /// tiled again, it casts none.
