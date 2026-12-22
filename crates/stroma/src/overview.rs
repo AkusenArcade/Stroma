@@ -1264,6 +1264,15 @@ impl App {
         true
     }
 
+    /// The window a hand drags in the overview: the one lifted, or a
+    /// floating one pressed and moved.
+    fn carried_in_overview(&self) -> Option<WindowId> {
+        self.space.lifted().or(match self.overview.press {
+            Some(Press { window: Some(id), dragged: true, .. }) => Some(id),
+            _ => None,
+        })
+    }
+
     /// A window dragged in the overview put back where it was.
     fn overview_put_back(&mut self) {
         if self.moving.is_some() {
@@ -1416,12 +1425,19 @@ impl App {
         // to them.
         let mut apart = self.all_pad_nodes();
         apart.extend(self.windows.iter().filter(|(id, _)| self.head_of_window(**id) != head).map(|(_, w)| w.frame.node));
-        // A window dragged goes over all, the scratchpad too: drawn last.
-        // Its tissue's windows and tray with it.
-        let lifted: Vec<genoma_scene::NodeId> = self.space.lifted().filter(|_| self.moving.is_none()).map(|id| self.lifted_nodes(id).into_iter().chain(self.tray_of(id)).collect()).unwrap_or_default();
+        // A window dragged goes over all, the scratchpad too: drawn last,
+        // on the head the pointer is on. Its tissue's windows and tray with
+        // it. A tiled one is lifted; a floating one is not, and stays its
+        // room's until let go (Akusen 2026-12-22: dragged onto another
+        // monitor it vanished there, and came back only when let go).
+        let carried = self.carried_in_overview();
+        let lifted: Vec<genoma_scene::NodeId> = carried.filter(|_| self.moving.is_none()).map(|id| self.lifted_nodes(id).into_iter().chain(self.tray_of(id)).collect()).unwrap_or_default();
         apart.extend(lifted.iter().copied());
         // Those past their zone's edge cut there (crate::zones).
-        let cuts = self.zone_cuts(head);
+        let mut cuts = self.zone_cuts(head);
+        for (_, nodes) in &mut cuts.parts {
+            nodes.retain(|n| !lifted.contains(n));
+        }
         apart.extend(cuts.all());
         let shift = (o.0 * lens.z - lens.t.0, o.1 * lens.z - lens.t.1);
         // What is behind a see-through window frosted here too, through the
@@ -1527,7 +1543,8 @@ impl App {
         let mut nodes = Vec::new();
         if self.overview.open {
             for (i, id) in self.numbered().into_iter().enumerate().take(9) {
-                if self.head_of_window(id) != head {
+                let on = if Some(id) == carried { self.pointer_head() } else { self.head_of_window(id) };
+                if on != head {
                     continue;
                 }
                 let Some(e) = self.windows.get(&id).and_then(|w| self.scene.extent(w.frame.node)) else { continue };

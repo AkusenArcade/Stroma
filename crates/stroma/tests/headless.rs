@@ -4010,16 +4010,6 @@ fn a_floating_window_is_dragged_in_the_overview_onto_another_monitor() {
     let to = (1920.0 + 640.0, 360.0);
     s.input(Input::Motion { x: rx, y: ry });
     s.input(Input::Button { button: 272, pressed: true });
-    for k in 1..=20 {
-        let t = f64::from(k) / 20.0;
-        s.input(Input::Motion { x: rx + (to.0 - rx) * t, y: ry + (to.1 - ry) * t });
-    }
-    s.input(Input::Button { button: 272, pressed: false });
-    s.settle();
-    assert_eq!(s.monitor_of(c), "STROMA-2", "it went to the room it was dropped on");
-    let w = s.windows().into_iter().find(|w| w.id == c).unwrap();
-    assert!(w.floating, "still floating");
-    // Taken by its middle, its middle where it was let go.
     let red_on = |s: &Stroma, monitor: &str| {
         let shot = s.dir.join("on.png");
         s.ask(Request::ScreenshotOf { path: shot.to_string_lossy().into_owned(), monitor: monitor.into() });
@@ -4032,6 +4022,21 @@ fn a_floating_window_is_dragged_in_the_overview_onto_another_monitor() {
         }
         (n > 0.0).then(|| (sx / n, sy / n))
     };
+    for k in 1..=20 {
+        let t = f64::from(k) / 20.0;
+        s.input(Input::Motion { x: rx + (to.0 - rx) * t, y: ry + (to.1 - ry) * t });
+    }
+    // Still held, it is seen on the monitor it is over, under the pointer
+    // (Akusen 2026-12-22: it vanished there until let go).
+    s.settle();
+    let (hx, hy) = red_on(&s, "STROMA-2").expect("seen on the second monitor while dragged");
+    assert!((hx - 640.0).abs() < 20.0 && (hy - 360.0).abs() < 20.0, "under the pointer while dragged: ({hx}, {hy})");
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.monitor_of(c), "STROMA-2", "it went to the room it was dropped on");
+    let w = s.windows().into_iter().find(|w| w.id == c).unwrap();
+    assert!(w.floating, "still floating");
+    // Taken by its middle, its middle where it was let go.
     let (mx, my) = red_on(&s, "STROMA-2").expect("drawn on the second monitor");
     assert!((mx - 640.0).abs() < 20.0 && (my - 360.0).abs() < 20.0, "its middle where it was let go: ({mx}, {my})");
     // Dragged within its room, it moves as far.
