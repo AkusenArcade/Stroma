@@ -892,14 +892,14 @@ dependencies = [
 
 [[package]]
 name = "genoma-core"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "genoma-picture"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "image",
  "jxl-oxide",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-render"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "ash",
  "bytemuck",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-scene"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "fast_image_resize",
  "genoma-core",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "stroma"
-version = "0.1.0-beta.19"
+version = "0.1.0-beta.20"
 dependencies = [
  "async-channel",
  "calloop",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-config"
-version = "0.1.0-beta.19"
+version = "0.1.0-beta.20"
 dependencies = [
  "regex",
  "serde",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-ipc"
-version = "0.1.0-beta.19"
+version = "0.1.0-beta.20"
 dependencies = [
  "serde",
  "serde_json",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "stroma-space"
-version = "0.1.0-beta.19"
+version = "0.1.0-beta.20"
 
 [[package]]
 name = "svgtypes"

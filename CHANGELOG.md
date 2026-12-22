@@ -5,6 +5,18 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.20 — 2026-12-22
+
+- **A floating window dragged onto another monitor goes there.** Dragged
+  with Mod it stayed in its room, cut at its monitor's edge, and the
+  pointer's picture could stay where the drag began. It now goes to the
+  room shown on the monitor under the pointer, held where it was taken.
+- **In the overview a floating window lands where it is let go**, on
+  another monitor or in its own room, and is seen on the monitor it is
+  over while it is dragged.
+- **A window's popups stay with it in the overview**, drawn through the
+  lens as the window is: they were gone while it was open.
+
 ## 0.1.0-beta.19 — 2026-12-22
 
 - **A window's frames, followed for the shell.** A shell can ask Stroma
