@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.22 — 2026-12-23
 
 - **A monitor can mirror another**, for a projector or a television.
   Mod+Shift+M (or a laptop's display key) makes every other monitor show
