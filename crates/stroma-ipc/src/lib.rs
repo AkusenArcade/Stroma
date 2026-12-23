@@ -82,6 +82,7 @@ pub const PICKABLE: &[&str] = &[
     "clear-selection",
     "switch-layout next",
     "power-monitors off",
+    "mirror-monitors toggle",
     "reload-config",
     "quit",
 ];
@@ -128,6 +129,9 @@ pub enum Action {
     ToggleFullscreen,
     /// The monitors' power: off blanks them, the session still running.
     PowerMonitors(bool),
+    /// Every other monitor shows the one in use, or its own picture again;
+    /// None: the other way.
+    MirrorMonitors(Option<bool>),
     /// The column so many places away; negative is left (or up).
     FocusColumn(i32),
     MoveColumn(i32),
@@ -242,6 +246,7 @@ impl Action {
             Action::ToggleFloating => "toggle-floating",
             Action::ToggleFullscreen => "toggle-fullscreen",
             Action::PowerMonitors(_) => "power-monitors",
+            Action::MirrorMonitors(_) => "mirror-monitors",
             Action::FocusColumn(_) => "focus-column",
             Action::MoveColumn(_) => "move-column",
             Action::SwitchRoom(_) => "switch-room",
@@ -293,6 +298,7 @@ impl fmt::Display for Action {
             Action::Spawn(s) | Action::EnterMode(s) | Action::SwitchLayout(s) | Action::RoomLayout(s) | Action::RoomPreset(s) | Action::SavePreset(s) => write!(f, " {s}"),
             Action::CloseWindow(Some(id)) | Action::FocusWindow(id) | Action::ShowRoom(id) => write!(f, " {id}"),
             Action::PowerMonitors(on) => f.write_str(if *on { " on" } else { " off" }),
+            Action::MirrorMonitors(on) => f.write_str(on.map_or(" toggle", |on| if on { " on" } else { " off" })),
             Action::SwitchWindow(n, app) => write!(f, " {n}{}", if *app { " app" } else { "" }),
             Action::FocusColumn(n)
             | Action::MoveColumn(n)
@@ -351,6 +357,12 @@ impl FromStr for Action {
                 "on" => Ok(Action::PowerMonitors(true)),
                 "off" => Ok(Action::PowerMonitors(false)),
                 _ => Err("`power-monitors` needs on or off".into()),
+            },
+            "mirror-monitors" => match rest {
+                "on" => Ok(Action::MirrorMonitors(Some(true))),
+                "off" => Ok(Action::MirrorMonitors(Some(false))),
+                "toggle" => Ok(Action::MirrorMonitors(None)),
+                _ => Err("`mirror-monitors` needs on, off or toggle".into()),
             },
             "switch-layout" => {
                 let t = text("next, prev or a layout's index")?;
@@ -861,6 +873,10 @@ pub struct Monitor {
     /// Why the file its config names is no profile of a monitor's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icc_error: Option<String>,
+    /// The monitors that show its picture (`[[monitor]] mirror`,
+    /// `mirror-monitors`): they are on no list of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrored_on: Vec<String>,
     /// While a window is fullscreen on it: "direct" when its buffer is
     /// shown straight (direct scanout), else why not, as its last frame
     /// found.
@@ -925,6 +941,8 @@ mod tests {
             Action::SwitchLayout("next".into()),
             Action::CenterColumn,
             Action::PowerMonitors(false),
+            Action::MirrorMonitors(Some(true)),
+            Action::MirrorMonitors(None),
             Action::FocusRow(-1),
             Action::MoveRow(1),
             Action::JoinColumn(-1),

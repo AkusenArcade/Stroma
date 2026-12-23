@@ -36,9 +36,18 @@ const HDR_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// any head's line of rooms is wide.
 const APART: f32 = 131_072.0;
 
-/// The scene of windows' size for `n` heads: each head's part of it.
-pub fn scene_size(n: usize) -> (f32, f32) {
-    (n.max(1) as f32 * APART, APART)
+/// The scene of windows' size, every head's part in it.
+pub fn scene_size(heads: &[Head]) -> (f32, f32) {
+    (heads.iter().map(|h| h.origin.0 + APART / 2.0).fold(APART, f32::max), APART)
+}
+
+/// The middle of the first part of the scene no head has: by their number,
+/// the first head gone and back stood where the one left did, and each
+/// showed the other's windows.
+fn free_part(heads: &[Head]) -> (f32, f32) {
+    let middle = |i: usize| i as f32 * APART + APART / 2.0;
+    let i = (0..).find(|i| heads.iter().all(|h| h.origin.0 != middle(*i))).unwrap_or(0);
+    (middle(i), APART / 2.0)
 }
 
 /// One mode a monitor has.
@@ -163,6 +172,19 @@ pub struct Head {
 }
 
 impl Head {
+    /// What its backend says of it: what makes a head of it again.
+    pub fn spec(&self) -> HeadSpec {
+        HeadSpec {
+            name: self.name.clone(),
+            make: self.make.clone(),
+            model: self.model.clone(),
+            physical: self.physical,
+            size: self.mode,
+            refresh: self.refresh,
+            modes: self.modes.clone(),
+        }
+    }
+
     /// The layout's rectangle it covers.
     pub fn contains(&self, x: f64, y: f64) -> bool {
         let (ax, ay) = (f64::from(self.at.0), f64::from(self.at.1));
@@ -281,7 +303,7 @@ impl App {
 }
 
 /// A mode's pixels as a transform turns them.
-fn turned(size: (u32, u32), transform: Transform) -> (u32, u32) {
+pub(crate) fn turned(size: (u32, u32), transform: Transform) -> (u32, u32) {
     match transform {
         Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => (size.1, size.0),
         _ => size,
@@ -391,7 +413,7 @@ impl App {
         // In the middle of its part: the rooms above, below and beside the
         // one shown (all seen at once in the overview) stay inside the
         // scene, which leaves out what falls outside it.
-        let origin = (self.heads.len() as f32 * APART + APART / 2.0, APART / 2.0);
+        let origin = free_part(&self.heads);
         let camera = self.scene.create(Kind::Box, Role::None);
         let _ = self.scene.set(camera, Prop::Overlay, Value::Bool(true), None);
         let _ = self.scene.set(camera, Prop::Attach, Value::Text("corner".into()), None);
@@ -693,6 +715,14 @@ impl App {
         loop {
             let crate::backend::Backend::Tty(t) = &mut self.backend else { return };
             let Some(screen) = t.switch_mode(&self.renderer) else { return };
+            if let Some(m) = self.mirrors.all.iter_mut().find(|m| m.spec.name == screen.name) {
+                m.spec.size = screen.size;
+                m.spec.refresh = screen.refresh_mhz;
+                m.spec.modes = screen.modes.clone();
+                m.pending = true;
+                self.outputs_changed();
+                continue;
+            }
             let Some(i) = self.heads.iter().position(|h| h.name == screen.name) else { continue };
             self.heads[i].refresh = screen.refresh_mhz;
             self.heads[i].modes = screen.modes.clone();

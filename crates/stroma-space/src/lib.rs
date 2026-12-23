@@ -229,6 +229,10 @@ pub struct Space {
     /// The fullscreen windows, wherever they go: each strip is told again
     /// after a window moves (`tidy`).
     fullscreen: std::collections::HashSet<WindowId>,
+    /// The rooms of monitors gone (unplugged, switched off, mirroring), each
+    /// with the name of its own and whether it was the one shown there:
+    /// where it returns when that comes back.
+    away: HashMap<RoomId, (String, bool)>,
     log: Log,
     next: u64,
     pads: pads::Pads,
@@ -266,13 +270,53 @@ impl Space {
         self.rooms.insert(room, Room::new(room, axis, layout));
         self.monitors.push(Monitor { id, name: name.to_owned(), size, usable: Rect::new(0.0, 0.0, size.w, size.h), axis, layout, scale: 1.0, rooms: vec![room], active: 0 });
         self.active.get_or_insert(id);
+        self.bring_back(name);
         id
     }
 
-    /// A monitor gone: its rooms join the first one left, where they wait.
+    /// The rooms that waited elsewhere for the monitor just added, on it
+    /// again in their order, with the windows they have now.
+    fn bring_back(&mut self, name: &str) {
+        let (mut home, mut shown) = (Vec::new(), None);
+        for m in &mut self.monitors {
+            let seen = m.rooms.get(m.active).copied();
+            let away = &self.away;
+            m.rooms.retain(|r| {
+                let Some((_, was_shown)) = away.get(r).filter(|(n, _)| n == name) else { return true };
+                if *was_shown {
+                    shown = Some(*r);
+                }
+                home.push(*r);
+                false
+            });
+            // The room in view stays in view, or the one that took its place.
+            m.active = seen.and_then(|s| m.rooms.iter().position(|r| *r == s)).unwrap_or(m.active.min(m.rooms.len().saturating_sub(1)));
+        }
+        self.away.retain(|_, (n, _)| n != name);
+        if home.is_empty() {
+            return;
+        }
+        if let Some(m) = self.monitors.last_mut() {
+            m.rooms.splice(0..0, home);
+            m.active = shown.and_then(|s| m.rooms.iter().position(|r| *r == s)).unwrap_or(0);
+        }
+        // The focus stays with its window, wherever that went.
+        if let Some(m) = self.focused.and_then(|w| self.room_of(w)).and_then(|r| self.monitor_of_room(r)) {
+            self.active = Some(m);
+        }
+        self.tidy();
+    }
+
+    /// A monitor gone: its rooms join the first one left, where they wait
+    /// for it to come back.
     pub fn remove_monitor(&mut self, id: MonitorId) {
         let Some(i) = self.monitors.iter().position(|m| m.id == id) else { return };
         let gone = self.monitors.remove(i);
+        let shown = gone.rooms.get(gone.active).copied();
+        for r in &gone.rooms {
+            // One already away waits for its own, not for this.
+            self.away.entry(*r).or_insert_with(|| (gone.name.clone(), Some(*r) == shown));
+        }
         if let Some(first) = self.monitors.first_mut() {
             let keep: Vec<RoomId> = gone.rooms.into_iter().filter(|r| !self.rooms[r].is_empty() || self.rooms[r].name.is_some()).collect();
             let at = first.rooms.len().saturating_sub(1);
@@ -1575,6 +1619,7 @@ impl Space {
         let mut used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
         used.extend(self.pads.room);
         self.rooms.retain(|id, _| used.contains(id));
+        self.away.retain(|id, _| used.contains(id));
     }
 }
 

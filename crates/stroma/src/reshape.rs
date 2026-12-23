@@ -113,6 +113,12 @@ impl App {
     pub(crate) fn reshape(&mut self, id: WindowId, to: (f32, f32)) {
         let (Some(now), Some(from)) = (self.drawn_size(id), self.frame_size(id)) else { return };
         if (from.0 - to.0).abs() < 1.0 && (from.1 - to.1).abs() < 1.0 {
+            // Sent elsewhere and called back before it set out: there is no
+            // way to go, and nothing would ever arrive (a monitor gone the
+            // moment it came back: a frame at every refresh, for good).
+            if self.reshaping.get(&id).is_some_and(|r| (r.to.0 - to.0).abs() >= 1.0 || (r.to.1 - to.1).abs() >= 1.0) {
+                self.reshaped(id);
+            }
             return;
         }
         // Sent elsewhere on its way, and the picture it keeps is still the

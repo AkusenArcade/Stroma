@@ -116,7 +116,14 @@ impl App {
             let modes = modes_told(&s.modes, s.size, s.refresh);
             (Told { name: s.name.clone(), on: false, size: s.size, refresh: s.refresh, at: o.at, modes, scale: o.scale, transform: o.transform }, s.make.clone(), s.model.clone(), s.physical)
         });
-        on.chain(off).collect()
+        // A mirror (crate::mirror) is lit, where what it shows is.
+        let mirrors = self.mirrors.all.iter().map(|m| {
+            let s = &m.spec;
+            let (at, scale) = self.heads.iter().find(|h| h.name == m.of).map_or(((0, 0), 1.0), |h| (h.at, h.scale));
+            let transform = crate::heads::transform_of(self.config.config(), &s.name);
+            (Told { name: s.name.clone(), on: true, size: s.size, refresh: s.refresh, at, modes: modes_told(&s.modes, s.size, s.refresh), scale, transform: transform.into() }, s.make.clone(), s.model.clone(), s.physical)
+        });
+        on.chain(mirrors).chain(off).collect()
     }
 
     /// A monitor switched off or on, as a client asks. Off, it is to the
@@ -135,9 +142,10 @@ impl App {
                 }
                 _ => {
                     self.add_head(off.spec.clone());
+                    self.apply_mirrors();
                 }
             }
-            if !self.heads.iter().any(|h| h.name == name) {
+            if !self.heads.iter().any(|h| h.name == name) && !self.is_mirror(name) {
                 log::warn!("{name}: not switched on");
                 if let crate::backend::Backend::Tty(t) = &mut self.backend {
                     t.switch(name, false);
@@ -148,19 +156,25 @@ impl App {
             log::info!("{name}: switched on");
             return true;
         }
+        // A mirror goes dark; one that others show leaves them their own
+        // picture first.
+        if let Some(spec) = self.end_mirror(name) {
+            let transform = crate::heads::transform_of(self.config.config(), name);
+            self.output_management.off.push(Off { spec, at: (0, 0), scale: 1.0, transform: transform.into() });
+            if let crate::backend::Backend::Tty(t) = &mut self.backend {
+                t.switch(name, false);
+                self.monitors_changed();
+            }
+            self.outputs_changed();
+            log::info!("{name}: switched off");
+            return true;
+        }
+        self.mirrors_lose(name);
         if self.heads.len() < 2 {
             return false;
         }
         let Some(h) = self.heads.iter().find(|h| h.name == name) else { return true };
-        let spec = HeadSpec {
-            name: h.name.clone(),
-            make: h.make.clone(),
-            model: h.model.clone(),
-            physical: h.physical,
-            size: h.mode,
-            refresh: h.refresh,
-            modes: h.modes.clone(),
-        };
+        let spec = h.spec();
         // Known off before its head goes: told as off, never as gone.
         self.output_management.off.push(Off { spec, at: h.at, scale: h.scale, transform: h.transform.into() });
         match &mut self.backend {
@@ -380,7 +394,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                 let mut switches: Vec<(String, stroma_config::ModeAsked)> = Vec::new();
                 let mut power: Vec<(String, bool)> = Vec::new();
                 let off: Vec<String> = app.output_management.off.iter().map(|o| o.spec.name.clone()).collect();
-                let fits = heads.len() == app.heads.len() + off.len()
+                let fits = heads.len() == app.heads.len() + app.mirrors.all.len() + off.len()
                     && heads.iter().any(|a| a.lock().unwrap().enabled)
                     && heads.iter().all(|a| {
                         let a = a.lock().unwrap();
@@ -389,7 +403,11 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                             power.push((a.name.clone(), a.enabled));
                         }
                         if is_off || !a.enabled {
-                            return is_off || app.heads.iter().any(|h| h.name == a.name);
+                            return is_off || app.is_mirror(&a.name) || app.heads.iter().any(|h| h.name == a.name);
+                        }
+                        // A mirror stays as it is: only its power is a client's.
+                        if app.is_mirror(&a.name) {
+                            return true;
                         }
                         app.heads.iter().find(|h| h.name == a.name).is_some_and(|h| {
                             let mode = match a.mode {

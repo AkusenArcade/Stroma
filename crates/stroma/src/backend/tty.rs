@@ -1238,9 +1238,13 @@ impl App {
             // one back takes its head again.
             match self.heads.iter().position(|h| h.name == s.name) {
                 Some(i) => self.resize_head(i, s.size),
-                None => {
-                    self.add_head(s.spec());
-                }
+                None => match self.mirror_wanted(&s.name) {
+                    // A mirror from the start: no program sees it come.
+                    Some(of) => self.begin_mirror(s.spec(), of),
+                    None => {
+                        self.add_head(s.spec());
+                    }
+                },
             }
         }
         // After those that came: the last one left is never let go, and one
@@ -1249,8 +1253,13 @@ impl App {
             for k in kept {
                 self.renderer.forget_target(k);
             }
-            self.remove_head(&name);
+            if self.end_mirror(&name).is_none() {
+                self.mirrors_lose(&name);
+                self.remove_head(&name);
+            }
         }
+        // One that came may be what another was to show.
+        self.apply_mirrors();
     }
 }
 
@@ -1588,6 +1597,10 @@ impl App {
     /// A point of a touch screen (0 to 2¹⁶ either way, across the panel
     /// as it stands) on its head: turned upright, then over its layout.
     fn on_touch_head(&self, x: f64, y: f64) -> (f64, f64) {
+        let wanted = self.config.config().input.touch.map_to_output.as_deref();
+        if let Some(at) = wanted.and_then(|n| self.on_mirror(n, (x / 65536.0, y / 65536.0))) {
+            return at;
+        }
         let h = &self.heads[self.touch_head()];
         let (w, ht) = (f64::from(h.size.0), f64::from(h.size.1));
         let (u, v) = crate::heads::upright_point(h.turn(), (x / 65536.0, y / 65536.0));

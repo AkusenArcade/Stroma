@@ -45,15 +45,22 @@ pub fn gains(bytes: &[u8]) -> Option<[f32; 3]> {
     Some([top(0), top(1), top(2)])
 }
 
+impl Gamma {
+    /// The colour every pixel is multiplied by, where the ramps change any.
+    pub(crate) fn multiplier(&self) -> Option<[u8; 3]> {
+        let gains = self.gains?;
+        if gains.iter().all(|v| (v - 1.0).abs() < 1.0 / 255.0) {
+            return None;
+        }
+        Some(gains.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+    }
+}
+
 impl App {
     /// The ramps over a head's frame, if any change it.
     pub fn draw_gamma(&self, list: &mut DrawList, head: usize) {
         let size = self.heads[head].size;
-        let Some([r, g, b]) = self.gamma.gains else { return };
-        if [r, g, b].iter().all(|v| (v - 1.0).abs() < 1.0 / 255.0) {
-            return;
-        }
-        let px = [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let Some(px) = self.gamma.multiplier() else { return };
         let key = 0x0047_414d_0000_0000 | (u64::from(px[0]) << 16) | (u64::from(px[1]) << 8) | u64::from(px[2]);
         list.split();
         list.push_image(Image {

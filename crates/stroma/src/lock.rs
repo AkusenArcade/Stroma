@@ -99,13 +99,13 @@ impl App {
 
     /// These heads drew a frame: once every head has drawn a locked one,
     /// the lock client may be told. Until then a head may still show the
-    /// session.
+    /// session, and so may a mirror of it (crate::mirror).
     pub fn lock_drawn(&mut self, heads: &[String]) {
         if self.lock.state != State::Locking {
             return;
         }
         self.lock.drawn.extend(heads.iter().cloned());
-        if self.heads.iter().all(|h| self.lock.drawn.contains(&h.name)) {
+        if self.heads.iter().map(|h| &h.name).chain(self.mirrors.all.iter().map(|m| &m.spec.name)).all(|n| self.lock.drawn.contains(n)) {
             self.lock_taken();
         }
     }

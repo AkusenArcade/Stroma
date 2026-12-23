@@ -1510,6 +1510,144 @@ fn a_monitor_is_switched_off_and_on() {
     assert_eq!(s.monitor_of(id), "STROMA-1");
 }
 
+/// Waits for what the config or a client asked to have come about.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < until, "never: {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// `[[monitor]] mirror`: the monitor shows another's picture, whole, black
+/// where the proportions differ, turned as it stands; it is no place for
+/// windows nor the pointer, and is its own again when the config says so.
+#[test]
+fn a_monitor_mirrors_another() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let mirror = "[window]\nopacity-focused = 1.0\nopacity-unfocused = 1.0\n[[monitor]]\nname = \"STROMA-2\"\nmirror = \"STROMA-1\"\n";
+    CONFIG.with(|c| *c.borrow_mut() = Some(mirror.into()));
+    let mut s = Stroma::start_heads("1920x1080+1280x1024");
+    let m = s.monitors();
+    assert_eq!(m.iter().map(|m| (m.name.as_str(), m.mirrored_on.clone())).collect::<Vec<_>>(), [("STROMA-1", vec!["STROMA-2".to_owned()])]);
+    // Told as lit, where what it shows is.
+    s.client(&["--displays"]).wait_for("displays STROMA-1 1920x1080+0+0, STROMA-2 1280x1024+0+0", Duration::from_secs(5));
+    s.input(Input::Motion { x: 5000.0, y: 500.0 });
+    s.client(&["--fullscreen", "--colour", "c06040"]);
+    s.settle();
+    assert_eq!(s.monitor_of(s.focused().unwrap()), "STROMA-1");
+    // 1920x1080 on 1280 across: 720 high, 152 of black over and under.
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 150.0), BLACK);
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 154.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 2.0, 512.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 1277.0, 869.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 640.0, 874.0), BLACK);
+
+    // Turned on its side, it is 1024 across.
+    std::fs::write(s.dir.join("config.toml"), format!("{mirror}transform = \"90\"\n")).unwrap();
+    until("turned", || s.pixel_of("STROMA-2", 512.0, 340.0) == BLACK);
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 512.0, 360.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 512.0, 920.0), ORANGE);
+    assert_eq!(s.pixel_of("STROMA-2", 512.0, 934.0), BLACK);
+
+    // Off and on again by hand: the config's mirror.
+    s.act(Action::MirrorMonitors(None));
+    s.settle();
+    assert_eq!(s.monitors().len(), 2);
+    s.act(Action::MirrorMonitors(None));
+    s.settle();
+    assert_eq!(s.monitors()[0].mirrored_on, ["STROMA-2"]);
+    // The config has the last word over what was asked by hand.
+    s.act(Action::MirrorMonitors(Some(false)));
+    std::fs::write(s.dir.join("config.toml"), mirror.replace("STROMA-1", "x").replace("STROMA-2", "STROMA-1").replace("\"x\"", "\"STROMA-2\"")).unwrap();
+    until("the other way", || s.monitors().first().is_some_and(|m| m.mirrored_on == ["STROMA-1"]));
+
+    std::fs::write(s.dir.join("config.toml"), "").unwrap();
+    until("its own again", || s.monitors().len() == 2);
+    s.settle();
+    assert_eq!(s.monitor_of(s.focused().unwrap()), "STROMA-1");
+    assert_ne!(s.pixel_of("STROMA-2", 640.0, 512.0), ORANGE);
+    assert!(s.monitors()[0].mirrored_on.is_empty());
+}
+
+/// `mirror-monitors`: every other monitor shows the one in use, and back,
+/// its windows with it; over what the config says; a mirror switched off is
+/// off, and one whose monitor is switched off has its own picture again.
+#[test]
+fn monitors_mirror_the_one_in_use_and_back() {
+    const SOON: Duration = Duration::from_secs(5);
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    let names = |s: &Stroma| s.monitors().iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    // Two rooms on the other monitor, the second shown.
+    s.input(Input::Motion { x: 100.0, y: 300.0 });
+    let (first, second) = (s.window(), {
+        s.act(Action::SwitchRoom(1));
+        s.settle();
+        s.window()
+    });
+    s.input(Input::Motion { x: 2500.0, y: 300.0 });
+    let id = s.window();
+    assert_eq!(s.monitor_of(id), "STROMA-2");
+    for _ in 0..3 {
+        s.act(Action::MirrorMonitors(None));
+        s.settle();
+        assert_eq!(names(&s), ["STROMA-2"]);
+        assert_eq!(s.monitors()[0].mirrored_on, ["STROMA-1"]);
+        s.act(Action::MirrorMonitors(None));
+        s.settle();
+        assert_eq!(names(&s).len(), 2);
+        assert_eq!(s.monitor_of(id), "STROMA-2");
+        // The mirror's windows come back with it, the same room shown.
+        assert_eq!((s.monitor_of(first), s.monitor_of(second)), ("STROMA-1".into(), "STROMA-1".into()));
+        let room = s.windows().iter().find(|w| w.id == second).unwrap().room;
+        assert_eq!(s.monitors().iter().find(|m| m.name == "STROMA-1").unwrap().active_room, room);
+    }
+    // Off and on by a client.
+    s.act(Action::MirrorMonitors(Some(true)));
+    s.client(&["--displays", "STROMA-1", "off"]).wait_for("succeeded", SOON);
+    s.settle();
+    assert!(s.monitors()[0].mirrored_on.is_empty());
+    s.client(&["--displays", "STROMA-1", "on"]).wait_for("succeeded", SOON);
+    s.settle();
+    assert_eq!(s.monitors()[0].mirrored_on, ["STROMA-1"], "it mirrors again");
+    // The one shown switched off: the mirror takes over.
+    s.client(&["--displays", "STROMA-2", "off"]).wait_for("succeeded", SOON);
+    s.settle();
+    assert_eq!(names(&s), ["STROMA-1"]);
+    assert_eq!(s.monitor_of(id), "STROMA-1");
+    s.client(&["--displays", "STROMA-2", "on"]).wait_for("succeeded", SOON);
+    s.settle();
+    assert_eq!(names(&s).len(), 2, "both their own");
+}
+
+/// The mirror shows the lock as the monitor does, and the session is told
+/// locked with it; nothing is drawn at rest, a frame a frame in motion.
+#[test]
+fn a_mirror_locks_rests_and_keeps_pace() {
+    const BLUE: [u8; 3] = [0x40, 0x80, 0xc0];
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 100.0, y: 100.0 });
+    s.window();
+    s.act(Action::MirrorMonitors(Some(true)));
+    s.settle();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
+    s.stats();
+    let c = s.client(&["--animate", "1"]);
+    c.wait_for("animated", Duration::from_secs(10));
+    let r = s.stats();
+    assert_eq!(r.late, 0, "{r:?}");
+    s.settle();
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-1", 600.0, 400.0), BLUE);
+    assert_eq!(s.pixel_of("STROMA-2", 600.0, 400.0), BLUE);
+}
+
 /// A window opens on the screen the pointer is on, and only that screen
 /// shows it.
 #[test]

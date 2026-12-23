@@ -919,6 +919,12 @@ pub struct MonitorConfig {
     /// preferred mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The monitor whose picture it shows, by name, instead of having one
+    /// of its own (a projector, a television): whole, black where the
+    /// proportions differ. While that one is not there, or off, or itself
+    /// a mirror, it is a monitor as any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
     /// High dynamic range, where the monitor can (PQ over BT.2020, 10
     /// bits), as Umbriel's `hdr`: `"off"`, `"on"`, `"auto"` (on while a
     /// fullscreen window shows HDR content; the screen is told to programs
@@ -1229,6 +1235,9 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+Shift+E" = "quit"
 "Mod+Shift+C" = "reload-config"
 "Mod+Shift+P" = "power-monitors off"
+# Every monitor shows the one in use, and back: for a projector.
+"Mod+Shift+M" = "mirror-monitors toggle"
+"XF86Display" = "mirror-monitors toggle"
 "Mod+Escape" = "release-pointer"
 
 "Mod+Left" = "focus-column -1"

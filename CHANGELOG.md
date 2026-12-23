@@ -5,6 +5,26 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- **A monitor can mirror another**, for a projector or a television.
+  Mod+Shift+M (or a laptop's display key) makes every other monitor show
+  the one in use, and gives each its own picture back; `[[monitor]]
+  mirror = "DP-1"` makes one mirror for good. The picture is whole, black
+  where the proportions differ, drawn at the mirror's own pixels and
+  refresh, with the pointer and the zoom. Its windows wait on the monitors
+  left, and come back with it. Also `mirror-monitors on | off | toggle`,
+  for a key or `stroma msg action`.
+- **Windows return to their monitor.** One unplugged, switched off or
+  mirroring leaves its rooms to the first monitor left; when it comes back
+  they go home, in their order, the one it showed shown.
+- Fixed: the first monitor gone and back showed the other's windows, and
+  the other its own.
+- Fixed: a window sent to another size and called back at once kept
+  Stroma drawing at every refresh with nothing moving.
+- Fixed: Stroma in a window or headless ended when a monitor turned on its
+  side was turned back.
+
 ## 0.1.0-beta.21 — 2026-12-23
 
 - **Monitors power off again after a program that kept them on is killed.**

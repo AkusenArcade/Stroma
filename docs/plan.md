@@ -1357,8 +1357,26 @@ In Bioma's "Nuove idee" (his vault), so they work on every compositor: the
 latency cell; presenter tools in the utility cell (drawing on the screen,
 pointer highlight; the keys shown are Stroma's, 2026-12-17 above).
 
+**Mirroring (2026-12-23, crate::mirror).** A mirror is no head: it leaves
+the layout as a monitor switched off does (output withdrawn, rooms to the
+monitors left), but its connector stays driven and draws the other head's
+composed frame again, scaled whole into its own mode. Drawn, not copied:
+sharp at its own pixels, SDR beside an HDR screen, at its own refresh.
+`mirror-monitors` over the config's `mirror`; a mirror plugged in is one
+from the start, one whose monitor goes is a head again; the lock is told
+taken once the mirrors have drawn it too. Told over
+wlr-output-management as on, where what it shows is; `stroma msg monitors`
+has `mirrored_on`. A touch panel that mirrors lands on what is seen.
+
+**One GPU (found 2026-12-23).** Stroma opens one card, and draws and drives
+monitors with it: a monitor on another card's connector (a hybrid laptop's
+HDMI, often) stays dark. Starting the renderer costs about 0.2 s on both
+of Akusen's cards, so a switch at runtime is not held back by that, but by
+frames having no way from one card to another. Monitors on a second card
+come first; the switch would stand on the same thing.
+
 ## Open questions carried forward
 
 - What Genoma's cut looks like (phase 0 decides it).
-- Changing the render GPU at runtime: cost to measure (phase 4).
+- Changing the render GPU at runtime: after monitors on a second card (above).
 - The repository's publication date and the AUR package (from phase 3).

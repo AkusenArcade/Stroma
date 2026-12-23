@@ -37,6 +37,7 @@ mod glass;
 mod heads;
 mod icc;
 mod layers;
+mod mirror;
 mod lock;
 mod moving;
 mod notice;

@@ -211,6 +211,8 @@ pub struct App {
     pub scene_protocol: SceneState,
     /// A layer surface changed what it shows.
     pub layers_dirty: bool,
+    /// The monitors that show another's picture (crate::mirror).
+    pub mirrors: crate::mirror::Mirrors,
     /// Heads where something they show changed since their last frame:
     /// what a head showing a fullscreen window is redrawn for, so it flips
     /// at the pace of what it shows (variable refresh follows the game),
@@ -640,6 +642,7 @@ impl App {
             shortcuts: Default::default(),
             resizing: None,
             casting: Default::default(),
+            mirrors: Default::default(),
             portal: None,
             xwm: None,
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<App>(&server_handle),
@@ -661,6 +664,7 @@ impl App {
         for h in heads {
             app.add_head(h);
         }
+        app.apply_mirrors();
         // On the screens, the pointer starts in the middle of the first.
         if let (Backend::Tty(_), Some(h)) = (&app.backend, app.heads.first()) {
             app.pointer = (f64::from(h.size.0) / 2.0, f64::from(h.size.1) / 2.0);
@@ -780,6 +784,7 @@ impl App {
     fn reload_config(&mut self) {
         let presets = self.config.config().presets.clone();
         let tissues = self.config.config().tissues.clone();
+        let mirrored = self.mirrors_asked();
         let read = self.config.reload();
         self.config_was_read(read.as_ref().err().map(String::as_str));
         if let Err(e) = read {
@@ -833,6 +838,11 @@ impl App {
             self.apply_vrr();
             self.apply_modes();
         }
+        // Asked otherwise in the config: that is the last word.
+        if self.mirrors_asked() != mirrored {
+            self.mirrors.now = None;
+        }
+        self.apply_mirrors();
         self.tissues_declared(&tissues);
         log::info!("config reloaded");
     }
@@ -2478,6 +2488,7 @@ impl App {
         let from = std::mem::replace(&mut self.pointer, (x, y));
         self.own_question_hover(x, y);
         self.casts_follow_pointer(from);
+        self.mirrors_follow_pointer(from);
         if from != (x, y) {
             self.pointer_shaken(x, y);
         }
@@ -3172,6 +3183,7 @@ impl App {
                 }
             }
             Action::PowerMonitors(on) => self.backend.power(on, &self.renderer),
+            Action::MirrorMonitors(on) => self.mirror_monitors(on),
             Action::SwitchLayout(to) => {
                 if let Some(k) = self.server.seat.get_keyboard() {
                     k.with_xkb_state(self, |mut c| match to.as_str() {
@@ -3536,6 +3548,7 @@ impl App {
                         hdr: self.backend.hdr_of(&m.name).map(|(white, _)| white),
                         icc: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| Some(h.icc.read.as_ref()?.as_ref().ok()?.name.clone())),
                         icc_error: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| h.icc.read.as_ref()?.as_ref().err().cloned()),
+                        mirrored_on: self.mirrored_on(&m.name),
                         scanout: self.heads.iter().position(|h| h.monitor == m.id).filter(|i| self.fullscreen_on(*i)).and_then(|i| self.heads[i].scanout.clone()),
                     })
                     .collect(),
@@ -4000,7 +4013,7 @@ impl App {
     /// list. Its root covers every head's origin and the rooms around it:
     /// Genoma leaves out what falls outside the root.
     pub(crate) fn lay_out_windows(&mut self) {
-        let (w, h) = crate::heads::scene_size(self.heads.len());
+        let (w, h) = crate::heads::scene_size(&self.heads);
         self.scene.layout(Some(w), Some(h));
     }
 
@@ -4019,6 +4032,15 @@ impl App {
     /// A head as it stands (the first, unless named), drawn into a picture
     /// of its own.
     fn screenshot(&mut self, path: &str, output: Option<&str>) -> Result<(), String> {
+        if let Some(n) = output.filter(|n| self.is_mirror(n)) {
+            self.lay_out_windows();
+            self.scene.begin_parts();
+            let shot = self.mirror_shot(n);
+            self.scene.end_parts();
+            let ((w, h), list) = shot.ok_or_else(|| format!("{n} mirrors nothing"))?;
+            let rgba = if matches!(self.backend, Backend::Tty(_)) { self.shot_into(w, h, list)? } else { self.renderer.snapshot(w, h, list)? };
+            return image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"));
+        }
         let head = match output {
             Some(n) => self.heads.iter().position(|h| h.name == n).ok_or_else(|| format!("no monitor {n}"))?,
             None => 0,
@@ -4234,7 +4256,10 @@ impl App {
                 h.pending = true;
             }
         }
-        if self.heads.iter().all(|h| !h.pending && !h.owed) {
+        let mirrors = self.mirrors_due(now);
+        if self.heads.iter().all(|h| !h.pending && !h.owed) && !mirrors {
+            // A mirror still busy with its last frame is drawn when that
+            // is shown, which wakes the loop.
             self.backend.idle();
             self.last_frame = None;
             return;
@@ -4244,12 +4269,26 @@ impl App {
             .collect();
         if self.heads.iter().any(|h| h.gather.is_some_and(|g| now < g)) {
             self.wait_for_the_rest();
-            if drawn.is_empty() {
+            if drawn.is_empty() && !mirrors {
                 self.backend.idle();
                 return;
             }
         }
         if drawn.is_empty() {
+            // A mirror behind, or the pointer moved on it alone.
+            if mirrors {
+                self.lay_out_windows();
+                self.scene.begin_parts();
+                let names = self.draw_mirrors(now);
+                self.scene.end_parts();
+                self.backend.presented(now, &names);
+                self.lock_drawn(&names);
+                self.frames += 1;
+                self.watch_rest(now);
+                if motion.moving || self.heads.iter().any(|h| h.pending) {
+                    self.backend.redraw();
+                }
+            }
             // Waiting for a head's last frame: its end wakes the loop.
             return;
         }
@@ -4270,6 +4309,8 @@ impl App {
             self.heads[head].drawn_at = Some(now);
             self.heads[head].frames += 1;
         }
+        self.mirrors_follow(&drawn);
+        let mirrored = self.draw_mirrors(now);
         self.scene.end_parts();
         self.watch_grounds();
         if self.lifted_shrinking() | self.tissues_dying() {
@@ -4285,7 +4326,7 @@ impl App {
         }
         self.last_frame = Some((now, motion.moving));
         self.watch_rest(now);
-        let names: Vec<String> = drawn.iter().map(|&i| self.heads[i].name.clone()).collect();
+        let names: Vec<String> = drawn.iter().map(|&i| self.heads[i].name.clone()).chain(mirrored).collect();
         self.backend.presented(now, &names);
         // Arriving (crate::arrival): the next frame wanted, after the one
         // just presented, which takes the last wish back.

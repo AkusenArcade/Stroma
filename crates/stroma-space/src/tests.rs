@@ -983,3 +983,38 @@ fn a_window_sent_to_another_room_keeps_its_width() {
     assert!((s.column_width(2).unwrap() - wide).abs() < 1e-9, "kept {wide}, now {:?}", s.column_width(2));
     let _ = m;
 }
+
+/// A monitor gone and back: its rooms wait on the first one left and return
+/// to it in their order, the one it showed shown, a window opened in them
+/// meanwhile too. What the other shows does not change under the person.
+#[test]
+fn rooms_return_to_their_monitor() {
+    let mut s = Space::new(Settings::default());
+    let a = s.add_monitor("A", WIDE, Axis::Horizontal);
+    let b = s.add_monitor("B", WIDE, Axis::Horizontal);
+    s.set_active_monitor(a);
+    s.open(1);
+    s.set_active_monitor(b);
+    s.open(2);
+    s.switch_room(b, 1);
+    s.open(3);
+    let of = |s: &Space, w: u64| s.room_of(w).unwrap();
+    let (one, two, three) = (of(&s, 1), of(&s, 2), of(&s, 3));
+
+    s.remove_monitor(b);
+    assert_eq!(s.monitors()[0].rooms[..3], [one, two, three]);
+    // Twice gone, home is still the first.
+    let c = s.add_monitor("C", WIDE, Axis::Horizontal);
+    assert_eq!(s.monitors()[1].rooms.len(), 1, "C takes none of them");
+    s.remove_monitor(a);
+    let a = s.add_monitor("A", WIDE, Axis::Horizontal);
+    assert_eq!(s.monitor_of_room(one), Some(a));
+    assert_eq!(s.monitor_of_room(two), Some(c));
+
+    let b = s.add_monitor("B", WIDE, Axis::Horizontal);
+    let m = s.monitor(b).unwrap();
+    assert_eq!(m.rooms[..2], [two, three]);
+    assert_eq!(m.shown(), Some(three));
+    assert_eq!(s.monitor(a).unwrap().shown(), Some(one));
+    assert!(s.monitors().iter().all(|m| s.room(*m.rooms.last().unwrap()).unwrap().is_empty()), "an empty room at each end");
+}
