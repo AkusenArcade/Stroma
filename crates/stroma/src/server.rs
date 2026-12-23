@@ -188,6 +188,9 @@ impl CompositorHandler for App {
     fn new_surface(&mut self, surface: &WlSurface) {
         crate::sync::watch(surface);
     }
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.protocols.surface_gone(surface);
+    }
 
     fn commit(&mut self, surface: &WlSurface) {
         let mut root = surface.clone();

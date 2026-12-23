@@ -8712,3 +8712,30 @@ fn an_unsynced_x11_program_makes_more_pictures_than_are_shown() {
     let f = told.get(1).expect("two seconds told");
     assert!(f.made.len() > 2 * f.frames.len(), "{} made, {} shown", f.made.len(), f.frames.len());
 }
+
+/// A program that ends without taking its inhibitor back (killed, crashed)
+/// holds the session no longer: the monitors power off as before.
+#[test]
+fn an_idle_inhibitor_ends_with_its_program() {
+    let mut s = Stroma::start();
+    let watcher = s.client(&["--idle", "500"]);
+    watcher.wait_for("idle", Duration::from_secs(5));
+    let _player = s.client(&["--inhibit", "1"]);
+    watcher.wait_for("active", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!watcher.said("idle"), "idle while a program inhibits");
+    let mut player = s.clients.pop().unwrap();
+    player.kill().unwrap();
+    player.wait().unwrap();
+    watcher.wait_for("idle", Duration::from_secs(5));
+}
+
+/// Two inhibitors on one surface, one taken back: the other still holds.
+#[test]
+fn an_idle_inhibitor_left_on_a_surface_still_holds() {
+    let mut s = Stroma::start();
+    let _player = s.client(&["--inhibit", "2", "--release", "1"]);
+    let watcher = s.client(&["--idle", "500"]);
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(!watcher.said("idle"), "idle while an inhibitor is left");
+}

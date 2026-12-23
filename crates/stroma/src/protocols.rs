@@ -10,7 +10,7 @@
 //! (xdg-foreign: a portal's dialog over its program); windows that say
 //! they are dialogs (xdg-dialog-v1); and buffers of one colour.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use smithay::{
     backend::input::InputEvent,
@@ -52,7 +52,7 @@ pub struct Protocols {
     pub idle: IdleNotifierState<App>,
     _idle_inhibit: IdleInhibitManagerState,
     /// The surfaces holding idleness off now.
-    inhibiting: HashSet<ObjectId>,
+    inhibiting: HashMap<ObjectId, usize>,
     _cursor_shape: CursorShapeManagerState,
     _fractional: FractionalScaleManagerState,
     shortcuts: KeyboardShortcutsInhibitState,
@@ -93,7 +93,7 @@ impl Protocols {
             primary,
             idle: IdleNotifierState::new(dh, events),
             _idle_inhibit: IdleInhibitManagerState::new::<App>(dh),
-            inhibiting: HashSet::new(),
+            inhibiting: HashMap::new(),
             _cursor_shape: CursorShapeManagerState::new::<App>(dh),
             _fractional: FractionalScaleManagerState::new::<App>(dh),
             shortcuts: KeyboardShortcutsInhibitState::new::<App>(dh),
@@ -183,17 +183,35 @@ impl IdleNotifierHandler for App {
     }
 }
 
-// A video playing, a game: no idleness while one asks.
+// A video playing, a game: no idleness while one asks. A surface may hold
+// several inhibitors: the last one taken back frees it.
 impl IdleInhibitHandler for App {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.protocols.inhibiting.insert(surface.id());
-        let on = !self.protocols.inhibiting.is_empty();
-        self.protocols.idle.set_is_inhibited(on);
+        *self.protocols.inhibiting.entry(surface.id()).or_default() += 1;
+        self.protocols.tell_inhibited();
     }
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.protocols.inhibiting.remove(&surface.id());
-        let on = !self.protocols.inhibiting.is_empty();
-        self.protocols.idle.set_is_inhibited(on);
+        if let Some(n) = self.protocols.inhibiting.get_mut(&surface.id()) {
+            *n -= 1;
+            if *n == 0 {
+                self.protocols.inhibiting.remove(&surface.id());
+            }
+        }
+        self.protocols.tell_inhibited();
+    }
+}
+
+impl Protocols {
+    /// A surface gone, its inhibitors with it: Smithay tells only of those
+    /// a program takes back, not of one that was killed.
+    pub fn surface_gone(&mut self, surface: &WlSurface) {
+        if self.inhibiting.remove(&surface.id()).is_some() {
+            self.tell_inhibited();
+        }
+    }
+
+    fn tell_inhibited(&mut self) {
+        self.idle.set_is_inhibited(!self.inhibiting.is_empty());
     }
 }
 

@@ -54,6 +54,11 @@
 //! bubble: `subsurface` once shown, `sub entered` and `sub pressed` for the
 //! pointer on it.
 //!
+//! `--inhibit N` holds the session from idleness (idle-inhibit) with N
+//! inhibitors on its window; `--release M` takes M of them back at once. It
+//! says `inhibiting`. `--idle MS` is told of idleness after MS
+//! (ext-idle-notify): `idle`, and `active` when it ends.
+//!
 //! `--consume` takes a PipeWire video stream (a screen cast) instead,
 //! linked to NODE by itself, as linear DMA-BUFs with `--dmabuf`, else in
 //! shared memory: it says `format W H WAY`, then `frames N MS R G B` once
@@ -339,6 +344,24 @@ impl<I: smithay_client_toolkit::reexports::client::Proxy> smithay_client_toolkit
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_data_device::WlDataDevice, wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
 };
+
+use smithay_client_toolkit::reexports::protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
+
+/// `--idle`: idleness and its end, told.
+struct Idleness;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtIdleNotificationV1, Client> for Idleness {
+    fn event(&self, _: &mut Client, _: &ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &Connection, _: &QueueHandle<Client>) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => println!("idle"),
+            ext_idle_notification_v1::Event::Resumed => println!("active"),
+            _ => {}
+        }
+    }
+}
 
 /// User data for `--drag`'s data device: the offers it is told of are
 /// made and let be.
@@ -1285,6 +1308,21 @@ fn main() {
         let feedback = manager.get_surface_feedback(client.shell.wl_surface(), &qh, Ignore);
         let preferred = feedback.get_preferred(&qh, Ignore);
         let _ = preferred.get_information(&qh, Told);
+    }
+    let number = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].parse::<u32>().expect("a number"));
+    if let Some(n) = number("--inhibit") {
+        use smithay_client_toolkit::reexports::protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+        let manager: ZwpIdleInhibitManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("zwp_idle_inhibit_manager_v1");
+        let held: Vec<_> = (0..n).map(|_| manager.create_inhibitor(client.shell.wl_surface(), &qh, Ignore)).collect();
+        for inhibitor in held.iter().take(number("--release").unwrap_or(0) as usize) {
+            inhibitor.destroy();
+        }
+        println!("inhibiting");
+    }
+    if let Some(ms) = number("--idle") {
+        let notifier: ExtIdleNotifierV1 = globals.bind(&qh, 1..=1, Ignore).expect("ext_idle_notifier_v1");
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=1, Ignore).expect("wl_seat");
+        notifier.get_idle_notification(ms, &seat, &qh, Idleness);
     }
     if let Some(ms) = value("--activate-after") {
         let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, Ignore).expect("xdg_activation_v1");
