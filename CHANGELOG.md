@@ -5,13 +5,15 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.21 — 2026-12-23
 
 - **Monitors power off again after a program that kept them on is killed.**
   A video player or a browser that crashed while it held the session awake
   held it until the session ended. What it asked now goes with its window;
   and a window that asked twice keeps the session awake until it has taken
   both back.
+- **The AUR package builds on a machine without libheif.** It is needed to
+  build and to run Stroma, and the package did not say so.
 
 ## 0.1.0-beta.20 — 2026-12-22
 

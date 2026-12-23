@@ -33,7 +33,7 @@ jobs:
     steps:
       - name: Dependencies
         working-directory: /
-        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon libinput libdrm mesa seatd systemd-libs libpipewire lua vulkan-icd-loader vulkan-swrast
+        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon libinput libdrm mesa seatd systemd-libs libpipewire libheif lua vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@v7
         with:
           path: Stroma
