@@ -5,6 +5,14 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.24 — 2026-12-26
+
+- Fixed: one of Stroma's own keys taken away on Bioma's Keybinds page (or
+  with `stroma config unbind`) and then given to a bind of an included
+  file stayed dead: its `"none"` in config.toml lay over the new bind.
+  `stroma config rebind` now takes that line out. If a key is dead
+  already, delete its `"none"` line from `~/.config/stroma/config.toml`.
+
 ## 0.1.0-beta.23 — 2026-12-25
 
 - Fixed: with Mod held, a press on a shell's surface (a cell, the
