@@ -5,6 +5,13 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.23 — 2026-12-25
+
+- Fixed: with Mod held, a press on a shell's surface (a cell, the
+  rectangle of a screenshot) went to the window under it, which was
+  selected, moved or resized. A screenshot of a region bound to
+  Mod+Shift+S could not be drawn until the keys were let go.
+
 ## 0.1.0-beta.22 — 2026-12-23
 
 - **A monitor can mirror another**, for a projector or a television.
