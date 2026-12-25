@@ -531,6 +531,36 @@ fn the_pointer_reaches_a_bar_over_a_window() {
     bar.wait_for("pressed", Duration::from_secs(5));
 }
 
+/// Mod held (and Shift), a press on a layer surface over a window is still
+/// the layer surface's: the window under it is neither selected, moved nor
+/// resized. Bioma's rectangle for a screenshot, asked for with Mod+Shift+S
+/// and drawn before the keys were let go, selected the window under the
+/// veil and never started (a tester, 2026-12-25).
+#[test]
+fn mod_and_a_press_over_a_window_reach_the_layer_surface() {
+    const SHIFT: u32 = 42;
+    for (button, shift) in [(272, true), (272, false), (273, false)] {
+        let mut s = Stroma::start();
+        let id = s.window();
+        let bar = s.client(&["--bar", "40", "--zone", "0"]);
+        s.settle();
+        s.input(Input::Motion { x: 500.0, y: 20.0 });
+        s.key(SUPER, true);
+        if shift {
+            s.key(SHIFT, true);
+        }
+        s.input(Input::Button { button, pressed: true });
+        s.input(Input::Button { button, pressed: false });
+        if shift {
+            s.key(SHIFT, false);
+        }
+        s.key(SUPER, false);
+        s.settle();
+        assert!(s.windows().iter().all(|w| w.id != id || !w.selected), "button {button}, shift {shift}: the window was selected\n{}", s.log());
+        bar.wait_for("pressed", Duration::from_secs(5));
+    }
+}
+
 #[test]
 fn undo_walks_a_move_back() {
     let mut s = Stroma::start();

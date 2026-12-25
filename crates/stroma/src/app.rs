@@ -2661,6 +2661,20 @@ impl App {
         popup.or_else(|| crate::layers::under(&self.heads[head].output, lx, ly, &[Layer::Overlay, Layer::Top]).map(|(s, at, _)| (s, (at.0 + corner.0, at.1 + corner.1))))
     }
 
+    /// The window a press with Mod held is for: the one under the point,
+    /// unless a layer surface is over it there, whose press it is then. A
+    /// top surface under a fullscreen window is not shown, and takes none.
+    fn mod_window(&self, x: f64, y: f64) -> Option<WindowId> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let head = self.head_at(x, y);
+        let (lx, ly) = self.heads[head].local(x, y);
+        let over: &[Layer] = if self.fullscreen_on(head) { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+        if crate::layers::under(&self.heads[head].output, lx, ly, over).is_some() {
+            return None;
+        }
+        self.under(x, y).map(|(id, _)| id)
+    }
+
     /// The pointer has not moved but what is under it may have: a layer
     /// surface took input where it is (Bioma's input surfaces grow over the
     /// whole screen to learn where the pointer is, and the ring comes up
@@ -2793,7 +2807,7 @@ impl App {
                     self.resize_begin(w, e, x, y);
                     true
                 }
-                None if button == BTN_RIGHT && self.mod_held() => self.under(x, y).is_some_and(|(w, _)| self.resize_from_corner(w, x, y)),
+                None if button == BTN_RIGHT && self.mod_held() => self.mod_window(x, y).is_some_and(|w| self.resize_from_corner(w, x, y)),
                 None => false,
             };
             if started {
@@ -2830,7 +2844,7 @@ impl App {
                 && self.mod_held()
                 && self.shift_held()
                 && !self.overview.open
-                && let Some((id, _)) = self.under(x, y)
+                && let Some(id) = self.mod_window(x, y)
             {
                 self.select_press = Some((id, (x, y)));
                 self.suppressed_buttons.insert(button);
@@ -2838,7 +2852,7 @@ impl App {
             }
             if pressed
                 && self.mod_held()
-                && let Some((id, _)) = self.under(x, y)
+                && let Some(id) = self.mod_window(x, y)
                 && self.mod_press(id, x, y)
             {
                 return;
