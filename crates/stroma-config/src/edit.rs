@@ -422,6 +422,22 @@ pub fn rebind(main: &Path, file: &Path, old: &str, new: &str) -> Result<(), Stri
         table.insert_formatted(&k, item);
     }
     p.set(&file, doc.to_string());
+    // The new chord taken away (`"none"`) in another file: that line, laid
+    // over this one, would leave the key dead.
+    for (path, mut doc) in p.walk()? {
+        if path == file {
+            continue;
+        }
+        let Some(table) = doc.get_mut("keybinds").and_then(Item::as_table_like_mut) else { continue };
+        let gone: Vec<String> = table.iter().filter(|(c, i)| i.as_str() == Some(UNBOUND) && same_chord(c, new)).map(|(c, _)| c.to_owned()).collect();
+        if gone.is_empty() {
+            continue;
+        }
+        for c in gone {
+            table.remove(&c);
+        }
+        p.set(&path, doc.to_string());
+    }
     p.check()?;
     p.commit()
 }

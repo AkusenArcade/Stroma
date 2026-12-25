@@ -239,6 +239,25 @@ fn stromas_own_keys_are_changed_in_the_main_file() {
     assert!(!c.keybinds.iter().any(|b| b.action == Action::Quit || b.action == Action::CloseWindow(None)), "{:?}", c.keybinds);
 }
 
+/// A key of Stroma's own taken away in the main file (`"none"`), then given
+/// to a bind of an included one: it does what it was given, where the main
+/// file's `"none"`, laid over it, left the key dead.
+#[test]
+fn a_key_taken_away_can_be_given_to_an_included_files_bind() {
+    let d = Dir::new("given");
+    let main = d.write("config.toml", "include = [\"bioma-binds.toml\"]\n");
+    let own = d.write("bioma-binds.toml", "[keybinds]\n\"Print\" = \"spawn shot\" # Capture\n");
+    edit::unbind(&main, Path::new(""), "Mod+Shift+S").unwrap();
+    edit::rebind(&main, &own, "Print", "Mod+Shift+S").unwrap();
+    let binds = load(&main).unwrap().config.keybinds;
+    assert!(binds.iter().any(|b| b.action == Action::Spawn("shot".into())), "{binds:?}");
+    assert!(!std::fs::read_to_string(&main).unwrap().contains("none"));
+    // A key taken away and given to nothing stays so.
+    edit::unbind(&main, Path::new(""), "Mod+Q").unwrap();
+    edit::rebind(&main, &own, "Mod+Shift+S", "Print").unwrap();
+    assert!(!load(&main).unwrap().config.keybinds.iter().any(|b| b.action == Action::CloseWindow(None)));
+}
+
 /// A file binding keys of its own still gets Stroma's (new ones too); a key
 /// it binds is its own, and `"none"` takes one of Stroma's away (Akusen
 /// 2026-12-14: Mod+B his browser, his copy of the defaults kept every new
