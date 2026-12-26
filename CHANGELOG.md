@@ -5,6 +5,16 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.27 — 2026-12-27
+
+- Fixed: a window shared with a program (a stream, a call, a recording)
+  that changed size while it was shared could end the whole session. The
+  program is now told of the new size and goes on.
+- Fixed: a shared monitor stayed at the resolution it had when the sharing
+  began; it now follows a change of resolution or rotation.
+- Fixed: a screenshot or a recording asked just as a monitor went to a
+  smaller resolution could end the session too.
+
 ## 0.1.0-beta.26 — 2026-12-26
 
 - Added: the pointer lit for who watches the screen (a video, a call, a
