@@ -33,7 +33,7 @@ impl App {
     /// is locked, or confined and at its edge).
     pub fn pointer_relative(&mut self, delta: (f64, f64), unaccel: (f64, f64), utime: u64) -> Option<(f64, f64)> {
         let from = self.pointer;
-        let to = self.onto_heads(from.0 + delta.0, from.1 + delta.1);
+        let to = self.pushed_to(from.0 + delta.0, from.1 + delta.1);
         let Some(pointer) = self.server.seat.get_pointer() else { return Some(to) };
         // A client let go hears nothing of the mouse: a game's camera
         // stops turning while the pointer is somewhere else.

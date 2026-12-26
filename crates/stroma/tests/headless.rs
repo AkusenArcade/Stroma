@@ -1498,6 +1498,49 @@ fn a_head_stands_where_its_monitor_is_placed() {
     assert_eq!(s.monitors()[0].position, [0.0, 0.0]);
 }
 
+/// Pushed against an edge with no monitor past it, the pointer stays on
+/// its monitor and slides along the edge, however wide the monitor and
+/// wherever its middle is. A tester's four (2026-12-26), at a quarter:
+/// near the ends of the wide one below, the pointer pushed down or out
+/// came back on a monitor above, whose middle was nearer.
+#[test]
+fn the_pointer_stops_at_an_edge_with_no_monitor_past_it() {
+    let place = |n: u32, x: i32, y: i32| format!("[[monitor]]\nname = \"STROMA-{n}\"\nposition = [{x}, {y}]\n");
+    CONFIG.with(|c| *c.borrow_mut() = Some([place(1, 0, 360), place(2, 0, 0), place(3, 640, 0), place(4, 1280, 45)].concat()));
+    let mut s = Stroma::start_heads("1280x360+640x360+640x360+640x360");
+    assert_eq!(s.monitors().iter().map(|m| m.position).collect::<Vec<_>>(), [[0.0, 360.0], [0.0, 0.0], [640.0, 0.0], [1280.0, 45.0]]);
+    let mut pushed = |from: (f64, f64), by: (f64, f64)| {
+        s.input(Input::Motion { x: from.0, y: from.1 });
+        s.input(Input::Relative { dx: by.0, dy: by.1, ux: by.0, uy: by.1 });
+        s.settle();
+        let log = s.log();
+        let at = log.lines().rev().find_map(|l| l.split("pointer at ").nth(1)).expect("the pointer told").split(' ').next().unwrap().to_owned();
+        let (x, y) = at.split_once(',').unwrap();
+        (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap())
+    };
+    // The wide one: down at its ends and its middle, out at its sides.
+    assert_eq!(pushed((10.0, 700.0), (0.0, 40.0)), (10.0, 719.0));
+    assert_eq!(pushed((1270.0, 700.0), (0.0, 40.0)), (1270.0, 719.0));
+    assert_eq!(pushed((640.0, 700.0), (0.0, 40.0)), (640.0, 719.0));
+    assert_eq!(pushed((5.0, 500.0), (-40.0, 0.0)), (0.0, 500.0));
+    assert_eq!(pushed((1275.0, 600.0), (40.0, 0.0)), (1279.0, 600.0));
+    // Along the edge it is pushed against, it slides.
+    assert_eq!(pushed((5.0, 500.0), (-40.0, 30.0)), (0.0, 530.0));
+    // A fast push past the lower edge of the one at the right, nearer then
+    // to the wide one than to its own: still its own.
+    assert_eq!(pushed((1290.0, 400.0), (0.0, 100.0)), (1290.0, 404.0));
+    // Where there is a monitor past the edge, it is crossed.
+    assert_eq!(pushed((10.0, 370.0), (0.0, -40.0)), (10.0, 330.0));
+    assert_eq!(pushed((1275.0, 380.0), (40.0, 0.0)), (1315.0, 380.0));
+    // Slowly too, less than a pixel at a time.
+    s.input(Input::Motion { x: 1279.0, y: 380.0 });
+    for _ in 0..5 {
+        s.input(Input::Relative { dx: 0.4, dy: 0.0, ux: 0.4, uy: 0.0 });
+    }
+    s.settle();
+    assert!(s.log().lines().rev().find(|l| l.contains("pointer at ")).unwrap().contains("pointer at 1281,380"), "a slow push never crosses");
+}
+
 /// A monitor switched off by a client (a shell's settings) goes as one
 /// unplugged does, its window to the one left, but is told still, as off;
 /// switched on it stands where its config places it, and is told whole. The

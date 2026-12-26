@@ -191,6 +191,12 @@ impl Head {
         x >= ax && y >= ay && x < ax + f64::from(self.size.0) && y < ay + f64::from(self.size.1)
     }
 
+    /// The point of this head nearest to a point of the layout.
+    fn held(&self, x: f64, y: f64) -> (f64, f64) {
+        let (ax, ay) = (f64::from(self.at.0), f64::from(self.at.1));
+        (x.clamp(ax, ax + f64::from(self.size.0) - 1.0), y.clamp(ay, ay + f64::from(self.size.1) - 1.0))
+    }
+
     /// A point of the layout in this head's own coordinates.
     pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
         (x - f64::from(self.at.0), y - f64::from(self.at.1))
@@ -761,24 +767,35 @@ impl App {
         self.apply_hdr();
     }
 
-    /// The head under a point of the layout; outside them all, the nearest.
+    /// The head under a point of the layout; outside them all, the one
+    /// whose edge is nearest (not its middle: a wide monitor's is far from
+    /// its own ends).
     pub fn head_at(&self, x: f64, y: f64) -> usize {
         self.heads.iter().position(|h| h.contains(x, y)).unwrap_or_else(|| {
             let d = |h: &Head| {
-                let (cx, cy) = (f64::from(h.at.0) + f64::from(h.size.0) / 2.0, f64::from(h.at.1) + f64::from(h.size.1) / 2.0);
-                (cx - x).powi(2) + (cy - y).powi(2)
+                let (hx, hy) = h.held(x, y);
+                (hx - x).powi(2) + (hy - y).powi(2)
             };
             self.heads.iter().enumerate().min_by(|a, b| d(a.1).total_cmp(&d(b.1))).map_or(0, |(i, _)| i)
         })
     }
 
     /// A point kept on the heads: one off them all goes to the nearest
-    /// point of the nearest head (where heads of unlike heights leave a
-    /// gap, the pointer slides along their edge).
+    /// point of the nearest head.
     pub fn onto_heads(&self, x: f64, y: f64) -> (f64, f64) {
-        let h = &self.heads[self.head_at(x, y)];
-        let (ax, ay) = (f64::from(h.at.0), f64::from(h.at.1));
-        (x.clamp(ax, ax + f64::from(h.size.0) - 1.0), y.clamp(ay, ay + f64::from(h.size.1) - 1.0))
+        self.heads[self.head_at(x, y)].held(x, y)
+    }
+
+    /// Where a push of the pointer takes it: onto the head it reaches, or,
+    /// off them all, held on the head it is on, sliding along its edge. A
+    /// fast push may end nearer to another head than to its own.
+    pub fn pushed_to(&self, x: f64, y: f64) -> (f64, f64) {
+        // On a head, just where it is: held to its last whole pixel, a slow
+        // push (less than one at a time) would never leave it.
+        if self.heads.iter().any(|h| h.contains(x, y)) {
+            return (x, y);
+        }
+        self.heads[self.pointer_head()].held(x, y)
     }
 
     /// The head the pointer is on.
