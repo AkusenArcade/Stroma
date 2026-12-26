@@ -5,6 +5,15 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.25 — 2026-12-26
+
+- Fixed: with several monitors, the pointer pushed past an edge with no
+  monitor behind it could come back on another one: near the ends of a wide
+  monitor with others above it, down or out at the sides brought it up
+  there. It now stops at the edge and slides along it.
+- Fixed: moved very slowly, the pointer did not cross to the monitor at the
+  right or below.
+
 ## 0.1.0-beta.24 — 2026-12-26
 
 - Fixed: one of Stroma's own keys taken away on Bioma's Keybinds page (or
