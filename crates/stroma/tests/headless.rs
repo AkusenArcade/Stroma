@@ -5838,24 +5838,39 @@ fn a_shrinking_window_is_never_empty() {
 }
 
 /// See-through, a window shrinking covers as much all the way: its two
-/// pictures, one fading into the other, do not darken it.
+/// pictures, one fading into the other, do not darken it. Followed until it
+/// is there: a screenshot holds the frames up, so how far the animation has
+/// come cannot be told by the clock, and the old picture fades in the last
+/// part of the way alone.
 #[test]
 fn a_see_through_window_shrinks_at_one_opacity() {
     CONFIG.with(|c| *c.borrow_mut() = Some("[window]\nopacity-focused = 0.5\nopacity-unfocused = 0.5\n\n[background]\ncolour = \"#000000\"\n".into()));
-    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("12"))]);
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("4"))]);
     s.client(&["--colour", "c06040"]);
     s.settle();
+    // How wide the window is drawn, and its red in the middle.
+    let look = |s: &Stroma| -> (usize, u8) {
+        let shot = s.dir.join("row.png");
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let img = image::open(&shot).unwrap().to_rgb8();
+        let y = img.height() / 2;
+        ((0..img.width()).filter(|x| img.get_pixel(*x, y).0[0] > 40).count(), img.get_pixel(960, y).0[0])
+    };
+    let (half, _) = look(&s);
     s.act(Action::ToggleMaximized);
     s.settle();
-    let whole = s.pixel(960.0, 540.0);
+    let (whole, red) = look(&s);
+    assert!(whole > half + 400, "maximized: {half} to {whole}");
     s.act(Action::ToggleMaximized);
     let mut seen = Vec::new();
-    let until = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < until {
-        seen.push(s.pixel(960.0, 540.0));
+    let until = Instant::now() + Duration::from_secs(20);
+    while seen.last().is_none_or(|(wide, _)| *wide > half) {
+        assert!(Instant::now() < until, "never there, {half}: {seen:?}");
+        seen.push(look(&s));
     }
-    assert!(seen.len() > 20, "seen {} times", seen.len());
-    assert!(seen.iter().all(|p| p[0].abs_diff(whole[0]) < 8), "{whole:?} all the way: {seen:?}");
+    let fading = seen.iter().filter(|(wide, _)| *wide > half && *wide < half + (whole - half) * 15 / 100).count();
+    assert!(fading > 5, "its fade seen {fading} times: {seen:?}");
+    assert!(seen.iter().all(|(_, r)| r.abs_diff(red) < 8), "{red} all the way: {seen:?}");
 }
 
 /// Zoomed, a monitor shows the part around its pointer, larger, the pointer
