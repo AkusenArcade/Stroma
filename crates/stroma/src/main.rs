@@ -34,6 +34,7 @@ mod effects;
 mod gamma;
 mod gestures;
 mod glass;
+mod halo;
 mod heads;
 mod icc;
 mod layers;

@@ -39,6 +39,7 @@ pub const PICKABLE: &[&str] = &[
     "zoom -1",
     "toggle-zoom",
     "find-pointer",
+    "toggle-pointer-halo",
     "toggle-scratchpad",
     "send-to-scratchpad",
     "cycle-scratchpad-size",
@@ -219,6 +220,9 @@ pub enum Action {
     ToggleZoom,
     /// The pointer grown for a moment, to be seen.
     FindPointer,
+    /// The pointer lit by a disc under it, and a wave at each press, for
+    /// who watches the screen: shown, or no longer.
+    TogglePointerHalo,
     /// The scratchpad shown over the monitor the pointer is on, or hidden.
     ToggleScratchpad,
     /// The targets into the scratchpad, or out of it to the room shown.
@@ -278,6 +282,7 @@ impl Action {
             Action::ZoomTo(..) => "zoom-to",
             Action::ToggleZoom => "toggle-zoom",
             Action::FindPointer => "find-pointer",
+            Action::TogglePointerHalo => "toggle-pointer-halo",
             Action::ToggleScratchpad => "toggle-scratchpad",
             Action::CycleScratchpadSize => "cycle-scratchpad-size",
             Action::SendToScratchpad => "send-to-scratchpad",
@@ -423,6 +428,7 @@ impl FromStr for Action {
             }
             "toggle-zoom" => none(Action::ToggleZoom),
             "find-pointer" => none(Action::FindPointer),
+            "toggle-pointer-halo" => none(Action::TogglePointerHalo),
             "toggle-scratchpad" => none(Action::ToggleScratchpad),
             "cycle-scratchpad-size" => none(Action::CycleScratchpadSize),
             "send-to-scratchpad" => none(Action::SendToScratchpad),
@@ -768,6 +774,8 @@ pub enum Event {
     Picking(Option<PickAsk>),
     /// The monitors zoomed, and how far: none of them, an empty list.
     Zoom(Vec<Zoomed>),
+    /// Whether the pointer is lit ([`Action::TogglePointerHalo`]).
+    PointerHalo(bool),
     /// The configuration as last read: at the start, and again each time
     /// its files change. The shell says it (Bioma's OSD); without one that
     /// listens, Stroma's desktop notification does, for a file it could not

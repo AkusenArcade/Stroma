@@ -12,6 +12,7 @@ proposed**, the last column being when each is done.
 | Sticky keys | Modifiers pressed one after the other, not together | Stroma, before the binds (crate::access): `sticky-keys`; which are kept is in the event stream's `keyboard` | 1 | done |
 | Slow and bounce keys | A key held a moment before it counts; a tremor's second press left out | Stroma, with sticky keys: `slow-keys`, `bounce-keys`, milliseconds | 0.5 | done |
 | Colour filters | For the three kinds of colour blindness; grey; inverted | Genoma's last pass over a screen (`DrawList::recolour`), after the zoom's: `colour-filter`; no direct scanout while on, the pointer drawn with the frame; casts and screenshots as they are | 1 | done |
+| Pointer lit | A disc under the pointer and a wave at each press, for who watches the screen | Stroma (crate::halo): the action `toggle-pointer-halo`, told as `pointer-halo` | 0.1 | done |
 | Pointer found | The pointer grown while it is shaken, or a key held | Stroma (crate::found), from the theme's drawings: `find-pointer`, on unless said otherwise, and the action `find-pointer` | 0.5 | done |
 | The zoom follows the typing | The part shown goes to the text cursor, not only to the pointer | Stroma, from text-input's rectangle | 0.5 | after v1 |
 | Mouse keys | The keypad moves and presses the pointer | Stroma | 0.5 | after v1 |

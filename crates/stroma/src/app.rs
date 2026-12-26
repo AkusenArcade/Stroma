@@ -341,6 +341,8 @@ pub struct App {
     /// The shell shows the combinations pressed (crate::keys_shown), and
     /// how many have been told.
     pub(crate) show_keys: bool,
+    /// The pointer lit (crate::halo).
+    pub(crate) halo: crate::halo::Halo,
     pub(crate) combos: u64,
     /// A window's pictures followed for the shell (crate::frames_watched).
     pub(crate) frames_watched: Option<crate::frames_watched::Watched>,
@@ -615,6 +617,7 @@ impl App {
             config_read: Default::default(),
             config_files_changed: Vec::new(),
             show_keys: false,
+            halo: Default::default(),
             combos: 0,
             frames_watched: None,
             ipc_next: 0,
@@ -2209,6 +2212,7 @@ impl App {
                     self.kept_for(Pressed::Button(button));
                     self.pointer_shown(crate::keys_shown::button_name(button));
                 }
+                self.halo_button(pressed);
                 self.pointer_button(x, y, button, pressed, time);
                 if !pressed {
                     self.kept_until(Pressed::Button(button));
@@ -3312,6 +3316,7 @@ impl App {
             }
             Action::ToggleZoom => self.toggle_zoom(),
             Action::FindPointer => self.find_pointer(),
+            Action::TogglePointerHalo => self.toggle_halo(),
             Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::CycleScratchpadSize => self.cycle_scratchpad_size(),
             Action::SendToScratchpad => {
@@ -3801,6 +3806,7 @@ impl App {
         self.draw_switcher(&mut list, head);
         self.draw_own_question(&mut list, head);
         self.draw_drag_icon(&mut list, head);
+        self.draw_halo(&mut list, head);
         if cursor {
             self.draw_cursor(&mut list, head);
         }
@@ -4234,6 +4240,7 @@ impl App {
         motion.moving |= lens_moving;
         motion.moving |= self.step_zoom(now);
         motion.moving |= self.step_found(now);
+        motion.moving |= self.step_halo(now);
         motion.moving |= self.zones_settle(now);
         motion.moving |= self.step_soften(now);
         motion.moving |= self.step_switcher(now);

@@ -698,6 +698,7 @@ impl Seen {
                 Ok(Event::Config(c)) => self.config = Some(c),
                 Ok(Event::Combo(c)) => self.combos.push(c.keys),
                 Ok(Event::WindowFrames(f)) => self.frames.push(f),
+                Ok(Event::PointerHalo(_)) => {}
                 Err(_) => panic!("never {what}: rooms {:?}, windows {:?}, focus {:?}", self.rooms, self.windows, self.focus),
             }
         }
@@ -6714,6 +6715,81 @@ fn a_shaken_pointer_grows() {
     s.act(Action::FindPointer);
     std::thread::sleep(Duration::from_millis(700));
     assert!(pointer() > small * 4, "asked for");
+}
+
+/// The pointer lit: a disc in the theme's colour goes with it, a press
+/// sends a wave out, a screenshot without the pointer has them; put out,
+/// all is as it was and nothing is drawn.
+#[test]
+fn the_pointers_halo_goes_with_it() {
+    const GROUND: [u8; 3] = [0x20, 0x40, 0x60];
+    const BTN_LEFT: u32 = 272;
+    CONFIG.with(|c| *c.borrow_mut() = Some("[background]\ncolour = \"#204060\"\n".into()));
+    // What goes to the monitor, zoomed and with the pointer: looked at beside it.
+    let s = Stroma::start_with(&[("STROMA_HEADLESS_INTO", "1".as_ref())]);
+    let events = s.events();
+    let told = |on: bool| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if matches!(events.recv_timeout(Duration::from_millis(100)), Ok(Event::PointerHalo(now)) if now == on) {
+                return;
+            }
+        }
+        panic!("never told {on}");
+    };
+    told(false);
+    s.input(Input::Motion { x: 600.0, y: 500.0 });
+    s.settle();
+    assert_eq!(s.pixel(586.0, 500.0), GROUND);
+    s.act(Action::TogglePointerHalo);
+    told(true);
+    s.settle();
+    let lit = |s: &Stroma, x: f64| s.pixel(x - 14.0, 500.0) != GROUND && s.pixel(x - 28.0, 500.0) != GROUND;
+    assert!(lit(&s, 600.0), "under the pointer: {:?}", s.pixel(586.0, 500.0));
+    assert_eq!(s.pixel(660.0, 500.0), GROUND, "no further than its edge");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "still while the pointer is: {r:?}");
+    s.input(Input::Motion { x: 900.0, y: 500.0 });
+    s.settle();
+    assert!(lit(&s, 900.0), "with the pointer");
+    assert_eq!(s.pixel(586.0, 500.0), GROUND, "gone from where it was");
+    // A press: past the disc's edge something goes by.
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    let until = Instant::now() + Duration::from_secs(3);
+    let (out, mut seen) = (s.dir.join("wave.png"), false);
+    while !seen && Instant::now() < until {
+        s.ask(Request::Screenshot(out.to_string_lossy().into_owned()));
+        let img = image::open(&out).unwrap().to_rgb8();
+        seen = (938..968).any(|x| img.get_pixel(x, 500).0 != GROUND);
+    }
+    assert!(seen, "a wave");
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    s.settle();
+    assert!(lit(&s, 900.0) && s.pixel(950.0, 500.0) == GROUND, "the wave gone, the disc there");
+    // Zoomed, it is as large as the picture is, and still where the pointer is.
+    s.act(Action::ZoomTo(200, None));
+    s.settle();
+    assert!(s.pixel(855.0, 500.0) != GROUND && s.pixel(830.0, 500.0) == GROUND, "twice as large");
+    s.act(Action::ZoomTo(100, None));
+    s.settle();
+    // Locked, nothing of it.
+    let mut s = s;
+    let lock = s.client(&["--lock"]);
+    lock.wait_for("locked", Duration::from_secs(5));
+    s.settle();
+    assert_eq!(s.pixel(886.0, 500.0), s.pixel(300.0, 300.0), "only the lock");
+    s.input(Input::Motion { x: 901.0, y: 500.0 });
+    s.input(Input::Button { button: BTN_LEFT, pressed: true });
+    lock.wait_for("unlocked", Duration::from_secs(2));
+    s.input(Input::Button { button: BTN_LEFT, pressed: false });
+    s.settle();
+    assert!(lit(&s, 900.0), "back with the session");
+    s.act(Action::TogglePointerHalo);
+    told(false);
+    s.settle();
+    assert_eq!(s.pixel(886.0, 500.0), GROUND, "put out");
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
 }
 
 /// With motion reduced a window is whole as it opens, and the columns where

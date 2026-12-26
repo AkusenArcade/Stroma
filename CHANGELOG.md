@@ -5,6 +5,15 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- Added: the pointer lit for who watches the screen (a video, a call, a
+  projector): a disc in the theme's colour under it, smaller while a button
+  is held, and a wave at each press. It is in recordings, screen shares and
+  screenshots too. The action is `toggle-pointer-halo`, for a bind or
+  `stroma msg action toggle-pointer-halo`; Bioma has it in the utility
+  cell and on Super+Alt+H.
+
 ## 0.1.0-beta.25 — 2026-12-26
 
 - Fixed: with several monitors, the pointer pushed past an edge with no

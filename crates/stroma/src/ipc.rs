@@ -127,7 +127,7 @@ pub struct Subscribers {
     streams: Vec<UnixStream>,
     /// Joined since the last telling: they are told everything.
     new: Vec<UnixStream>,
-    told: [String; 9],
+    told: [String; 10],
     /// Of the streams, those the shell reads.
     shell: Vec<i32>,
 }
@@ -187,6 +187,7 @@ impl App {
             stroma_ipc::Event::Permissions(self.permissions.records()),
             stroma_ipc::Event::Picking(self.pick_record()),
             stroma_ipc::Event::Zoom(self.zoom_records()),
+            stroma_ipc::Event::PointerHalo(self.halo_shown()),
             stroma_ipc::Event::Config(self.config_read.clone()),
         ];
         let s = &mut self.subscribers;

@@ -356,10 +356,10 @@ impl App {
         // On a panel standing turned, drawn with the frame: the plane's
         // picture and place would have to be turned too. On one zoomed too:
         // it grows with what it points at, past what a plane may be; and
-        // while it is grown to be found (crate::found), or its colours are
-        // filtered with the frame's.
+        // while it is grown to be found (crate::found), or lit (crate::halo:
+        // the two move as one), or its colours are filtered with the frame's.
         let h = &self.heads[head];
-        let plain = h.transform == smithay::utils::Transform::Normal && !h.zoom.is_on() && !self.found.is_on() && self.config.config().accessibility.colour_filter == stroma_config::ColourFilter::None;
+        let plain = h.transform == smithay::utils::Transform::Normal && !h.zoom.is_on() && !self.found.is_on() && !self.halo.is_on() && self.config.config().accessibility.colour_filter == stroma_config::ColourFilter::None;
         let shape = if plain { self.cursor.on_plane(self.heads[head].scale) } else { OnPlane::Drawn };
         let names: Vec<(String, (i32, i32))> = self
             .heads
