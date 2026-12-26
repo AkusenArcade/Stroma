@@ -611,6 +611,7 @@ impl App {
         self.apply_vrr();
         self.apply_modes();
         self.apply_xwayland_scale();
+        self.casts_follow_heads();
         self.layers_dirty = true;
         self.backend.redraw();
     }

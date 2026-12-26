@@ -3735,6 +3735,67 @@ fn a_window_drawing_all_the_time_is_cast_without_black_frames() {
     assert_eq!(black, 0, "{black} of {n} frames black");
 }
 
+/// What is shared changes size while a program takes it in shared memory: a
+/// window made fullscreen and back, then a monitor whose picture is another
+/// size. Stroma goes on (a frame of the new size was copied into a buffer of
+/// the old, past its end, and the session went down with it), and the
+/// program is given the new size. Needs PipeWire.
+#[test]
+fn what_is_cast_may_change_size() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let bus = Bus::start();
+    let address = std::ffi::OsString::from(&bus.address);
+    let env: [(&str, &std::ffi::OsStr); 4] =
+        [("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime), ("STROMA_HEADLESS_INTO", "1".as_ref())];
+    let mut s = Stroma::start_full(&env, "--headless");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.log().contains("portal backend") {
+        assert!(Instant::now() < until, "the portal not served:\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.client(&["--colour", "c06040", "--animate", "60", "--app-id", "cast.sized"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let out = s.dir.join("consumed.txt");
+    let take = |node: u32, way: &[&str]| {
+        let file = std::fs::File::create(&out).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "99999"]).args(way).stdout(file).spawn().expect("the consumer")
+    };
+    let formats = || std::fs::read_to_string(&out).unwrap().lines().filter(|l| l.starts_with("format ")).map(str::to_owned).collect::<Vec<_>>();
+    for (n, way) in [&[][..], &["--dmabuf"][..]].into_iter().enumerate() {
+        let node = cast(&bus.address, &format!("/org/freedesktop/portal/desktop/session/1_1/w{n}"), 2, Some("window:cast.sized"));
+        let mut consumer = take(node, way);
+        std::thread::sleep(Duration::from_millis(700));
+        for _ in 0..6 {
+            s.act(Action::ToggleFullscreen);
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(s.child.try_wait().unwrap().is_none(), "Stroma ended {way:?}:\n{}", s.log());
+        }
+        let told = formats();
+        let _ = consumer.kill();
+        let _ = consumer.wait();
+        assert!(told.iter().any(|f| f.starts_with("format 1920 1080")), "never told of the window whole {way:?}: {told:?}");
+        assert!(!told.last().unwrap().starts_with("format 1920 1080"), "not told of the window back {way:?}: {told:?}");
+    }
+    let node = cast(&bus.address, "/org/freedesktop/portal/desktop/session/1_1/m", 1, Some("monitor:STROMA-1"));
+    let mut consumer = take(node, &[]);
+    std::thread::sleep(Duration::from_millis(700));
+    for (turn, size) in [("90", "format 1080 1920"), ("normal", "format 1920 1080"), ("270", "format 1080 1920")] {
+        std::fs::write(s.dir.join("config.toml"), format!("[[monitor]]\nname = \"STROMA-1\"\ntransform = \"{turn}\"\n")).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !formats().last().is_some_and(|f| f.starts_with(size)) {
+            assert!(s.child.try_wait().unwrap().is_none(), "Stroma ended:\n{}", s.log());
+            assert!(Instant::now() < until, "the monitor at {turn}: {:?}\n{}", formats(), s.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = consumer.kill();
+    let _ = consumer.wait();
+}
+
 /// A monitor cast four times at once (OBS with it in several scenes) is
 /// drawn once, for the screen: every cast's frame is copied from it. Each
 /// takes the pace it asked on a faster screen (60 of 165, where counting

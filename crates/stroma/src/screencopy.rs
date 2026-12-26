@@ -177,6 +177,10 @@ impl App {
     fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
         let head = head.min(self.heads.len() - 1);
         let (w, h) = self.heads[head].mode;
+        // Asked before the screen changed its mode: it may lie outside it.
+        if rect[0] + rect[2] > w || rect[1] + rect[3] > h {
+            return Err(format!("{rect:?} of a screen now {w}×{h}"));
+        }
         let list = self.screen_now(head, cursor);
         let rgba = self.renderer.snapshot(w, h, list)?;
         with_buffer_contents_mut(buffer, |ptr, len, b| {

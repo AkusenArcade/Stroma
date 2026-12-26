@@ -83,7 +83,7 @@ pub enum Event {
     /// A frame drawn on the render thread: queued once the GPU has done
     /// (`fence`), or copied first (shared memory). `copied`: from a frame
     /// drawn for somebody else, not drawn for it.
-    Drawn { cast: u64, buffer: usize, fence: Option<OwnedFd>, copied: bool },
+    Drawn { cast: u64, key: u64, fence: Option<OwnedFd>, copied: bool },
 }
 
 /// PipeWire, connected once the first cast starts, its loop run inside
@@ -138,6 +138,9 @@ enum Way {
 struct Buf {
     gbm: GbmBuffer,
     key: u64,
+    /// Its own size: the stream's when it was made, which the source may
+    /// have left since.
+    size: (u32, u32),
     /// Kept by the renderer: done by Stroma's loop, at its first frame.
     kept: bool,
     /// The DMA-BUF handed to PipeWire, held open as long as the buffer.
@@ -160,7 +163,11 @@ impl Drop for Shm {
 
 /// What the PipeWire callbacks share with the cast.
 struct Inner {
+    /// The source's size, offered to the consumer.
     size: (u32, u32),
+    /// The size the consumer took last: its buffers'. Until it is the
+    /// source's no frame is drawn.
+    agreed: (u32, u32),
     way: Option<Way>,
     streaming: bool,
     node: Option<u32>,
@@ -329,6 +336,7 @@ impl Cast {
         let stream = StreamRc::new(pw.core.clone(), "stroma-cast", props).map_err(|e| format!("a stream: {e}"))?;
         let inner = Rc::new(RefCell::new(Inner {
             size,
+            agreed: size,
             way: None,
             streaming: false,
             node: None,
@@ -392,7 +400,8 @@ impl Cast {
                     inner.way = Some(way);
                     let size = (format.size().width, format.size().height);
                     log::info!("cast {id}: {}×{} as {way:?}, at most {}/{} a second", size.0, size.1, max.num, max.denom);
-                    let params = buffer_params(way, inner.size, meta_cursor);
+                    inner.agreed = size;
+                    let params = buffer_params(way, size, meta_cursor);
                     let mut params = pods(&params);
                     if let Err(e) = stream.update_params(&mut params) {
                         log::warn!("cast {id}: buffers not asked: {e}");
@@ -404,7 +413,7 @@ impl Cast {
                 let events = events.clone();
                 move |_, (), buffer| {
                     let mut inner = inner.borrow_mut();
-                    let (Some(way), size) = (inner.way, inner.size) else { return };
+                    let (Some(way), size) = (inner.way, inner.agreed) else { return };
                     let made = (|| -> Result<Buf, String> {
                         let gbm = inner.allocator.create_buffer(size.0, size.1, Fourcc::Xrgb8888, &[Modifier::Linear]).map_err(|e| e.to_string())?;
                         let dmabuf = gbm.export().map_err(|e| e.to_string())?;
@@ -428,7 +437,7 @@ impl Cast {
                                     chunk.offset = 0;
                                     chunk.stride = stride as i32;
                                     chunk.size = 0;
-                                    Ok(Buf { gbm, key, kept: false, _dmabuf: Some(dmabuf), shm: None })
+                                    Ok(Buf { gbm, key, size, kept: false, _dmabuf: Some(dmabuf), shm: None })
                                 }
                                 Way::Shm => {
                                     let len = (size.0 * 4 * size.1) as usize;
@@ -447,7 +456,7 @@ impl Cast {
                                     chunk.offset = 0;
                                     chunk.stride = (size.0 * 4) as i32;
                                     chunk.size = 0;
-                                    Ok(Buf { gbm, key, kept: false, _dmabuf: None, shm: Some(Shm { _fd: fd, map: map.cast(), len }) })
+                                    Ok(Buf { gbm, key, size, kept: false, _dmabuf: None, shm: Some(Shm { _fd: fd, map: map.cast(), len }) })
                                 }
                             }
                         }
@@ -489,10 +498,11 @@ impl Cast {
         self.inner.borrow().size
     }
 
-    /// Whether its consumer takes frames now.
+    /// Whether its consumer takes frames now: not while it has yet to take
+    /// the size its source has become.
     pub fn streaming(&self) -> bool {
         let inner = self.inner.borrow();
-        inner.streaming && inner.way.is_some()
+        inner.streaming && inner.way.is_some() && inner.agreed == inner.size
     }
 
     /// Whether a frame may be drawn now: streaming, a buffer to spare, and
@@ -557,13 +567,12 @@ impl Cast {
         }
         let (key, way) = (b.key, inner.way);
         let (cast, events) = (self.id, events.clone());
-        let at = buffer as usize;
         renderer.copy_kept(key, from, list, way == Some(Way::Dmabuf), move |r| {
             let (fence, copied) = r.unwrap_or_else(|e| {
                 log::warn!("cast {cast}: {e}");
                 (None, false)
             });
-            let _ = events.send(Event::Drawn { cast, buffer: at, fence, copied });
+            let _ = events.send(Event::Drawn { cast, key, fence, copied });
         });
         self.due = Some(next_due(self.due, now, inner.interval));
         drop(inner);
@@ -573,13 +582,16 @@ impl Cast {
     }
 
     /// A frame drawn: copied if it goes by shared memory, stamped and
-    /// handed over. A buffer the stream has dropped meanwhile is not.
-    pub fn hand_over(&mut self, buffer: usize) {
+    /// handed over. A buffer the stream has dropped meanwhile is not: known
+    /// by its key, as the stream uses the same places again for its next
+    /// buffers.
+    pub fn hand_over(&mut self, key: u64) {
         self.in_flight = self.in_flight.saturating_sub(1);
         let mut inner = self.inner.borrow_mut();
-        let size = inner.size;
-        let Some(b) = inner.buffers.get_mut(&buffer) else { return };
-        let ptr = buffer as *mut pw_buffer;
+        let Some((buffer, b)) = inner.buffers.iter_mut().find(|(_, b)| b.key == key) else { return };
+        // The source may have another size since it was drawn.
+        let size = b.size;
+        let ptr = *buffer as *mut pw_buffer;
         // SAFETY: a buffer of this stream's, still held (it is in
         // `buffers`), dequeued by `draw`.
         unsafe {
@@ -652,7 +664,8 @@ impl Cast {
         }
     }
 
-    /// The source's size changed (a window resized): the stream offered
+    /// The source's size changed (a window resized, a monitor's mode or
+    /// transform): the stream offered
     /// the new one, its buffers made again once the consumer takes it.
     pub fn resize(&mut self, size: (u32, u32), max_hz: u32) {
         if self.inner.borrow().size == size {
@@ -668,9 +681,9 @@ impl Cast {
 }
 
 /// Waits for a frame's fence, then hands it over.
-pub fn after_fence(handle: &LoopHandle<'static, App>, fence: OwnedFd, cast: u64, buffer: usize) {
+pub fn after_fence(handle: &LoopHandle<'static, App>, fence: OwnedFd, cast: u64, key: u64) {
     let r = handle.insert_source(Generic::new(fence, Interest::READ, Mode::OneShot), move |_, _, app: &mut App| {
-        app.cast_handed(cast, buffer);
+        app.cast_handed(cast, key);
         Ok(PostAction::Remove)
     });
     if let Err(e) = r {

@@ -294,6 +294,36 @@ impl App {
         Some((((f64::from(gw) * k).round() as u32).max(1), ((f64::from(gh) * k).round() as u32).max(1)))
     }
 
+    /// The size of what a cast shows, as it now is; none, gone.
+    fn cast_size(&self, source: &Source) -> Option<(u32, u32)> {
+        match source {
+            Source::Monitor(name) => self.heads.iter().find(|h| &h.name == name).map(|h| h.pixels()),
+            Source::Room(room) => self.space.monitor_of_room(*room).and_then(|m| self.head_of_monitor(m)).map(|i| self.heads[i].pixels()),
+            Source::Window(id) => self.window_cast_size(*id),
+        }
+    }
+
+    /// A cast whose source has another size offers it to its program.
+    /// Whether it did: it has no frame to draw until the program takes it.
+    fn cast_resized(&mut self, i: usize) -> bool {
+        let Some(size) = self.cast_size(&self.casting.casts[i].source) else { return false };
+        if size == self.casting.casts[i].size() {
+            return false;
+        }
+        let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
+        log::info!("cast {}: now {}×{}", self.casting.casts[i].id, size.0, size.1);
+        self.casting.casts[i].resize(size, fastest);
+        true
+    }
+
+    /// The heads changed: the casts of a monitor or a room follow the size
+    /// theirs has now.
+    pub(crate) fn casts_follow_heads(&mut self) {
+        for i in 0..self.casting.casts.len() {
+            self.cast_resized(i);
+        }
+    }
+
     pub fn cast_event(&mut self, e: Event) {
         match e {
             Event::Node { cast, node } => {
@@ -314,21 +344,21 @@ impl App {
                 self.cast_windows(Instant::now());
             }
             Event::Stop { cast } => self.stop_casts(|c| c.id == cast, true),
-            Event::Drawn { cast, buffer, fence, copied } => {
+            Event::Drawn { cast, key, fence, copied } => {
                 if copied && let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
                     c.copied += 1;
                 }
                 match fence {
-                    Some(fence) => crate::cast::after_fence(&self.server.events, fence, cast, buffer),
-                    None => self.cast_handed(cast, buffer),
+                    Some(fence) => crate::cast::after_fence(&self.server.events, fence, cast, key),
+                    None => self.cast_handed(cast, key),
                 }
             }
         }
     }
 
-    pub fn cast_handed(&mut self, cast: u64, buffer: usize) {
+    pub fn cast_handed(&mut self, cast: u64, key: u64) {
         if let Some(c) = self.casting.casts.iter_mut().find(|c| c.id == cast) {
-            c.hand_over(buffer);
+            c.hand_over(key);
         }
     }
 
@@ -548,12 +578,14 @@ impl App {
     }
 
     /// The window casts with a new picture sent, as their pace allows; a
-    /// resized window's stream offered its new size first.
+    /// resized one's stream offered its new size first.
     fn cast_windows(&mut self, now: Instant) {
         // Those fed in this pass: another of the same source copies them.
         let mut fed: Vec<(Source, u32)> = Vec::new();
-        let fastest = self.heads.iter().map(|h| (h.refresh.max(1000) as u32).div_ceil(1000)).max().unwrap_or(60);
         for i in 0..self.casting.casts.len() {
+            if !matches!(self.casting.casts[i].source, Source::Monitor(_)) && self.cast_resized(i) {
+                continue;
+            }
             if let Source::Room(room) = self.casting.casts[i].source {
                 if !self.casting.casts[i].dirty || !self.casting.casts[i].wants_frame(now) {
                     continue;
@@ -568,12 +600,6 @@ impl App {
                 continue;
             }
             let Source::Window(id) = self.casting.casts[i].source else { continue };
-            if let Some(size) = self.window_cast_size(id)
-                && size != self.casting.casts[i].size()
-            {
-                self.casting.casts[i].resize(size, fastest);
-                continue;
-            }
             if !self.casting.casts[i].dirty || !self.casting.casts[i].wants_frame(now) {
                 continue;
             }
