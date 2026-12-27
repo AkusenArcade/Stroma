@@ -5,6 +5,18 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.28 — 2026-12-27
+
+- Added: while Steam streams to another device (Steam Link, a Steam Deck),
+  the monitor it sends takes that device's resolution, so an ultrawide no
+  longer arrives as a strip between two black bands. The panel keeps its
+  mode and shows the picture whole in the middle; when the stream ends the
+  monitor has its own size back. Steam's windows and its games come to that
+  monitor. A device that does not say its resolution is taken as 16:9. On
+  by default: `match-client = false` under `[streaming]` turns it off, and
+  `size = [1280, 800]` there sets a size of your own.
+- `stroma msg` tells a monitor's size while it is streamed (`streamed`).
+
 ## 0.1.0-beta.27 — 2026-12-27
 
 - Fixed: a window shared with a program (a stream, a call, a recording)
