@@ -1604,6 +1604,9 @@ impl App {
         let h = &self.heads[self.touch_head()];
         let (w, ht) = (f64::from(h.size.0), f64::from(h.size.1));
         let (u, v) = crate::heads::upright_point(h.turn(), (x / 65536.0, y / 65536.0));
+        if h.matched.is_some() {
+            return crate::mirror::on_fitted(h, crate::heads::turned(h.mode, h.transform), (u, v));
+        }
         (f64::from(h.at.0) + u * w, f64::from(h.at.1) + v * ht)
     }
 

@@ -55,12 +55,12 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
                 // The panel's buffer, as it stands: a client turns it by
                 // the output's transform (grim does).
-                let (w, h) = app.heads[head].mode;
+                let (w, h) = app.heads[head].told_mode();
                 (frame, [0, 0, w, h], overlay_cursor != 0, head, true)
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, x, y, width, height, overlay_cursor, output } => {
                 let head = app.head_of_wl_output(&output).unwrap_or(0);
-                let (w, h) = app.heads[head].mode;
+                let (w, h) = app.heads[head].told_mode();
                 // Asked in logical units, copied in the panel's pixels:
                 // scaled, then turned as the panel stands.
                 let s = app.heads[head].scale;
@@ -141,7 +141,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
 }
 
 impl App {
-    /// The screen as it stands now, to be drawn at the panel's size.
+    /// The screen as it stands now, to be drawn at the size programs are told.
     fn screen_now(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         self.lay_out_windows();
         self.scene.begin_parts();
@@ -155,7 +155,7 @@ impl App {
     /// waited for: the client reads it once told the frame is ready.
     fn draw_screen_into(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], whole: bool, cursor: bool) -> Result<(), String> {
         let head = head.min(self.heads.len() - 1);
-        let (w, h) = self.heads[head].mode;
+        let (w, h) = self.heads[head].told_mode();
         let d = get_dmabuf(buffer).map_err(|_| "not a dmabuf")?;
         if !whole {
             return Err("a dmabuf for a part of the screen, offered shared memory only".into());
@@ -176,7 +176,7 @@ impl App {
     /// XRGB (BGRX bytes).
     fn copy_screen(&mut self, buffer: &WlBuffer, head: usize, rect: [u32; 4], cursor: bool) -> Result<(), String> {
         let head = head.min(self.heads.len() - 1);
-        let (w, h) = self.heads[head].mode;
+        let (w, h) = self.heads[head].told_mode();
         // Asked before the screen changed its mode: it may lie outside it.
         if rect[0] + rect[2] > w || rect[1] + rect[3] > h {
             return Err(format!("{rect:?} of a screen now {w}×{h}"));

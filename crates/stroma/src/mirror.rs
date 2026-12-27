@@ -249,7 +249,7 @@ impl App {
 
     /// The frame of `head` as a mirror of `size` pixels (upright) shows it,
     /// the pointer in it: on the other monitor it may be on a plane.
-    fn mirrored(&mut self, head: usize, size: (u32, u32)) -> DrawList {
+    pub(crate) fn mirrored(&mut self, head: usize, size: (u32, u32)) -> DrawList {
         let (w, h) = (f64::from(size.0), f64::from(size.1));
         let of = self.heads[head].pixels();
         let (at, times) = fitted(of, size);
@@ -379,13 +379,19 @@ impl App {
         let transform = transform_of(self.config.config(), name);
         let size = turned(m.spec.size, transform);
         let (u, v) = upright_point(turn_of(transform), at);
-        let ([x, y], times) = fitted(h.pixels(), size);
-        let on = |p: f64, whole: u32, from: f64, of: u32| ((p * f64::from(whole) - from) / (f64::from(of) * times)).clamp(0.0, 1.0);
-        let (u, v) = (on(u, size.0, x, h.pixels().0), on(v, size.1, y, h.pixels().1));
-        // Inside, at the far edges too: past them is another monitor.
-        let inside = |v: f64, of: u32| (v * f64::from(of)).min(f64::from(of) - 1.0 / 64.0);
-        Some((f64::from(h.at.0) + inside(u, h.size.0), f64::from(h.at.1) + inside(v, h.size.1)))
+        Some(on_fitted(h, size, (u, v)))
     }
+}
+
+/// A point of a panel of `size` pixels (upright, fractions of it) in the
+/// layout, on what is seen of a head there: whole, in the middle.
+pub(crate) fn on_fitted(h: &crate::heads::Head, size: (u32, u32), (u, v): (f64, f64)) -> (f64, f64) {
+    let ([x, y], times) = fitted(h.pixels(), size);
+    let on = |p: f64, whole: u32, from: f64, of: u32| ((p * f64::from(whole) - from) / (f64::from(of) * times)).clamp(0.0, 1.0);
+    let (u, v) = (on(u, size.0, x, h.pixels().0), on(v, size.1, y, h.pixels().1));
+    // Inside, at the far edges too: past them is another monitor.
+    let inside = |v: f64, of: u32| (v * f64::from(of)).min(f64::from(of) - 1.0 / 64.0);
+    (f64::from(h.at.0) + inside(u, h.size.0), f64::from(h.at.1) + inside(v, h.size.1))
 }
 
 #[cfg(test)]

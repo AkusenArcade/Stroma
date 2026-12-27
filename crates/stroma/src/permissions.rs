@@ -163,16 +163,22 @@ pub fn under_shell(pid: i32, named: &[String]) -> bool {
         if named.iter().any(|n| n == &runs || n == file || Some(n.as_str()) == called) {
             return true;
         }
-        let Some(parent) = std::fs::read_to_string(format!("/proc/{p}/stat")).ok().and_then(|s| {
-            // `pid (comm) state ppid …`, the name possibly holding spaces.
-            let after = s.rsplit_once(')')?.1;
-            after.split_whitespace().nth(1)?.parse::<i32>().ok()
-        }) else {
-            return false;
-        };
+        let Some(parent) = parent(p) else { return false };
         p = parent;
     }
     false
+}
+
+/// The process that started this one, while it lives.
+fn parent(pid: i32) -> Option<i32> {
+    // `pid (comm) state ppid …`, the name possibly holding spaces.
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Whether a process is `of`, or was started by it, however far down.
+pub fn comes_from(pid: i32, of: i32) -> bool {
+    std::iter::successors(Some(pid), |p| parent(*p)).take(64).take_while(|p| *p > 1).any(|p| p == of)
 }
 
 /// Whether a process runs in a sandbox of its own (Flatpak, Snap, bwrap,

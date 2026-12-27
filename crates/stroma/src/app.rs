@@ -213,6 +213,7 @@ pub struct App {
     pub layers_dirty: bool,
     /// The monitors that show another's picture (crate::mirror).
     pub mirrors: crate::mirror::Mirrors,
+    pub streaming: crate::streaming::Streaming,
     /// Heads where something they show changed since their last frame:
     /// what a head showing a fullscreen window is redrawn for, so it flips
     /// at the pace of what it shows (variable refresh follows the game),
@@ -646,6 +647,7 @@ impl App {
             resizing: None,
             casting: Default::default(),
             mirrors: Default::default(),
+            streaming: Default::default(),
             portal: None,
             xwm: None,
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<App>(&server_handle),
@@ -833,6 +835,7 @@ impl App {
         }
         self.presets_changed(&presets);
         self.apply_scales();
+        self.apply_streaming();
         if self.place_heads() {
             // Arranges and applies the refresh too.
             self.heads_changed();
@@ -1242,6 +1245,7 @@ impl App {
         self.note_parent(id);
         self.order();
         self.arrange();
+        self.join_stream(id);
     }
 
     /// The scratchpad shown, when the program of a new window is at work in
@@ -1262,7 +1266,7 @@ impl App {
 
     /// The process a window is of: an X11 one says, its client being
     /// Xwayland.
-    fn pid_of(&self, id: WindowId) -> Option<i32> {
+    pub(crate) fn pid_of(&self, id: WindowId) -> Option<i32> {
         let t = &self.windows.get(&id)?.toplevel;
         if let Some(x) = t.x11() {
             return x.pid().map(|p| p as i32);
@@ -1522,6 +1526,9 @@ impl App {
         self.apply_vrr();
         self.layers_dirty = true;
         self.backend.redraw();
+        if on {
+            self.join_stream(id);
+        }
     }
 
     /// The fullscreen window a head shows (in the room it shows), if any:
@@ -1766,7 +1773,7 @@ impl App {
     }
 
     /// The scene's order: the windows, oldest first.
-    fn order(&mut self) {
+    pub(crate) fn order(&mut self) {
         let root = self.scene.root();
         let floating: Vec<WindowId> = self.space.arrange().into_iter().filter(|p| p.floating).map(|p| p.window).collect();
         self.shade_floating(&floating);
@@ -3568,6 +3575,7 @@ impl App {
                         icc: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| Some(h.icc.read.as_ref()?.as_ref().ok()?.name.clone())),
                         icc_error: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| h.icc.read.as_ref()?.as_ref().err().cloned()),
                         mirrored_on: self.mirrored_on(&m.name),
+                        streamed: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| h.matched).map(|(w, h)| [w, h]),
                         scanout: self.heads.iter().position(|h| h.monitor == m.id).filter(|i| self.fullscreen_on(*i)).and_then(|i| self.heads[i].scanout.clone()),
                     })
                     .collect(),
@@ -4076,9 +4084,21 @@ impl App {
         // draws its frames (Genoma's `draw_into` on a GBM buffer), so a
         // picture of what the monitor was sent can be set beside what it
         // shows.
+        // STROMA_SHOT_PANEL: the panel's own frame, black around a picture
+        // sized for a stream.
+        let (w, h, list) = match self.heads[head].matched.filter(|_| std::env::var_os("STROMA_SHOT_PANEL").is_some()) {
+            Some(_) => {
+                let (w, h) = crate::heads::turned(self.heads[head].mode, self.heads[head].transform);
+                self.scene.begin_parts();
+                let list = self.mirrored(head, (w, h));
+                self.scene.end_parts();
+                (w, h, list)
+            }
+            None => (w, h, list),
+        };
         // The terminal's last frame is the panel's, turned as it stands:
         // a screenshot is upright, so one of a turned panel is drawn anew.
-        let upright = self.heads[head].turn() == 0;
+        let upright = self.heads[head].turn() == 0 && self.heads[head].matched.is_none();
         let rgba = if let Some(f) = self.heads[head].into.as_mut().filter(|_| upright).and_then(|i| i.last_frame()) {
             f
         } else if std::env::var_os("STROMA_SHOT_INTO").is_some() || matches!(self.backend, Backend::Tty(_)) {
@@ -4111,7 +4131,15 @@ impl App {
         // Cast: the pointer over the frame rather than in it, so the casts
         // copy it whether they show the pointer or not.
         let over = cursor && self.is_cast(head);
-        let list = if over { self.seen_under_pointer(head) } else { self.seen(head, cursor) };
+        // Streamed to a device of another size: whole in the middle of the
+        // panel (crate::streaming). Its casts have that size, so they draw
+        // their own rather than copy this.
+        let matched = self.heads[head].matched.map(|_| crate::heads::turned(self.heads[head].mode, self.heads[head].transform));
+        let list = match matched {
+            Some(panel) => self.mirrored(head, panel),
+            None if over => self.seen_under_pointer(head),
+            None => self.seen(head, cursor),
+        };
         let pace = &mut self.heads[head].pace;
         pace.compose = pace.compose.max(started.elapsed());
         // Onto the panel as it stands: composed upright, turned there.
@@ -4119,10 +4147,13 @@ impl App {
         list.turn = self.heads[head].turn();
         list.recolour = crate::access::recolour(self.config.config().accessibility.colour_filter);
         // A fullscreen window alone on it: its buffer shown straight.
-        if self.scan_out(head, &list) {
+        if matched.is_some() {
+            self.heads[head].scanout = Some("sized for a stream".into());
+            self.forget_popup_places_of(head);
+        } else if self.scan_out(head, &list) {
             return None;
         }
-        let shown = |owner: u32| Some(crate::casting::Shown { owner, pointer: cursor && !over });
+        let shown = |owner: u32| matched.is_none().then_some(crate::casting::Shown { owner, pointer: cursor && !over });
         let (w, h) = self.heads[head].mode;
         let target = self.heads[head].target;
         let told = self.rendered_tx.clone();

@@ -28,7 +28,9 @@ several, HDR included; expect rough edges, and report them.
   or by themselves for the programs you name; **undo and redo** of layout changes.
 - **Games**: pointer lock and confine, a key that always frees the pointer,
   fullscreen at the right mode, variable refresh, direct scanout; Xwayland
-  built in and started at the first X11 client.
+  built in and started at the first X11 client. While Steam streams to
+  another device (Steam Link, a Steam Deck), the monitor it sends takes
+  that device's resolution, so an ultrawide does not arrive as a strip.
 - **HDR and colour**: HDR10 output, colour management for clients,
   per-monitor SDR brightness.
 - **Capture**: its own portal backend for screen casts (monitors, windows,

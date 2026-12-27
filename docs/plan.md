@@ -1324,6 +1324,20 @@ Leads already known:
   and the panel's time are not in it; controllers are never seen). The
   shell's alone: what is told follows its input.
 
+### Added 2026-12-27
+
+- **A streamed monitor at its device's size** (user report 2026-12-26: an
+  ultrawide streamed to a Steam Deck; Akusen, 2026-12-27: automatic, on by
+  default, a switch in Bioma's STROMA settings). `[streaming] match-client`:
+  while Steam streams, the monitor's picture is composed at the device's
+  size, for windows, X11's screen and the cast alike, and drawn in the
+  middle of the panel as a mirror is (crate::streaming). No mode is
+  switched: a panel seldom has 1280x800, and a switch blacks it out. Begin,
+  end and size are read from Steam's `streaming_log.txt` (crate::steam):
+  its cast closes as soon as a game runs, so it cannot tell the end. A
+  device that says no size is taken as 16:9; `size = [w, h]` overrides
+  both. Windows of Steam's and of its games come to that monitor.
+
 ## Later, or maybe
 
 - Activity memory: things used together drawn near; "as yesterday at 18"

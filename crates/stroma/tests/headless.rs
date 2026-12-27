@@ -1646,6 +1646,191 @@ fn a_monitor_mirrors_another() {
     assert!(s.monitors()[0].mirrored_on.is_empty());
 }
 
+/// A Steam installation's streaming log, written as Steam writes it.
+struct SteamLog {
+    data: PathBuf,
+}
+
+impl SteamLog {
+    fn new() -> SteamLog {
+        let data = std::env::temp_dir().join(format!("stroma-steam-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(data.join("Steam/logs")).unwrap();
+        let log = SteamLog { data };
+        // A stream of another day, never ended.
+        std::fs::write(log.file(), "").unwrap();
+        log.write(&["Streaming started to Old at 0.0.0.0:0, audio channels = 2", "Client resolution: 640x480, maximum capture: 640x480 60.00 FPS"]);
+        log
+    }
+
+    fn file(&self) -> PathBuf {
+        self.data.join("Steam/logs/streaming_log.txt")
+    }
+
+    fn write(&self, lines: &[&str]) {
+        let mut f = std::fs::OpenOptions::new().append(true).open(self.file()).unwrap();
+        for l in lines {
+            writeln!(f, "[2026-12-27 00:56:23][44824.799858] {l}").unwrap();
+        }
+    }
+
+    fn begin(&self, size: &str) {
+        self.write(&["Streaming started to Deck at 0.0.0.0:0, audio channels = 2, MTU = 1200", &format!("Client resolution: {size}, maximum capture: 1920x960 60.00 FPS"), "PipeWire: Initializing streaming"]);
+    }
+
+    fn end(&self) {
+        self.write(&["Encoding complete", "PipeWire: Deinitializing streaming"]);
+    }
+}
+
+impl Drop for SteamLog {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+/// Steam streaming an ultrawide to a Steam Deck (user report, 2026-12-26):
+/// the monitor's picture has the Deck's size, whole in the middle of the
+/// panel, Steam's windows on it, the other monitor still beside it; and all
+/// is as before when the stream ends, when Steam dies, or when the config
+/// says not to.
+#[test]
+fn a_monitor_streamed_by_steam_has_its_devices_size() {
+    const ORANGE: [u8; 3] = [0xc0, 0x60, 0x40];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let steam = SteamLog::new();
+    let data = std::ffi::OsString::from(&steam.data);
+    let mut s = Stroma::start_full(&[("XDG_DATA_HOME", &data), ("STROMA_SHOT_PANEL", "1".as_ref())], "--headless=1720x720+1280x720");
+    let look = |s: &Stroma| s.monitors().iter().map(|m| (m.size, m.position, m.streamed)).collect::<Vec<_>>();
+    let own = vec![([1720.0, 720.0], [0.0, 0.0], None), ([1280.0, 720.0], [1720.0, 0.0], None)];
+    let deck = vec![([1280.0, 800.0], [0.0, 0.0], Some([1280, 800])), ([1280.0, 720.0], [1280.0, 0.0], None)];
+    assert_eq!(look(&s), own, "an old stream is none");
+    let size_of = |s: &Stroma, id: u64| s.windows().into_iter().find(|w| w.id == id).map(|w| [w.place[2], w.place[3]]).unwrap();
+
+    // Big Picture on the wide one; a game opens on the other, where the
+    // pointer is: it comes over.
+    s.input(Input::Motion { x: 100.0, y: 100.0 });
+    s.client(&["--fullscreen", "--colour", "c06040", "--app-id", "steam"]);
+    s.settle();
+    let big = s.focused().unwrap();
+    s.input(Input::Motion { x: 2300.0, y: 100.0 });
+    steam.begin("1280x800");
+    until("the Deck's size", || look(&s) == deck);
+    s.settle();
+    assert_eq!(size_of(&s, big), [1280.0, 800.0]);
+    // 1280x800 on 720 high: 1152 across, 284 of black on either side.
+    for (x, colour) in [(5.0, BLACK), (280.0, BLACK), (288.0, ORANGE), (860.0, ORANGE), (1432.0, ORANGE), (1440.0, BLACK), (1715.0, BLACK)] {
+        assert_eq!(s.pixel_of("STROMA-1", x, 360.0), colour, "at {x}");
+    }
+    s.input(Input::Motion { x: 1500.0, y: 100.0 });
+    s.client(&["--fullscreen", "--colour", "4060c0", "--app-id", "steam_app_4115450"]);
+    until("the game", || s.windows().len() == 2);
+    s.settle();
+    let game = s.focused().unwrap();
+    assert_eq!((s.monitor_of(game).as_str(), size_of(&s, game)), ("STROMA-1", [1280.0, 800.0]));
+    // What is no game of Steam's stays where it opened.
+    s.input(Input::Motion { x: 1500.0, y: 100.0 });
+    s.client(&["--fullscreen", "--app-id", "other"]);
+    s.settle();
+    assert_eq!(s.monitor_of(s.focused().unwrap()), "STROMA-2");
+
+    // Off in the config, and on, with a size of its own.
+    let config = |toml: &str| std::fs::write(s.dir.join("config.toml"), toml).unwrap();
+    config("[streaming]\nmatch-client = false\n");
+    until("off", || look(&s) == own);
+    config("[streaming]\nsize = [1024, 768]\n");
+    until("the config's size", || s.monitors()[0].streamed == Some([1024, 768]));
+    config("");
+    until("the Deck's again", || look(&s) == deck);
+    steam.end();
+    until("its own again", || look(&s) == own);
+    s.settle();
+    assert_eq!(size_of(&s, game), [1720.0, 720.0]);
+
+    // A device that says no size: 16:9.
+    steam.write(&["Streaming started to PC at 0.0.0.0:0", "PipeWire: Initializing streaming"]);
+    until("16:9", || look(&s) == [([1280.0, 720.0], [0.0, 0.0], Some([1280, 720])), ([1280.0, 720.0], [1280.0, 0.0], None)]);
+    steam.end();
+    until("its own after 16:9", || look(&s) == own);
+
+    // Steam dies in the middle.
+    let mut dying = Command::new("sh").args(["-c", "exec 3>>\"$0\"; read x"]).arg(steam.file()).stdin(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    steam.begin("1280x800");
+    until("a stream again", || look(&s) == deck);
+    dying.kill().unwrap();
+    dying.wait().unwrap();
+    until("over with Steam", || look(&s) == own);
+
+    // Started again, Steam has a new log.
+    std::fs::rename(steam.file(), steam.data.join("Steam/logs/streaming_log.previous.txt")).unwrap();
+    std::fs::write(steam.file(), "").unwrap();
+    steam.begin("1280x800");
+    until("read in the new log", || look(&s) == deck);
+}
+
+/// Steam's cast says which monitor is streamed, and has the device's size
+/// from its first frame; it closes when a game runs, and the monitor keeps
+/// that size until the stream ends. The cast Steam opens as it starts, with
+/// no stream, changes nothing. Needs PipeWire.
+#[test]
+fn steams_cast_says_the_monitor_streamed() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    if !Path::new(&runtime).join("pipewire-0").exists() {
+        eprintln!("no PipeWire: skipped");
+        return;
+    }
+    let steam = SteamLog::new();
+    let bus = Bus::start();
+    let (address, data) = (std::ffi::OsString::from(&bus.address), std::ffi::OsString::from(&steam.data));
+    let env: [(&str, &std::ffi::OsStr); 5] =
+        [("DBUS_SESSION_BUS_ADDRESS", &address), ("STROMA_PORTAL", "1".as_ref()), ("PIPEWIRE_RUNTIME_DIR", &runtime), ("STROMA_HEADLESS_INTO", "1".as_ref()), ("XDG_DATA_HOME", &data)];
+    let mut s = Stroma::start_full(&env, "--headless=1280x720+1720x720");
+    until("the portal", || s.log().contains("portal backend"));
+    s.client(&["--colour", "c06040", "--animate", "60"]);
+    let streamed = |s: &Stroma| s.monitors().iter().map(|m| m.streamed).collect::<Vec<_>>();
+    let out = s.dir.join("consumed.txt");
+    let consumer = |node: u32| {
+        let file = std::fs::File::create(&out).unwrap();
+        Killed(Command::new(env!("CARGO_BIN_EXE_stroma-test-client")).args(["--consume", &node.to_string(), "99999"]).stdout(file).spawn().expect("the consumer"))
+    };
+    let formats = || std::fs::read_to_string(&out).unwrap().lines().filter(|l| l.starts_with("format ")).map(str::to_owned).collect::<Vec<_>>();
+    let cast = |n: &str| cast_for(&bus.address, "steam", &format!("/org/freedesktop/portal/desktop/session/1_1/{n}"), 1, Some("monitor:STROMA-2"), 2);
+
+    let probe = consumer(cast("probe"));
+    until("the probe's picture", || !formats().is_empty());
+    assert_eq!(streamed(&s), [None, None]);
+    // Closed as Steam closes it: the portal's session.
+    let close = |n: &str| {
+        let (address, path) = (bus.address.clone(), format!("/org/freedesktop/portal/desktop/session/1_1/{n}"));
+        zbus::block_on(async move {
+            let conn = zbus::connection::Builder::address(address.as_str()).build().await.unwrap();
+            conn.call_method(Some("org.freedesktop.impl.portal.desktop.stroma"), path.as_str(), Some("org.freedesktop.impl.portal.Session"), "Close", &()).await.unwrap();
+        });
+    };
+    close("probe");
+    drop(probe);
+    until("the probe gone", || s.log().contains("cast 1: stopped"));
+
+    steam.begin("1280x800");
+    until("the stream known", || s.log().contains("Steam streams to"));
+    let node = cast("stream");
+    assert_eq!(streamed(&s), [None, Some([1280, 800])]);
+    let stream = consumer(node);
+    until("the stream's picture", || !formats().is_empty());
+    assert!(formats().iter().all(|f| f.starts_with("format 1280 800")), "{:?}", formats());
+    // Another size while it is on (a phone turned).
+    steam.write(&["Client resolution: 800x1280, maximum capture: 800x1280 60.00 FPS"]);
+    until("turned", || formats().last().is_some_and(|f| f.starts_with("format 800 1280")));
+    // A game runs: Steam shares the monitor no more.
+    close("stream");
+    drop(stream);
+    until("the cast closed", || s.log().contains("cast 2: stopped"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(streamed(&s), [None, Some([800, 1280])]);
+    steam.end();
+    until("over", || streamed(&s) == [None, None]);
+}
+
 /// `mirror-monitors`: every other monitor shows the one in use, and back,
 /// its windows with it; over what the config says; a mirror switched off is
 /// off, and one whose monitor is switched off has its own picture again.
@@ -3590,24 +3775,29 @@ fn cast(bus: &str, session: &str, types: u32, restore: Option<&str>) -> u32 {
 /// As `cast`, the pointer asked for in this cursor mode (2 in the
 /// picture, 4 as metadata).
 fn cast_with(bus: &str, session: &str, types: u32, restore: Option<&str>, cursor_mode: u32) -> u32 {
+    cast_for(bus, "test", session, types, restore, cursor_mode)
+}
+
+/// As the program `app`.
+fn cast_for(bus: &str, app: &str, session: &str, types: u32, restore: Option<&str>, cursor_mode: u32) -> u32 {
     use std::collections::HashMap;
     use zbus::{OwnedVariant, Variant};
-    let (bus, session, restore) = (bus.to_owned(), session.to_owned(), restore.map(str::to_owned));
+    let (bus, app, session, restore) = (bus.to_owned(), app.to_owned(), session.to_owned(), restore.map(str::to_owned));
     zbus::block_on(async move {
         let conn = zbus::connection::Builder::address(bus.as_str()).build().await.unwrap();
         let path = zbus::ObjectPath::try_from(session.as_str()).unwrap();
         let handle = zbus::ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/t").unwrap();
         let (dest, at, iface) = ("org.freedesktop.impl.portal.desktop.stroma", "/org/freedesktop/portal/desktop", "org.freedesktop.impl.portal.ScreenCast");
         let none: HashMap<&str, Variant> = HashMap::new();
-        conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, "test", &none)).await.unwrap();
+        conn.call_method(Some(dest), at, Some(iface), "CreateSession", &(&handle, &path, app.as_str(), &none)).await.unwrap();
         let mut options: HashMap<&str, Variant> = HashMap::new();
         options.insert("types", Variant::from(types));
         options.insert("cursor_mode", Variant::from(cursor_mode));
         if let Some(r) = &restore {
             options.insert("restore_data", Variant::from(("stroma", 1u32, Variant::from(r.as_str()))));
         }
-        conn.call_method(Some(dest), at, Some(iface), "SelectSources", &(&handle, &path, "test", &options)).await.unwrap();
-        let reply = conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &path, "test", "", &none)).await.unwrap();
+        conn.call_method(Some(dest), at, Some(iface), "SelectSources", &(&handle, &path, app.as_str(), &options)).await.unwrap();
+        let reply = conn.call_method(Some(dest), at, Some(iface), "Start", &(&handle, &path, app.as_str(), "", &none)).await.unwrap();
         let (code, results): (u32, HashMap<String, OwnedVariant>) = reply.body().deserialize().unwrap();
         assert_eq!(code, 0, "Start answered");
         let streams: Vec<(u32, HashMap<String, OwnedVariant>)> = results["streams"].try_clone().unwrap().try_into().unwrap();

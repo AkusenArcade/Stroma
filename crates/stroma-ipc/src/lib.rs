@@ -885,6 +885,11 @@ pub struct Monitor {
     /// `mirror-monitors`): they are on no list of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrored_on: Vec<String>,
+    /// The size its picture has, in pixels, while Steam streams it to a
+    /// device of that size (`[streaming]`): whole in the middle of its
+    /// panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streamed: Option<[u32; 2]>,
     /// While a window is fullscreen on it: "direct" when its buffer is
     /// shown straight (direct scanout), else why not, as its last frame
     /// found.

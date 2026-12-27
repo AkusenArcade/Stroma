@@ -38,6 +38,7 @@ pub struct Config {
     pub background: Background,
     pub timing: Timing,
     pub accessibility: Accessibility,
+    pub streaming: Streaming,
     /// Rooms divided into zones, by name, Stroma's own among them.
     pub presets: BTreeMap<String, Preset>,
     #[serde(rename = "monitor")]
@@ -528,6 +529,26 @@ pub enum ColourFilter {
     #[serde(alias = "gray")]
     Grey,
     Inverted,
+}
+
+/// While Steam streams a monitor to another device (Steam Link, a Steam
+/// Deck): the picture at the device's size, for windows, games and what is
+/// sent, whole in the middle of the panel. The monitor keeps its mode.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Streaming {
+    pub match_client: bool,
+    /// `[1280, 800]`: this size, whatever the device says of itself; for
+    /// one that says something else than it shows. Without it, one that says
+    /// nothing is taken as 16:9.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+}
+
+impl Default for Streaming {
+    fn default() -> Streaming {
+        Streaming { match_client: true, size: None }
+    }
 }
 
 /// What a screen shows under everything, where no shell draws a wallpaper

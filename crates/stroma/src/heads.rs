@@ -98,6 +98,9 @@ pub struct Head {
     pub size: (u32, u32),
     /// The mode it runs at, physical pixels as the panel has them.
     pub mode: (u32, u32),
+    /// The size its picture has while it is streamed to a device of that
+    /// size, upright (crate::streaming): shown in the middle of the panel.
+    pub matched: Option<(u32, u32)>,
     /// Physical pixels a logical unit (`[[monitor]] scale`).
     pub scale: f64,
     /// How it stands.
@@ -204,9 +207,25 @@ impl Head {
 
     /// The pixels its frames are composed at: its mode, turned as it
     /// stands (upright). They are drawn onto the panel turned back
-    /// (`turn`), at its mode.
+    /// (`turn`), at its mode; or in the middle of it, `matched`.
     pub fn pixels(&self) -> (u32, u32) {
-        turned(self.mode, self.transform)
+        self.matched.unwrap_or(turned(self.mode, self.transform))
+    }
+
+    /// The mode programs are told, and the size of a copy of the screen:
+    /// its pixels as the panel stands.
+    pub fn told_mode(&self) -> (u32, u32) {
+        turned(self.pixels(), self.transform)
+    }
+
+    /// A size in pixels, in the layout's units.
+    fn logical(&self, (w, h): (u32, u32)) -> (u32, u32) {
+        ((f64::from(w) / self.scale).round().max(1.0) as u32, (f64::from(h) / self.scale).round().max(1.0) as u32)
+    }
+
+    /// What it covers of the layout when it is not `matched`.
+    fn whole(&self) -> (u32, u32) {
+        self.logical(turned(self.mode, self.transform))
     }
 
     /// Whether a refresh went by with no frame since its last: nothing is in
@@ -223,12 +242,16 @@ impl Head {
 
     /// Its size in the layout from its mode, scale and transform.
     fn measure(&mut self) {
-        let (w, h) = self.pixels();
-        self.size = ((f64::from(w) / self.scale).round().max(1.0) as u32, (f64::from(h) / self.scale).round().max(1.0) as u32);
+        self.size = self.logical(self.pixels());
     }
 
     fn set_mode(&self) {
-        let mode = Mode { size: (self.mode.0 as i32, self.mode.1 as i32).into(), refresh: self.refresh };
+        let (w, h) = self.told_mode();
+        let mode = Mode { size: (w as i32, h as i32).into(), refresh: self.refresh };
+        // The last one told is no mode of its own, once another is.
+        if let Some(was) = self.output.current_mode().filter(|m| *m != mode) {
+            self.output.delete_mode(was);
+        }
         self.output.change_current_state(Some(mode), Some(self.transform), Some(Scale::Fractional(self.scale)), Some(self.at.into()));
         self.output.set_preferred(mode);
     }
@@ -435,6 +458,7 @@ impl App {
             at: (0, 0),
             size: spec.size,
             mode: spec.size,
+            matched: None,
             scale,
             transform,
             refresh: spec.refresh,
@@ -519,6 +543,19 @@ impl App {
         self.remeasure_head(i);
     }
 
+    /// A head's picture at another size than its panel's (crate::streaming),
+    /// or at its own again: whether that changed anything.
+    pub(crate) fn match_head(&mut self, i: usize, size: Option<(u32, u32)>) -> bool {
+        let h = &mut self.heads[i];
+        let size = size.filter(|s| *s != turned(h.mode, h.transform));
+        if h.matched == size {
+            return false;
+        }
+        h.matched = size;
+        self.remeasure_head(i);
+        true
+    }
+
     /// Each head's scale and transform as its monitor's config says:
     /// those changed made their new size. Whether any changed.
     pub fn apply_scales(&mut self) -> bool {
@@ -565,7 +602,9 @@ impl App {
         let c = self.config.config();
         let wanted: Vec<Option<(i32, i32)>> =
             self.heads.iter().map(|h| c.monitors.iter().find(|m| m.name == h.name).and_then(|m| m.position).map(|[x, y]| (x, y))).collect();
-        let size = |i: usize| (self.heads[i].size.0 as i32, self.heads[i].size.1 as i32);
+        // As they stand when none is streamed: one that is, and smaller
+        // for it, has the others come closer after, in their order.
+        let size = |i: usize| (self.heads[i].whole().0 as i32, self.heads[i].whole().1 as i32);
         // Placed: (index, corner). Those placed by the config first.
         let mut placed: Vec<(usize, (i32, i32))> = wanted.iter().enumerate().filter_map(|(i, w)| w.map(|p| (i, p))).collect();
         for i in (0..self.heads.len()).filter(|i| wanted[*i].is_none()) {
@@ -583,6 +622,24 @@ impl App {
         }
         placed.sort_by_key(|(i, _)| *i);
         let at: Vec<(i32, i32)> = placed.into_iter().map(|(_, p)| p).collect();
+        // Past the far edge of one matched to a device: by as much as that
+        // edge moved, so the pointer still crosses it.
+        let at: Vec<(i32, i32)> = at
+            .iter()
+            .map(|&(x, y)| {
+                let mut p = (x, y);
+                for (i, h) in self.heads.iter().enumerate().filter(|(_, h)| h.matched.is_some()) {
+                    let ((w, ht), (mx, my)) = (size(i), at[i]);
+                    if x >= mx + w {
+                        p.0 += h.size.0 as i32 - w;
+                    }
+                    if y >= my + ht {
+                        p.1 += h.size.1 as i32 - ht;
+                    }
+                }
+                p
+            })
+            .collect();
         let left = at.iter().map(|p| p.0).min().unwrap_or(0);
         let top = at.iter().map(|p| p.1).min().unwrap_or(0);
         let mut moved = false;

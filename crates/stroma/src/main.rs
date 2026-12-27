@@ -61,6 +61,8 @@ mod screencopy;
 mod server;
 mod shortcuts;
 mod soften;
+mod steam;
+mod streaming;
 mod surfaces;
 mod switcher;
 mod touch;
@@ -265,6 +267,8 @@ fn run(o: Options) -> Result<(), String> {
     if let Err(e) = watch::Watch::start(&events.handle(), &app.config.watched()) {
         log::warn!("config not watched: {e}");
     }
+    // Before the portal: Steam's log followed, for its streams.
+    app.follow_steam(false);
     // The portal backend (screen casts), on the session bus: not headless
     // unless asked, as tests run many Stromas at once.
     if !headless || std::env::var_os("STROMA_PORTAL").is_some() {

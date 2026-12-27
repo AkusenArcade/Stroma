@@ -223,6 +223,12 @@ impl App {
     }
 
     fn start_cast(&mut self, pending: Pending, source: Source) {
+        // Steam's, to stream: its monitor has the device's size first.
+        if let Source::Monitor(name) = &source
+            && let Some(app) = self.casting.sessions.get(&pending.session).map(|s| s.app_id.clone())
+        {
+            self.steam_casts(&app, name);
+        }
         if self.casting.pipewire.is_none() {
             match PipeWire::connect(&self.server.events) {
                 Ok(pw) => self.casting.pipewire = Some(pw),
