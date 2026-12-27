@@ -5,6 +5,12 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.29 — 2026-12-27
+
+- Fixed: at a fractional scale (125%, 175%) a window that draws its own
+  shadow, as Chrome does, was soft and half a pixel out of place, and its
+  content could jump back and forth under a still border.
+
 ## 0.1.0-beta.28 — 2026-12-27
 
 - Added: while Steam streams to another device (Steam Link, a Steam Deck),
