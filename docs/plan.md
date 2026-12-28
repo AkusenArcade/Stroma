@@ -1353,7 +1353,9 @@ for a shaper curve given as points. It goes on and converts the curve.
 HDMI-A-1 at 120: not the leaves alone, it stayed at 118 with them off.
 In Bioma's vitals the GPU past its alert threshold sends out a ring every
 0.9 s (`components/vital.luau`, `emit`), whose transitions run at the
-monitor's rate; ambient motion should stop at 60. Not fixed yet.
+monitor's rate. Held to 60 the same day (a shader on its own clock):
+HDMI-A-1 118 to 94 in the game. The rest is not told apart yet; the
+notifications' particles ask for no limit.
 PSS at rest was 422 MB against 214, but Stroma's session was four hours old
 and Umbriel's a few minutes: a Stroma session one minute old holds 268.
 
