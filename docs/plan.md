@@ -1288,8 +1288,74 @@ over five minutes eased the light of hyphae that stood still, and of the
 colour cycling that was off: 60 frames a second under a maximised window
 or in performance mode. With the fix, 7.6 and 3.3. The numbers above were
 taken before it.
-Still to do: on the machine (`~/.cache/claude-cmp/live.py`, run by Akusen
-in a session on each).
+On the machine, 2026-12-28 (`~/.cache/claude-cmp/live.py`, run by Akusen in
+a session on each; one run of 30 s a step, done by hand). Compositor and
+Bioma together, Stroma / Umbriel; "card" is the whole GPU:
+
+| step | CPU % | GPU time % | card busy % | card W |
+|---|---|---|---|---|
+| rest | 7.2 / 18.8 | 3.3 / 14.0 | 6.8 / 18.5 | 44 / 57 |
+| typing | 13.4 / 23.4 | 12.3 / 23.6 | 16.2 / 26.7 | 53 / 62 |
+| video | 19.4 / 26.8 | 13.1 / 25.8 | 17.7 / 30.0 | 47 / 54 |
+| launcher | 22.1 / 23.3 | 25.5 / 23.7 | 29.7 / 26.4 | 62 / 61 |
+| rooms | 15.0 / 27.7 | 7.6 / 20.7 | 11.1 / 24.1 | 49 / 60 |
+| overview | 9.7 / 17.3 | 10.0 / 16.0 | 12.5 / 18.7 | 50 / 57 |
+| game | 41.2 / 27.0 | 9.2 / 4.7 | 99.8 / 99.7 | 317 / 292 |
+
+Stroma is behind in the game (the compositor alone: CPU 29.8 against 14.5,
+GPU 9.2 against 4.2) and level in the launcher. The game
+(Phantom Blade Zero) ran at 135 fps on both, so the gap is Stroma's.
+The sessions' monitors were not set alike: DP-1 on Stroma had `hdr =
+"auto"`, an ICC profile and VRR in fullscreen; on Umbriel `hdr = "on"`, no
+profile, VRR off. An ICC profile refuses direct scanout (crate::scanout).
+Run again the same day in the game, one run each, Stroma alone:
+
+| DP-1 | scanout | CPU % | GPU time % | DP-1 fps | HDMI-A-1 fps |
+|---|---|---|---|---|---|
+| no profile | direct | 21.3 | 1.9 | 148 | 119 |
+| ICC profile | drawn | 35.5 | 9.8 | 132 | 104 |
+
+So the profile costs the GPU gap and most of the CPU's; without it the GPU
+time is under Umbriel's 4.2. Left: CPU 21.3 against 14.5, and what drives
+HDMI-A-1 at about its 120 Hz during the game (63 at rest). A game's commit
+does not redraw the other monitor by itself (`committed`, `alone`), unless
+`seen_on_its_head_alone` says no.
+Akusen's guess for HDMI-A-1: Bioma's leaves, blown by the fans (up in a
+game) at 60 fps at most, beside what already moves there. To be measured
+with LEAVES off.
+
+**ICC in the display hardware** (2026-12-28): a matrix profile is
+applied to a client's buffer shown straight by its plane's colour pipeline
+(crate::backend::pipeline; the RX 9070's CRTC has no `DEGAMMA_LUT`, its
+planes have `COLOR_PIPELINE`): gamma 2.2 or sRGB decoded, matrix, gamma 2.2
+encoded, 4096 entries a channel, the same steps as Genoma's pass. It starts
+and stops in the flip that changes the buffer, so direct and drawn frames
+follow each other in the same colours (Akusen saw no flicker). Smithay's surface cannot carry the
+property: that flip is Stroma's own, and a drawn buffer is flipped once
+more through Smithay after it. Table profiles, or a plane without a
+pipeline: drawn as before. The arithmetic agrees with the pass to under a
+10-bit step on his profile; amdgpu takes the settings in a test-only commit
+on the idle integrated GPU.
+On DP-1 the same day, one run each in the same game, on the branch's binary
+(the runs above were beta.27's, the session's until then):
+
+| DP-1 | scanout | CPU % | GPU time % | DP-1 fps | HDMI-A-1 fps |
+|---|---|---|---|---|---|
+| ICC profile | direct | 13.6 | 0.3 | 148 | 120 |
+| no profile | direct | 13.8 | 0.2 | 148 | 120 |
+
+The profile costs nothing measurable, and the compositor is level with
+Umbriel's CPU (14.5) and under its GPU time (4.2). The fall from 21.3 to
+13.8 without a profile is not the pipeline's: a newer binary and a fresh
+session, not told apart. The kernel warned once, at the first flip with a
+profile (dcn401_hwseq.c, `ASSERT(false)`, a WARN_ON_ONCE): amdgpu's path
+for a shaper curve given as points. It goes on and converts the curve.
+HDMI-A-1 at 120: not the leaves alone, it stayed at 118 with them off.
+In Bioma's vitals the GPU past its alert threshold sends out a ring every
+0.9 s (`components/vital.luau`, `emit`), whose transitions run at the
+monitor's rate; ambient motion should stop at 60. Not fixed yet.
+PSS at rest was 422 MB against 214, but Stroma's session was four hours old
+and Umbriel's a few minutes: a Stroma session one minute old holds 268.
 
 Leads already known:
 - Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
