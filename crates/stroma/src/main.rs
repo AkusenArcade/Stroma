@@ -126,6 +126,7 @@ fn options(args: &[String]) -> Result<Options, String> {
 }
 
 fn main() {
+    bound_malloc();
     cursor_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("msg") {
@@ -145,6 +146,32 @@ fn main() {
     if let Err(e) = run(o) {
         log::error!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// Memory freed goes back to the system, as Genoma does for the shell
+/// (`bound_malloc` there). Left alone, glibc takes the first large block
+/// freed as a sign of more to come and makes the next ones, up to 32 MB, in
+/// the heap, which keeps them: a wallpaper the shell sends is 19 MB, and a
+/// session of three hours held 1.2 GB of heap, most of it in swap
+/// (2026-12-28). And two arenas, not up to eight a core. Set before any
+/// thread starts, unless the environment already says.
+fn bound_malloc() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallopt changes the allocator's settings; no other thread
+        // runs yet, so no allocation is under way in one.
+        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            unsafe {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+                libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+            }
+        }
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            unsafe {
+                libc::mallopt(libc::M_ARENA_MAX, 2);
+            }
+        }
     }
 }
 

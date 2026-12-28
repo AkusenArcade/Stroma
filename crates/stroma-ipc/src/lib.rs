@@ -929,6 +929,12 @@ pub struct Stats {
     /// fonts and pictures): gone with the program.
     #[serde(default)]
     pub scene_clients: usize,
+    /// Programs' pictures Stroma keeps, and their buffers imported: gone
+    /// with the surfaces that showed them.
+    #[serde(default)]
+    pub pictures: usize,
+    #[serde(default)]
+    pub buffers: usize,
 }
 
 pub type Answer = Result<Reply, String>;

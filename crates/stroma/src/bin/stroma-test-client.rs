@@ -52,7 +52,8 @@
 //! `--subsurface X Y W H` puts a subsurface of W × H at X, Y of the window
 //! once it is configured, coloured 204080, as Chrome draws its download
 //! bubble: `subsurface` once shown, `sub entered` and `sub pressed` for the
-//! pointer on it.
+//! pointer on it. With `--sub-gone` and `--animate`, it is destroyed after
+//! 30 frames of the window (`sub gone`).
 //!
 //! `--inhibit N` holds the session from idleness (idle-inhibit) with N
 //! inhibitors on its window; `--release M` takes M of them back at once. It
@@ -529,6 +530,7 @@ struct Client {
     /// `--subsurface`: its place and size, the subcompositor, and the
     /// subsurface once made.
     sub_wanted: Option<(i32, i32, i32, i32)>,
+    sub_gone: bool,
     subcompositor: Option<smithay_client_toolkit::subcompositor::SubcompositorState>,
     sub: Option<(
         smithay_client_toolkit::reexports::client::protocol::wl_subsurface::WlSubsurface,
@@ -1115,6 +1117,7 @@ fn main() {
             let n = |k: usize| args.get(i + k)?.parse::<i32>().ok();
             Some((n(1)?, n(2)?, n(3)?, n(4)?))
         }),
+        sub_gone: args.iter().any(|a| a == "--sub-gone"),
         subcompositor: smithay_client_toolkit::subcompositor::SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh).ok(),
         sub: None,
         child_wanted: args.iter().any(|a| a == "--child") && !args.iter().any(|a| a == "--on-press"),
@@ -1355,6 +1358,14 @@ impl Client {
     }
 
     fn draw(&mut self, qh: &QueueHandle<Client>) {
+        if self.sub_gone
+            && self.animated > 30
+            && let Some((subsurface, surface)) = self.sub.take()
+        {
+            subsurface.destroy();
+            surface.destroy();
+            println!("sub gone");
+        }
         let (w, h) = self.size;
         // Through a viewport, the buffer is the size times its scale, in
         // pixels; the surface stays the size.

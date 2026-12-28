@@ -142,6 +142,7 @@ impl Server {
                 for client in std::mem::take(&mut *leaving.lock().unwrap_or_else(|e| e.into_inner())) {
                     app.scene_protocol.forget_client(&client);
                 }
+                app.sweep_dead();
                 Ok(PostAction::Continue)
             })
             .map_err(|e| e.to_string())?;
@@ -190,6 +191,7 @@ impl CompositorHandler for App {
     }
     fn destroyed(&mut self, surface: &WlSurface) {
         self.protocols.surface_gone(surface);
+        self.surfaces.surface_gone(surface.id());
     }
 
     fn commit(&mut self, surface: &WlSurface) {

@@ -16,7 +16,7 @@ use crate::{App, surfaces::Part};
 #[derive(Default)]
 pub struct DragIcon {
     surface: Option<WlSurface>,
-    parts: Vec<Part>,
+    pub parts: Vec<Part>,
     /// Where its corner is from the pointer, as its client moved it.
     offset: (f32, f32),
     /// Carried by a finger, not the pointer.

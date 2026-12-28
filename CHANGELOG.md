@@ -5,6 +5,17 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- Fixed: memory grew for as long as the session lasted. Every program drawing
+  with Vulkan left its last buffers in video memory when it closed (19 MB for
+  a video at 1080p), every part of a window taken away while the window stayed
+  (a browser's bubbles, Steam's panels) left its picture, and the pictures a
+  shell sent stayed in the heap once freed: over a gigabyte of swap after
+  three hours. The shell's side needs the next Genoma.
+- Added: `stroma msg stats` says how many pictures and buffers of programs
+  are kept (`pictures`, `buffers`).
+
 ## 0.1.0-beta.30 — 2026-12-28
 
 - Changed: a fullscreen game on a monitor with an ICC profile now goes

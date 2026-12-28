@@ -3335,6 +3335,74 @@ fn a_shell_gone_leaves_nothing_behind() {
     }
 }
 
+/// A subsurface destroyed while its window stays (a browser's bubble, a
+/// video) takes its picture with it: kept until the window closed, or for
+/// good, each held a buffer (2026-12-28).
+#[test]
+fn a_subsurface_destroyed_takes_its_picture_with_it() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--subsurface", "40", "30", "120", "80", "--animate", "20", "--sub-gone"]);
+    c.wait_for("subsurface", Duration::from_secs(5));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.stats().pictures != 2 {
+        assert!(Instant::now() < until, "the window and its subsurface: {} pictures", s.stats().pictures);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    c.wait_for("sub gone", Duration::from_secs(5));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.stats().pictures != 1 {
+        assert!(Instant::now() < until, "a subsurface gone, its picture kept: {} pictures", s.stats().pictures);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A Vulkan program closed leaves neither a buffer nor a sync point: each
+/// left its last ones, 19 MB of video memory for an mpv (2026-12-28).
+#[test]
+fn a_vulkan_program_closed_leaves_nothing_behind() {
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("mpv").is_file()));
+    if !found {
+        return;
+    }
+    let s = Stroma::start();
+    let syncobjs = || {
+        let fds = std::fs::read_dir(format!("/proc/{}/fd", s.child.id())).expect("its descriptors");
+        fds.flatten().filter(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.to_string_lossy().contains("syncobj"))).count()
+    };
+    let before = syncobjs();
+    // It closes by itself, its swapchain taken down in order. Not vkcube,
+    // which asks for no colour feedback: those were what kept them.
+    for _ in 0..3 {
+        let mut player = Command::new("mpv")
+            .args(["--no-config", "--really-quiet", "--vo=gpu-next", "--gpu-context=waylandvk", "--no-audio", "--hwdec=no", "--length=1", "av://lavfi:testsrc2=size=1920x1080:rate=60"])
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &s.dir)
+            .env("WAYLAND_DISPLAY", &s.display)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("mpv started");
+        let until = Instant::now() + Duration::from_secs(10);
+        while player.try_wait().expect("mpv waited for").is_none() {
+            if Instant::now() > until {
+                let _ = player.kill();
+                let _ = player.wait();
+                panic!("mpv did not close");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (st, now) = (s.stats(), syncobjs());
+        if st.pictures == 0 && st.buffers == 0 && now == before {
+            break;
+        }
+        assert!(Instant::now() < until, "three players closed: {} pictures, {} buffers, {} sync points kept", st.pictures, st.buffers, now - before);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The windows on a monitor out of focus behind the shell (`soften` in
 /// stroma-scene-v1; Akusen, 2026-12-12): a striped window's stripes step
 /// at once, sharp, until the shell says how far; then they are soft. A

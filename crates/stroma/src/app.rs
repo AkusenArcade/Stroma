@@ -1732,8 +1732,26 @@ impl App {
         self.closing.push((frame.node, kept, Instant::now() + lasting(&close)));
     }
 
+    /// Destroyed surfaces' pictures let go, but for those a window, a
+    /// popup, a layer, the pointer or a drag still shows.
+    pub fn sweep_dead(&mut self) {
+        if !self.surfaces.any_dead() {
+            return;
+        }
+        let of = |parts: &[crate::surfaces::Part], id: &_| parts.iter().any(|p| p.surface == *id);
+        let App { surfaces, renderer, windows, popups, layer_parts, cursor, drag_icon, x11, .. } = self;
+        surfaces.sweep_dead(renderer, |id| {
+            windows.values().any(|w| w.parts.contains(id))
+                || popups.parts.values().chain(layer_parts.values()).any(|p| of(p, id))
+                || of(&cursor.parts, id)
+                || of(&drag_icon.parts, id)
+                || x11.overlays.iter().any(|(_, p)| of(p, id))
+        });
+    }
+
     /// The closed windows whose content has left, let go.
     fn sweep_closing(&mut self, now: Instant) {
+        self.sweep_dead();
         // A frame's last step lands at its end, give or take a timer's slack.
         let slack = Duration::from_millis(4);
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing).into_iter().partition(|(_, _, until)| now + slack >= *until);
@@ -3596,6 +3614,8 @@ impl App {
                     textures: s.textures,
                     texture_bytes: s.texture_bytes,
                     scene_clients: self.scene_protocol.clients(),
+                    pictures: self.surfaces.counts().0,
+                    buffers: self.surfaces.counts().1,
                 }))
             }
             Request::Screenshot(path) => self.screenshot(&path, None).map(|_| Reply::Done),

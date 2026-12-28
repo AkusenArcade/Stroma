@@ -1359,10 +1359,31 @@ notifications' particles ask for no limit.
 PSS at rest was 422 MB against 214, but Stroma's session was four hours old
 and Umbriel's a few minutes: a Stroma session one minute old holds 268.
 
+**Memory that only grew** (2026-12-28): his session, three hours old, held
+1.2 GB of heap (most of it in swap) and 1.76 GB of video memory, 475 MB of
+that shared with clients. Four causes, each reproduced headless:
+
+| cause | seen as | fix |
+|---|---|---|
+| Genoma never sent `forget`: every picture, mesh and field a shell ever listed stayed in Stroma's decoder | +19 MB a wallpaper | Genoma's `Encoder::stale`: forgotten 20 s after no surface shows it |
+| glibc raises its mmap threshold at the first large block freed, and the heap keeps the next ones | freed and still held | `bound_malloc`, as Genoma has |
+| `colour.feedbacks` was swept only when a monitor changed; each held its `WlSurface`, with its sync points and dmabuf | 1 to 3 syncobj a Vulkan client | swept when the object is destroyed |
+| a buffer destroyed while its commit waited for its acquire point was imported after `forget_buffer` | +19 MB of VRAM a 1080p mpv | the import goes with that picture |
+
+And a surface destroyed was forgotten only with its window: subsurfaces,
+cursors and drag icons kept their last picture (`Surfaces::sweep_dead`).
+Eight wallpapers: 263 MB, back to 125 once aged, against 277 before. Five
+mpv: 228 MB of VRAM at the end as after the first, against 305. Overview,
+width and fullscreen toggled 24 to 32 times rise and level off, and fall
+back when the windows rest. How much of the live session's figures this
+accounts for is to be read after some hours on the new binaries
+(`stroma msg stats`: `pictures`, `buffers`).
+
 Leads already known:
 - Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
   it draws less there.
-- Stroma's VRAM grows from about 220 to 770 MB with one animated client.
+- Stroma's VRAM grows from about 220 to 770 MB with one animated client:
+  the leaks above are fixed; to be measured again in a session.
 - The glass's GPU cost (frost rebuilt where damage meets it).
 
 ### Added 2026-12-17

@@ -153,6 +153,8 @@ pub struct Surfaces {
     held: HashSet<u64>,
     replaced: Vec<Shown>,
     after_screen: Vec<Shown>,
+    /// Surfaces destroyed whose pictures are still kept (`surface_gone`).
+    dead: Vec<ObjectId>,
 }
 
 /// A buffer given back: released, and its release point signalled.
@@ -184,6 +186,7 @@ impl Surfaces {
             held: HashSet::new(),
             replaced: Vec::new(),
             after_screen: Vec::new(),
+            dead: Vec::new(),
         }
     }
 
@@ -283,9 +286,45 @@ impl Surfaces {
     }
 
     pub fn forget_surface(&mut self, renderer: &Renderer, s: &WlSurface) {
-        self.blank.remove(&s.id());
-        for gone in [self.shown.remove(&s.id()), self.left.remove(&s.id()), self.earlier.remove(&s.id())].into_iter().flatten() {
+        self.forget(renderer, &s.id());
+    }
+
+    fn forget(&mut self, renderer: &Renderer, id: &ObjectId) {
+        self.blank.remove(id);
+        for gone in [self.shown.remove(id), self.left.remove(id), self.earlier.remove(id)].into_iter().flatten() {
             self.give_back(renderer, gone);
+        }
+    }
+
+    /// A surface destroyed: its pictures go at the next `sweep_dead` that
+    /// finds nothing showing them. Not here: Xwayland destroys an X11
+    /// window's surface before its window is heard of as gone, and it
+    /// leaves with what it showed (`detach`).
+    pub fn surface_gone(&mut self, id: ObjectId) {
+        if self.shown.contains_key(&id) || self.left.contains_key(&id) || self.earlier.contains_key(&id) {
+            self.dead.push(id);
+        }
+    }
+
+    /// Pictures kept, and buffers imported (`stroma msg stats`).
+    pub fn counts(&self) -> (usize, usize) {
+        (self.shown.len() + self.left.len() + self.earlier.len() + self.replaced.len() + self.after_screen.len(), self.buffers.len() + self.doomed.len())
+    }
+
+    pub fn any_dead(&self) -> bool {
+        !self.dead.is_empty()
+    }
+
+    /// The pictures of destroyed surfaces nothing shows (`in_use`) let go.
+    /// Forgotten only with their window, a subsurface taken away, a cursor,
+    /// a dragged icon or a commit that came after the window had closed
+    /// kept a buffer each for good: 19 MB of video memory for every mpv
+    /// opened and closed (2026-12-28).
+    pub fn sweep_dead(&mut self, renderer: &Renderer, in_use: impl Fn(&ObjectId) -> bool) {
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.dead).into_iter().partition(|id| in_use(id));
+        self.dead = kept;
+        for id in gone {
+            self.forget(renderer, &id);
         }
     }
 
@@ -391,6 +430,14 @@ impl Surfaces {
             (a.buffer.take(), a.buffer_scale, release, damage, a.buffer_transform == Transform::Normal)
         });
         let Some(assigned) = assigned else { return };
+        // Destroyed while its commit waited for its buffer: nobody would
+        // forget what it showed.
+        if !surface.is_alive() {
+            if let BufferAssignment::NewBuffer(buffer) = assigned {
+                give(&buffer, release.as_ref());
+            }
+            return;
+        }
         let id = surface.id();
         let before = self.shown.remove(&id);
         let was = before.as_ref().map(|b| (b.key, b.pixels, b.colour, b.opaque));
@@ -429,6 +476,13 @@ impl Surfaces {
             // (crate::sync).
             match self.import(renderer, &d) {
                 Ok(b) => {
+                    // Destroyed while its commit waited for it to be ready:
+                    // `forget_buffer` has been and gone, so the import goes
+                    // with this picture.
+                    if !buffer.is_alive() {
+                        self.buffers.remove(&d);
+                        self.doomed.insert(b);
+                    }
                     renderer.name(key, b, unnamed);
                     if let Some(c) = crate::colour::of_surface(surface) {
                         renderer.describe(key, Some(c));

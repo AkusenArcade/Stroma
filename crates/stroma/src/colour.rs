@@ -446,6 +446,10 @@ impl Dispatch<WpColorManagementOutputV1, WlOutput> for App {
             }
         }
     }
+
+    fn destroyed(app: &mut App, _: smithay::reexports::wayland_server::backend::ClientId, gone: &WpColorManagementOutputV1, _: &WlOutput) {
+        app.colour.outputs.retain(|(o, _)| o != gone);
+    }
 }
 
 impl Dispatch<WpColorManagementSurfaceV1, WlSurface> for App {
@@ -509,6 +513,12 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, WlSurface> for App {
             Request::Destroy => {}
             _ => {}
         }
+    }
+
+    /// Off the list at once: kept there, it kept its surface with it, and
+    /// the last buffer and sync points of every Vulkan program closed.
+    fn destroyed(app: &mut App, _: smithay::reexports::wayland_server::backend::ClientId, gone: &WpColorManagementSurfaceFeedbackV1, _: &WlSurface) {
+        app.colour.feedbacks.retain(|(o, _)| o != gone);
     }
 }
 
