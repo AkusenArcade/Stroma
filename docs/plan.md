@@ -1269,6 +1269,28 @@ host) and kept however empty: Genoma ab79cd9 (2026-12-17) takes fixed
 vkcube: at rest 41 -> 34 MB, with it 157 -> 86, after it 144 -> 73, a
 plateau over repeated clients (not a leak), render time unchanged.
 
+Measured again, headless, 2026-12-28 (Stroma beta.29, Genoma 0.1.59,
+Umbriel 1.1.0; rest / cells / vkcube, two pairs side by side, level to a
+few tenths). Compositor and Bioma together, Stroma against Umbriel: CPU
+5.2 / 7.7 / 4.4 % against 5.5 / 7.8 / 6.8; GPU time 2.8 / 3.9 / 6.4 %
+against 4.1 / 5.0 / 6.6; PSS 165 / 171 / 174 MB against 167 / 170 / 175;
+VRAM 134 / 144 / 174 MB against about 1860 / 1980 / 2080 (Bioma's buffers
+counted twice there). With Bioma's performance mode on both (one pair):
+CPU 4.6 / 5.6 / 3.4 against 4.0 / 4.9 / 5.8, GPU 3.5 / 3.9 / 6.6 against
+5.1 / 5.4 / 8.3.
+The runs against Umbriel between 2026-12-14's memory-hint ones and
+2026-12-24 are void: Umbriel drew 1280x720, or had no output, since the kit
+asked for its output before its socket was ready and its configuration was
+one Umbriel 1.1 refuses. The kit now drops a run whose output is not
+3440x1440. Stroma's own before and after stand.
+Found on the way, in Bioma: with the mycelium on, the idle level rising
+over five minutes eased the light of hyphae that stood still, and of the
+colour cycling that was off: 60 frames a second under a maximised window
+or in performance mode. With the fix, 7.6 and 3.3. The numbers above were
+taken before it.
+Still to do: on the machine (`~/.cache/claude-cmp/live.py`, run by Akusen
+in a session on each).
+
 Leads already known:
 - Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
   it draws less there.
