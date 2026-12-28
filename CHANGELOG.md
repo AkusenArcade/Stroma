@@ -5,6 +5,15 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.30 — 2026-12-28
+
+- Changed: a fullscreen game on a monitor with an ICC profile now goes
+  straight to the screen, its colours corrected by the display hardware
+  instead of being drawn again by Stroma. Measured in a game on a Radeon
+  RX 9070 XT: from 132 to 148 frames a second, with the compositor's GPU
+  use from 9.8% to 0.3%. It needs a kernel and a driver that offer plane
+  colour pipelines, and a matrix profile; anything else is drawn as before.
+
 ## 0.1.0-beta.29 — 2026-12-27
 
 - Fixed: at a fractional scale (125%, 175%) a window that draws its own
