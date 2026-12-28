@@ -2947,6 +2947,7 @@ version = "0.1.0-beta.29"
 dependencies = [
  "async-channel",
  "calloop",
+ "drm-ffi",
  "env_logger",
  "futures-channel",
  "futures-util",

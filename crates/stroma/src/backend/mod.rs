@@ -5,6 +5,7 @@
 pub mod edid;
 pub mod headless;
 pub mod nested;
+pub mod pipeline;
 pub mod tty;
 
 use std::time::Instant;

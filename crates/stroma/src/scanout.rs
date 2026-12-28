@@ -8,7 +8,9 @@
 //! (the cursor when it is drawn, Bioma's overlay, a dialog, the gamma
 //! ramps all are), a client's dmabuf, in the screen's own colour (SDR on
 //! an SDR screen; PQ over BT.2020 with the screen's SDR white as reference
-//! on an HDR one). Anything else, and the frame is drawn as always.
+//! on an HDR one). Anything else, and the frame is drawn as always. The
+//! screen's ICC profile, a matrix and curves, is applied by the display
+//! engine on the way (crate::backend::pipeline).
 
 use genoma_render::{DrawList, Image, Rect};
 
@@ -136,8 +138,10 @@ impl App {
         let described = self.colour.current.get(&surface);
         match self.backend.hdr_of(&name) {
             None => {
-                if matches!(self.heads[head].icc.read, Some(Ok(_))) {
-                    return Err("the screen has an ICC profile".into());
+                // A profile of a matrix and curves is the plane's to apply
+                // (crate::backend::pipeline), where it can.
+                if matches!(&self.heads[head].icc.read, Some(Ok(p)) if p.stages().is_none()) {
+                    return Err("the screen has an ICC profile made of tables".into());
                 }
                 if described.is_some_and(|d| !matches!(d.tf, Tf::Srgb | Tf::Gamma22) || d.primaries != SRGB) {
                     return Err("its colour is not the screen's (SDR)".into());

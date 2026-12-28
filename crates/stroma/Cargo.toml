@@ -21,6 +21,9 @@ env_logger.workspace = true
 log.workspace = true
 rustix.workspace = true
 libc = "0.2"
+# A capability and blobs of a size known at run time, which the drm crate
+# has no names for (crate::backend::pipeline).
+drm-ffi = "0.9"
 calloop.workspace = true
 wayland-scanner.workspace = true
 wayland-backend.workspace = true

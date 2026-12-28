@@ -55,7 +55,7 @@ use stroma_ipc::Input;
 
 use crate::{
     App,
-    backend::{Backend, edid},
+    backend::{Backend, edid, pipeline::{self, Pipeline}},
 };
 
 /// What a monitor driven is called and is.
@@ -211,6 +211,25 @@ struct Out {
     fbs: Vec<(u64, Arc<smithay::backend::drm::gbm::GbmFramebuffer>)>,
     took: HashSet<(u32, u64)>,
     refused: HashSet<(u32, u64)>,
+    /// Its plane's colour pipeline (crate::backend::pipeline), or why it
+    /// has none of use.
+    pipeline: Result<Pipeline, String>,
+    /// The encoding the pipeline does now, on a client's buffer shown
+    /// straight: None while it does nothing.
+    in_hardware: Option<Encoding>,
+    /// The frame that took a client's place on the plane, in the flip that
+    /// stopped the pipeline: on its way or on screen, until its buffer is
+    /// flipped again as Smithay's own.
+    leaving: Option<Leaving>,
+}
+
+/// A frame of Stroma's flipped apart from Smithay's swapchain, which must
+/// still be told of its buffer (`Tty::leave_hardware`).
+struct Leaving {
+    /// Held while it is on screen: dropped, the plane goes dark.
+    _fb: smithay::backend::drm::gbm::GbmFramebuffer,
+    /// Smithay has been given the buffer.
+    queued: bool,
 }
 
 impl Out {
@@ -223,6 +242,33 @@ impl Out {
     fn let_go_direct(&mut self) -> Vec<u64> {
         self.fbs.clear();
         [self.flip.take(), self.direct.take()].into_iter().flatten().map(|d| d.import).collect()
+    }
+
+    /// The colour pipeline stopped now, whatever is on screen: before the
+    /// monitor is let go of, turned off or driven another way.
+    fn stop_pipeline(&mut self, drm: &DrmDevice) {
+        if self.in_hardware.take().is_some() {
+            pipeline::bypass(drm, self.surface.plane());
+        }
+    }
+
+    /// Stroma's frame, drawn into its next buffer, in place of the
+    /// client's one the pipeline corrects: the buffer and the pipeline's
+    /// end in one flip, so no frame is seen corrected twice or not at all.
+    /// Smithay's surface cannot carry the pipeline; it is given the buffer
+    /// at the vertical blank (`Leaving`).
+    fn leave_hardware(&mut self, drm: &DrmDevice, gbm: &GbmDevice<DrmDeviceFd>, fence: Option<&OwnedFd>) -> Result<(), String> {
+        let Ok(p) = &self.pipeline else { return Err("no pipeline".into()) };
+        if self.surface.surface().commit_pending() {
+            return Err("a mode set waits".into());
+        }
+        // The one drawn into: the same until it is queued.
+        let (buffer, _) = self.surface.next_buffer().map_err(|e| e.to_string())?;
+        let fb = smithay::backend::drm::gbm::framebuffer_from_dmabuf(drm.device_fd(), gbm, &buffer, true, false).map_err(|e| e.to_string())?;
+        p.flip(drm, self.crtc, *fb.as_ref(), self.mode.size(), fence, None).map_err(|e| e.to_string())?;
+        self.in_hardware = None;
+        self.leaving = Some(Leaving { _fb: fb, queued: false });
+        Ok(())
     }
 }
 
@@ -307,6 +353,9 @@ impl Fence for FrameFence {
 impl Drop for Tty {
     /// Stroma leaving: its monitors in HDR set plain for whatever follows.
     fn drop(&mut self) {
+        for o in &mut self.outs {
+            o.stop_pipeline(&self.drm);
+        }
         self.plain_hdr();
     }
 }
@@ -334,6 +383,7 @@ impl Tty {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let device = smithay::reexports::rustix::fs::fstat(&fd).map_err(|e| e.to_string())?.st_rdev as u64;
         let (drm, drm_events) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("KMS: {e}"))?;
+        pipeline::ask(&fd);
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| format!("GBM: {e}"))?;
         let formats = renderer
             .formats()
@@ -354,6 +404,19 @@ impl Tty {
                             log::warn!("flip on {}: {e}", o.screen.name);
                         }
                         o.waiting = false;
+                        // The frame that stopped the pipeline is on screen:
+                        // its buffer flipped once more, by Smithay. Then
+                        // that flip is done: the same picture, told already.
+                        let again = o.leaving.as_ref().is_some_and(|l| l.queued);
+                        if again {
+                            o.leaving = None;
+                        } else if let Some(l) = &mut o.leaving {
+                            l.queued = true;
+                            match o.surface.queue_buffer(None, None, ()) {
+                                Ok(()) => o.waiting = true,
+                                Err(e) => log::warn!("frame on {} not kept: {e}", o.screen.name),
+                            }
+                        }
                         // A client's buffer flipped onto the screen, or a
                         // frame of Stroma's: the buffer shown before let go.
                         let before = match o.flip.take() {
@@ -366,7 +429,7 @@ impl Tty {
                         app_gives_back = true;
                         // A head that waited for this one wakes the loop.
                         t.wanted = true;
-                        shown = Some((o.screen.name.clone(), o.screen.refresh, o.vrr_on));
+                        shown = (!again).then(|| (o.screen.name.clone(), o.screen.refresh, o.vrr_on));
                         // Powered off while this frame was on its way.
                         if !t.powered {
                             t.blank_free();
@@ -432,6 +495,7 @@ impl Tty {
                         // shown straight given back, their framebuffers
                         // gone while the device is still ours.
                         for o in &mut t.outs {
+                            o.stop_pipeline(&t.drm);
                             let gone = o.let_go_direct();
                             t.off_screen.extend(gone);
                         }
@@ -462,6 +526,9 @@ impl Tty {
                                 }
                                 None => plain_colour(&t.drm, o.crtc, o.connector),
                             }
+                            pipeline::bypass(&t.drm, o.surface.plane());
+                            o.in_hardware = None;
+                            o.leaving = None;
                             o.surface.reset_buffers();
                             // Buffers made again: the old ones let go of.
                             for key in o.kept.take() {
@@ -503,6 +570,19 @@ impl Tty {
                     // Switched away meanwhile: the buffers are made again
                     // when the seat comes back.
                     Ok(_) if !active => {}
+                    // A client's buffer is on screen, corrected by the
+                    // pipeline: this frame, corrected already, stops it.
+                    Ok(fence) if o.in_hardware.is_some() => match o.leave_hardware(&t.drm, &t.gbm, fence.as_ref()) {
+                        Ok(()) => o.waiting = true,
+                        Err(e) => {
+                            log::warn!("{name}: the ICC profile's hardware stopped apart from the frame: {e}");
+                            o.stop_pipeline(&t.drm);
+                            match o.surface.queue_buffer(fence.map(|f| SyncPoint::from(FrameFence(f))), None, ()) {
+                                Ok(()) => o.waiting = true,
+                                Err(e) => log::error!("frame on {name}: {e}"),
+                            }
+                        }
+                    },
                     Ok(fence) => match o.surface.queue_buffer(fence.map(|f| SyncPoint::from(FrameFence(f))), None, ()) {
                         Ok(()) => o.waiting = true,
                         // Switched to another terminal: logind takes the
@@ -684,6 +764,13 @@ impl Tty {
                 (surface, self.sdr_encoding(&name), None)
             }
         };
+        // What was left on its plane by whoever had it before.
+        pipeline::bypass(&self.drm, surface.plane());
+        let pipeline = Pipeline::of(&self.drm, surface.plane());
+        match &pipeline {
+            Ok(_) => log::info!("{name}: its plane can apply an ICC profile"),
+            Err(e) => log::info!("{name}: no ICC profile in its plane: {e}"),
+        }
         let (w, h) = mode.size();
         let (pw, ph) = conn.size().unwrap_or((0, 0));
         let screen = Screen {
@@ -729,6 +816,9 @@ impl Tty {
             fbs: Vec::new(),
             took: HashSet::new(),
             refused: HashSet::new(),
+            pipeline,
+            in_hardware: None,
+            leaving: None,
         })
     }
 
@@ -827,6 +917,7 @@ impl Tty {
         }
         let i = self.outs.iter().position(|o| o.redrive && o.free() && !o.dark)?;
         let mut old = self.outs.remove(i);
+        old.stop_pipeline(&self.drm);
         let kept = old.kept.take();
         self.off_screen.extend(old.let_go_direct());
         let (connector, vrr_wanted, mode_asked) = (old.connector, old.vrr_wanted, old.mode);
@@ -1062,6 +1153,7 @@ impl Tty {
             if o.dark || !o.free() {
                 continue;
             }
+            o.stop_pipeline(&self.drm);
             match o.surface.surface().clear() {
                 Ok(()) => o.dark = true,
                 Err(e) => log::warn!("{}: not powered off: {e}", o.screen.name),
@@ -1144,6 +1236,9 @@ impl Tty {
         if o.mode_wanted.is_some() || o.redrive || o.surface.surface().commit_pending() {
             return Err("a mode set waits");
         }
+        if matches!(o.encoding, Encoding::Profile { .. }) && o.pipeline.is_err() {
+            return Err("the screen has an ICC profile, and its hardware applies none");
+        }
         Ok(())
     }
 
@@ -1205,7 +1300,29 @@ impl Tty {
         if o.vrr_capable && o.vrr_on != o.vrr_wanted {
             set_vrr(o);
         }
-        if let Err(e) = o.surface.surface().page_flip([plane], true) {
+        // Its ICC profile, as the frames Stroma draws have it, done by the
+        // plane: started (or changed, or stopped) in the flip that needs
+        // it, and carried on by the kernel through those that follow.
+        let wanted = match &o.encoding {
+            e @ Encoding::Profile { .. } => Some(e.clone()),
+            _ => None,
+        };
+        if o.in_hardware != wanted {
+            let p = o.pipeline.as_ref().map_err(String::clone)?;
+            let profile = match &wanted {
+                Some(Encoding::Profile { profile, srgb }) => Some((&**profile, *srgb)),
+                _ => None,
+            };
+            if let Err(e) = p.flip(&self.drm, o.crtc, *(*fb).as_ref(), o.mode.size(), None, profile) {
+                // Busy is only for now; anything else will be so again.
+                if e.kind() != std::io::ErrorKind::ResourceBusy {
+                    o.pipeline = Err(e.to_string());
+                }
+                return Err(format!("the ICC profile refused by its plane: {e}"));
+            }
+            log::info!("{name}: ICC profile {}", if wanted.is_some() { "applied by its plane" } else { "no longer applied by its plane" });
+            o.in_hardware = wanted;
+        } else if let Err(e) = o.surface.surface().page_flip([plane], true) {
             o.refused.insert(format);
             return Err(format!("flip refused: {e}"));
         }
