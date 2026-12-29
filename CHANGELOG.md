@@ -18,6 +18,10 @@ marked **Breaking** with what to change.
   far more in one drawing without vsync.
 - Added: `stroma msg stats` says how many pictures and buffers of programs
   are kept (`pictures`, `buffers`).
+- **Breaking:** the wheel goes between columns with Mod+Alt, not
+  Mod+Ctrl+Alt: a key less to hold. To have the old keys back, bind
+  `"Mod+Ctrl+Alt+WheelScrollUp" = "focus-column -1"` and
+  `"Mod+Ctrl+Alt+WheelScrollDown" = "focus-column 1"`.
 
 ## 0.1.0-beta.30 — 2026-12-28
 

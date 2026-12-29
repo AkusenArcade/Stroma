@@ -1263,10 +1263,10 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 
 "Mod+Left" = "focus-column -1"
 "Mod+Right" = "focus-column 1"
-# Between columns by the mouse: the wheel with Mod+Ctrl+Alt, a horizontal
+# Between columns by the mouse: the wheel with Mod+Alt, a horizontal
 # scroll (a touchpad, a tilting wheel) with Mod.
-"Mod+Ctrl+Alt+WheelScrollUp" = "focus-column -1"
-"Mod+Ctrl+Alt+WheelScrollDown" = "focus-column 1"
+"Mod+Alt+WheelScrollUp" = "focus-column -1"
+"Mod+Alt+WheelScrollDown" = "focus-column 1"
 "Mod+WheelScrollLeft" = "focus-column -1"
 "Mod+WheelScrollRight" = "focus-column 1"
 "Mod+Up" = "focus-row -1"
