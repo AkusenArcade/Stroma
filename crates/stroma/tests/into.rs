@@ -47,7 +47,12 @@ impl Into {
         let fd: OwnedFd = std::fs::OpenOptions::new().read(true).write(true).open(&path).ok()?.into();
         let gbm = GbmDevice::new(fd).ok()?;
         let fonts: genoma_render::Fonts = Arc::new(Mutex::new(genoma_render::cosmic_text::FontSystem::new()));
+        // One at a time: the Vulkan loader crashed when the tests, side by
+        // side, each made its instance at the same moment.
+        static STARTING: Mutex<()> = Mutex::new(());
+        let starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let renderer = Renderer::spawn(pci, fonts.clone()).ok()?;
+        drop(starting);
         Some(Into { renderer, fonts, allocator: GbmAllocator::new(gbm, GbmBufferFlags::RENDERING) })
     }
 
