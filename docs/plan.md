@@ -1361,7 +1361,7 @@ and Umbriel's a few minutes: a Stroma session one minute old holds 268.
 
 **Memory that only grew** (2026-12-28): his session, three hours old, held
 1.2 GB of heap (most of it in swap) and 1.76 GB of video memory, 475 MB of
-that shared with clients. Four causes, each reproduced headless:
+that shared with clients. Four causes, and a fifth found the day after, each reproduced headless:
 
 | cause | seen as | fix |
 |---|---|---|
@@ -1369,6 +1369,7 @@ that shared with clients. Four causes, each reproduced headless:
 | glibc raises its mmap threshold at the first large block freed, and the heap keeps the next ones | freed and still held | `bound_malloc`, as Genoma has |
 | `colour.feedbacks` was swept only when a monitor changed; each held its `WlSurface`, with its sync points and dmabuf | 1 to 3 syncobj a Vulkan client | swept when the object is destroyed |
 | a buffer destroyed while its commit waited for its acquire point was imported after `forget_buffer` | +19 MB of VRAM a 1080p mpv | the import goes with that picture |
+| Smithay's xwayland-shell hook adds a destruction hook at every commit of an X11 window (found 2026-12-29, his session with a game) | 2 blocks a frame until the window closes; +31 MB in 50 minutes | the serial told to that hook once (`xwayland::hear_serial_once`) |
 
 And a surface destroyed was forgotten only with its window: subsurfaces,
 cursors and drag icons kept their last picture (`Surfaces::sweep_dead`).

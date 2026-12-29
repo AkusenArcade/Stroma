@@ -52,6 +52,43 @@ pub struct X11 {
     learnt: Vec<WindowId>,
 }
 
+/// An X11 window's serial (xwayland-shell) told to Smithay's commit hook
+/// once. Smithay leaves it in the pending state, and its hook adds a
+/// destruction hook at every commit that has one: a game left some 90
+/// bytes a frame until its window closed (Akusen's session, 2026-12-29).
+///
+/// Added when the surface is made, so it runs before Smithay's hook, which
+/// comes with the surface's role: from the second commit the serial is
+/// taken away before that hook, and put back after it, for the surface's
+/// state still says which X11 window it is.
+pub fn hear_serial_once(surface: &WlSurface) {
+    use smithay::wayland::{
+        compositor::{add_pre_commit_hook, with_states},
+        xwayland_shell::XWaylandShellCachedState,
+    };
+    struct Heard(std::sync::Mutex<Option<u64>>);
+    let heard = |s: &smithay::wayland::compositor::SurfaceData| s.data_map.get::<Heard>().and_then(|h| *h.0.lock().unwrap());
+    add_pre_commit_hook::<App, _>(surface, move |_, _, surface| {
+        let first = with_states(surface, |s| {
+            let mut state = s.cached_state.get::<XWaylandShellCachedState>();
+            let Some(serial) = state.pending().serial else { return false };
+            let before = heard(s);
+            if before == Some(serial) {
+                state.pending().serial = None;
+                return false;
+            }
+            *s.data_map.get_or_insert_threadsafe(|| Heard(std::sync::Mutex::new(None))).0.lock().unwrap() = Some(serial);
+            before.is_none()
+        });
+        if first {
+            // After Smithay's, being added now: runs from the next commit.
+            add_pre_commit_hook::<App, _>(surface, move |_, _, surface| {
+                with_states(surface, |s| s.cached_state.get::<XWaylandShellCachedState>().pending().serial = heard(s));
+            });
+        }
+    });
+}
+
 /// Stroma's own connection to its Xwayland, watching the root's
 /// _NET_ACTIVE_WINDOW.
 ///

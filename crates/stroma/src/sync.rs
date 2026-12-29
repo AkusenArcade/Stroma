@@ -63,6 +63,7 @@ impl DrmSyncobjHandler for App {
 
 /// Every commit of a new surface held back until its buffer is ready.
 pub fn watch(surface: &WlSurface) {
+    crate::xwayland::hear_serial_once(surface);
     hold_until_its_time(surface);
     add_pre_commit_hook::<App, _>(surface, |app, _, surface| {
         let (dmabuf, acquire) = with_states(surface, |s| {

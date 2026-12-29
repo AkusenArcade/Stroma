@@ -13,6 +13,9 @@ marked **Breaking** with what to change.
   (a browser's bubbles, Steam's panels) left its picture, and the pictures a
   shell sent stayed in the heap once freed: over a gigabyte of swap after
   three hours. The shell's side needs the next Genoma.
+- Fixed: memory grew with every frame an X11 program drew (games through
+  Proton, Steam) until its window closed: about 0.6 MB a minute in a game,
+  far more in one drawing without vsync.
 - Added: `stroma msg stats` says how many pictures and buffers of programs
   are kept (`pictures`, `buffers`).
 
