@@ -446,7 +446,10 @@ impl App {
         let camera = self.scene.create(Kind::Box, Role::None);
         let _ = self.scene.set(camera, Prop::Overlay, Value::Bool(true), None);
         let _ = self.scene.set(camera, Prop::Attach, Value::Text("corner".into()), None);
-        let _ = self.scene.set(camera, Prop::Present, Value::Bool(false), None);
+        // Of no size, so nothing of it is drawn, but present: a node out of
+        // the layout keeps its transitions waiting.
+        let _ = self.scene.set(camera, Prop::Width, Value::Number(0.0), None);
+        let _ = self.scene.set(camera, Prop::Height, Value::Number(0.0), None);
         let mut head = Head {
             monitor,
             output,
