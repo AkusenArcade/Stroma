@@ -5,6 +5,13 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## 0.1.0-beta.33 — 2026-12-30
+
+- Fixed: on a light theme (Bioma's Paper) the title bars' words and buttons
+  were light on light, and could not be seen. They are dark there, and so are
+  the tabs', the window switcher's, the overview's and the permission
+  question's. Tabs already open follow the theme when it changes.
+
 ## 0.1.0-beta.32 — 2026-12-30
 
 - Added: crash reports. A session that ends by a fault leaves one in
