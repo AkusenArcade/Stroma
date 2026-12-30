@@ -281,7 +281,7 @@ impl App {
                 i.size = i.size.map(|v| v * times as f32);
             }
         }
-        if let Some(rgb) = self.gamma.multiplier() {
+        if let Some(rgb) = self.gamma.multiplier(&self.heads[head].name) {
             let ramp = flat(rgb, [0.0, 0.0, w as f32, h as f32], 1);
             if part.is_some() {
                 list.above.push(ramp);

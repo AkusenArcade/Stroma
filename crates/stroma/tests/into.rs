@@ -425,6 +425,18 @@ fn a_casts_frame_copied_from_the_screens_is_what_it_would_draw() {
     assert_eq!(at(&px, 44, 44)[..3], [0, 255, 0], "the pointer over it");
     assert_eq!(at(&px, 4, 4)[..3], [60, 120, 200], "its part, grown to the edge");
     assert!(apart(&px, &drawn) <= 1, "zoomed, {} from one drawn", apart(&px, &drawn));
+    // Its ramps over it (a night light): on the screen, not in the cast.
+    let mut night = shown(&t, [200, 120, 60]);
+    night.part = Some([0.0, 0.0, 1.0, 1.0]);
+    let mut ramps = blue(0x5157_0c11, Some(Arc::new(vec![255, 128, 64, 255])));
+    (ramps.origin, ramps.size, ramps.blend) = ([0.0, 0.0], [W as f32, H as f32], 1);
+    night.above = vec![ramps];
+    t.renderer.encode(SCREEN, genoma_render::Encoding::Sdr);
+    let on_screen = screen.drawn(&t, night);
+    let seen = at(&on_screen, 32, 32);
+    assert!([15, 60, 200].iter().zip(seen).all(|(a, b)| b.abs_diff(*a) <= 2), "warmed on the screen: {seen:?}");
+    let (px, copied) = cast.copied(&t, &[SCREEN], shown(&t, [200, 120, 60]));
+    assert!(copied && apart(&px, &plain) <= 1, "the cast as it was: {:?}", at(&px, 32, 32));
     // In HDR the screen's canvas is no SDR picture: the next owner's that
     // has one is copied, and with none it is drawn.
     t.renderer.encode(SCREEN, genoma_render::Encoding::Pq { sdr_white: 203.0, srgb: false });

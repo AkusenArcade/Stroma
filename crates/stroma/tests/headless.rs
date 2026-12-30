@@ -1065,10 +1065,46 @@ fn gamma_ramps_tint_the_screen_while_their_client_lives() {
     let [r, g, b] = s.pixel(x, y);
     let near = |a: u8, e: f32| (f32::from(a) - e).abs() <= 2.0;
     assert!(near(r, 192.0) && near(g, 48.0) && near(b, 16.0), "warmer: {:?}", [r, g, b]);
+    // The monitor's, not the picture's: a screenshot is without them.
+    let shot = s.dir.join("night.png");
+    match Command::new("grim").arg(&shot).env_clear().env("XDG_RUNTIME_DIR", &s.dir).env("WAYLAND_DISPLAY", &s.display).status() {
+        Ok(done) => {
+            assert!(done.success());
+            let px = image::open(&shot).unwrap().to_rgb8().get_pixel(x as u32, y as u32).0;
+            assert_eq!(px, [0xc0, 0x60, 0x40], "a screenshot in the monitor's ramps");
+        }
+        Err(_) => eprintln!("no grim: the screenshot skipped"),
+    }
     drop(Killed(s.clients.pop().unwrap()));
     std::thread::sleep(Duration::from_millis(200));
     s.settle();
     assert_eq!(s.pixel(x, y), [0xc0, 0x60, 0x40], "the ramps gone with their client");
+}
+
+/// A program asks for each monitor's ramps by itself, as the protocol has
+/// it: every one of them is given, and one monitor's change it alone.
+#[test]
+fn each_monitor_has_its_own_ramps() {
+    let mut s = Stroma::start_heads("800x600+800x600");
+    s.settle();
+    let names: Vec<String> = s.monitors().into_iter().map(|m| m.name).collect();
+    let before = [0, 1].map(|i| s.pixel_of(&names[i], 400.0, 300.0));
+    let near = |a: [u8; 3], of: [u8; 3], gains: [f32; 3]| (0..3).all(|c| (f32::from(a[c]) - f32::from(of[c]) * gains[c]).abs() <= 2.0);
+    let first = s.client(&["--bar", "10", "--zone", "0", "--gamma", "1", "0.5", "0.25"]);
+    first.wait_for("gamma", Duration::from_secs(5));
+    let second = s.client(&["--bar", "10", "--zone", "0", "--gamma", "0.25", "0.5", "1", "--gamma-monitor", "1"]);
+    second.wait_for("gamma", Duration::from_secs(5));
+    s.settle();
+    let both = |s: &Stroma, said: &str| {
+        assert!(near(s.pixel_of(&names[0], 400.0, 300.0), before[0], [1.0, 0.5, 0.25]), "{said}, the first");
+        assert!(near(s.pixel_of(&names[1], 400.0, 300.0), before[1], [0.25, 0.5, 1.0]), "{said}, the second");
+    };
+    both(&s, "each its own");
+    // One held is not another program's to change.
+    let late = s.client(&["--bar", "10", "--zone", "0", "--gamma", "1", "1", "1"]);
+    late.wait_for("gamma", Duration::from_secs(5));
+    s.settle();
+    both(&s, "still");
 }
 
 #[test]

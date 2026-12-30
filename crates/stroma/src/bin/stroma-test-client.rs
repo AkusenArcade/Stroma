@@ -1194,7 +1194,8 @@ fn main() {
         use smithay_client_toolkit::reexports::protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
         let manager: ZwlrGammaControlManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("zwlr_gamma_control_manager_v1");
         queue.roundtrip(&mut client).expect("the outputs");
-        let output = client.outputs.outputs().next().expect("an output");
+        let nth = value("--gamma-monitor").and_then(|n| n.parse().ok()).unwrap_or(0);
+        let output = client.outputs.outputs().nth(nth).expect("an output");
         let control = manager.get_gamma_control(&output, &qh, Ignore);
         let mut ramps = Vec::with_capacity(256 * 6);
         for g in &gains {

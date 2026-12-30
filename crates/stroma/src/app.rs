@@ -4175,14 +4175,20 @@ impl App {
         let started = Instant::now();
         // Cast: the pointer over the frame rather than in it, so the casts
         // copy it whether they show the pointer or not.
-        let over = cursor && self.is_cast(head);
+        let cast = self.is_cast(head);
+        let over = cursor && cast;
         // Streamed to a device of another size: whole in the middle of the
         // panel (crate::streaming). Its casts have that size, so they draw
         // their own rather than copy this.
         let matched = self.heads[head].matched.map(|_| crate::heads::turned(self.heads[head].mode, self.heads[head].transform));
         let list = match matched {
             Some(panel) => self.mirrored(head, panel),
-            None if over => self.seen_under_pointer(head),
+            // The ramps over it too: the casts are without them.
+            None if cast => {
+                let mut list = if over { self.seen_under_pointer(head) } else { self.seen_bare(head, cursor) };
+                self.ramps_above(&mut list, head);
+                list
+            }
             None => self.seen(head, cursor),
         };
         let pace = &mut self.heads[head].pace;

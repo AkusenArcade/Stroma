@@ -5,6 +5,14 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- Night lights (`wlr-gamma-control`: Bioma's, gammastep, wlsunset): each
+  monitor has its own colours. Only the first was given, and its colours went
+  over every monitor.
+- What a night light does to a monitor is no longer in screenshots, in
+  recordings and in a shared screen: they keep the picture's own colours.
+
 ## 0.1.0-beta.33 — 2026-12-30
 
 - Fixed: on a light theme (Bioma's Paper) the title bars' words and buttons

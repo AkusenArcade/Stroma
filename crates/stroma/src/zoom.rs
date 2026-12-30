@@ -129,17 +129,36 @@ impl App {
     /// A head's frame as its monitor shows it: the part its zoom shows,
     /// the pointer and the ramps over it, at the screen's own pixels.
     pub(crate) fn seen(&mut self, head: usize, cursor: bool) -> DrawList {
-        let Some(part) = self.zoom_part(head) else { return self.composed(head, cursor) };
+        if !self.heads[head].zoom.is_on() {
+            return self.composed(head, cursor);
+        }
+        let mut list = self.seen_bare(head, cursor);
+        self.ramps_above(&mut list, head);
+        list
+    }
+
+    /// `seen` without the ramps: what a cast of the monitor shows.
+    pub(crate) fn seen_bare(&mut self, head: usize, cursor: bool) -> DrawList {
         let scale = self.heads[head].scale as f32;
+        let Some(part) = self.zoom_part(head) else { return self.composed_logical(head, cursor, false).scaled(scale) };
         let mut list = self.composed_logical(head, false, false).scaled(scale);
         list.part = Some(part);
         if cursor {
             list.above = self.cursor_above(head, part);
         }
+        list
+    }
+
+    /// The ramps over a frame rather than in it: over what a zoom has
+    /// grown, and what casts copy is without them.
+    pub(crate) fn ramps_above(&mut self, list: &mut DrawList, head: usize) {
         let mut ramps = DrawList::default();
         self.draw_gamma(&mut ramps, head);
-        list.above.append(&mut ramps.scaled(scale).images);
-        list
+        if ramps.images.is_empty() {
+            return;
+        }
+        list.above.append(&mut ramps.scaled(self.heads[head].scale as f32).images);
+        list.part.get_or_insert([0.0, 0.0, 1.0, 1.0]);
     }
 
     /// The part of a monitor its frame shows, the pointer's place on it

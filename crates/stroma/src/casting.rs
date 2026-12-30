@@ -426,7 +426,7 @@ impl App {
             let over = cursor && !zoomed && shown.as_ref().is_some_and(|s| !s.pointer);
             let way = usize::from(cursor);
             if lists[way].is_none() {
-                lists[way] = Some(if over { self.seen_under_pointer(head) } else { self.seen(head, cursor) });
+                lists[way] = Some(if over { self.seen_under_pointer(head) } else { self.seen_bare(head, cursor) });
             }
             let list = lists[way].clone().expect("made above");
             // Zoomed, the pointer is over the part shown, in no frame
@@ -464,13 +464,14 @@ impl App {
 
     /// A head's frame with the pointer over it, not in it: what is drawn
     /// before the pointer is the same for who shows it and who does not.
-    /// (Zoomed, `seen` does so by itself.)
+    /// (Zoomed, `seen_bare` does so by itself.) Without the ramps, as every
+    /// cast is.
     pub(crate) fn seen_under_pointer(&mut self, head: usize) -> DrawList {
         const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
         if self.heads[head].zoom.is_on() {
-            return self.seen(head, true);
+            return self.seen_bare(head, true);
         }
-        let mut list = self.seen(head, false);
+        let mut list = self.seen_bare(head, false);
         list.above = self.cursor_above(head, WHOLE);
         if !list.above.is_empty() {
             list.part = Some(WHOLE);

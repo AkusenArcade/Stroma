@@ -141,11 +141,13 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
 }
 
 impl App {
-    /// The screen as it stands now, to be drawn at the size programs are told.
+    /// The screen as it stands now, to be drawn at the size programs are
+    /// told, without the monitor's gamma ramps (crate::gamma).
     fn screen_now(&mut self, head: usize, cursor: bool) -> genoma_render::DrawList {
         self.lay_out_windows();
         self.scene.begin_parts();
-        let mut list = self.composed(head, cursor);
+        let scale = self.heads[head].scale as f32;
+        let mut list = self.composed_logical(head, cursor, false).scaled(scale);
         list.turn = self.heads[head].turn();
         self.scene.end_parts();
         list
