@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.32 — 2026-12-30
 
 - Added: crash reports. A session that ends by a fault leaves one in
   `~/.local/state/genoma/crashes`: where in the code, the last log lines, the
