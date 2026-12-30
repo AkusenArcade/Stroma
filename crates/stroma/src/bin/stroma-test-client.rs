@@ -93,6 +93,10 @@
 //! units out of focus, at once (a `soften` timing of none), and says
 //! `softened`.
 //!
+//! `--look RRGGBB` tells it, the same way, the windows' look of a theme with
+//! that background, and says `looked`; with `--then-look RRGGBB` another's
+//! three seconds later, and says `looked again`.
+//!
 //! `--scene-list RRGGBB` has Stroma draw its surface, one shape of that
 //! colour, with no resource sent before or after. `--type MASK KEY` types
 //! one key (evdev's code) on a keyboard of its own, the modifiers told
@@ -1218,6 +1222,26 @@ fn main() {
         queue.roundtrip(&mut client).expect("told");
         println!("softened");
         std::mem::forget(manager);
+    }
+    if let Some(ground) = value("--look").and_then(|c| u32::from_str_radix(&c, 16).ok()) {
+        use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;
+        let manager: StromaSceneManagerV1 = globals.bind(&qh, 5..=5, Ignore).expect("stroma_scene_manager_v1 version 5");
+        let look = |m: &StromaSceneManagerV1, ground: u32| m.window_look(0xc0a0_60ff, 0x8060_20ff, ground << 8 | 0xff, 2.0, 180.0, 12.0);
+        look(&manager, ground);
+        queue.roundtrip(&mut client).expect("told");
+        println!("looked");
+        if let Some(next) = value("--then-look").and_then(|c| u32::from_str_radix(&c, 16).ok()) {
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                look(&manager, next);
+                conn.flush().expect("told");
+                println!("looked again");
+                std::mem::forget(manager);
+            });
+        } else {
+            std::mem::forget(manager);
+        }
     }
     if args.iter().any(|a| a == "--scene-resource") {
         use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;

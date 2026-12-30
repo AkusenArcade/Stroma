@@ -70,6 +70,23 @@ pub struct Look {
     pub tint: [f32; 4],
 }
 
+/// Text on the theme's background: light on a dark one, dark on a light one
+/// (Bioma's own two).
+const LIGHT_INK: [f32; 3] = [0.92, 0.95, 0.90];
+const DARK_INK: [f32; 3] = [0.118, 0.106, 0.086];
+
+impl Look {
+    /// The colour words and glyphs are drawn in over this look's background,
+    /// `alpha` strong: the shell tells the background and not the text, and
+    /// a light theme's hid what was always written light.
+    pub fn ink(&self, alpha: f32) -> [f32; 4] {
+        let [r, g, b, _] = self.ring;
+        let light = 0.299 * r + 0.587 * g + 0.114 * b > 0.5;
+        let [r, g, b] = if light { DARK_INK } else { LIGHT_INK };
+        [r, g, b, alpha]
+    }
+}
+
 impl Default for Look {
     /// Bioma's tokens: the rim, the outline, the background.
     fn default() -> Look {
@@ -1095,6 +1112,11 @@ impl App {
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in ids {
             self.ring_of(id);
+        }
+        // The strips of tabs already drawn are of the old theme until the
+        // windows are next laid out.
+        if self.tabs.any() {
+            self.arrange();
         }
         // A light theme or a dark one: the floating windows' shadow with it.
         self.order();
@@ -4720,5 +4742,19 @@ mod motion_tests {
         assert_eq!(m.open.duration, 0.0);
         m.configured(&c(1.0), false);
         assert!((m.open.duration - 0.5).abs() < 1e-9 && m.moving.spring.is_some());
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// Bioma's dark theme and its light one, Paper.
+    #[test]
+    fn ink_reads_on_the_themes_background() {
+        let on = |ring: u32| Look { ring: srgb(ring), ..Look::default() }.ink(0.55);
+        assert_eq!(on(0x1216_0fff), [0.92, 0.95, 0.90, 0.55]);
+        let paper = on(0xf4f1_eaff);
+        assert!(paper[..3].iter().all(|c| *c < 0.2), "{paper:?}");
     }
 }

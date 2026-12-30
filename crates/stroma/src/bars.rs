@@ -70,9 +70,9 @@ const LOADER_FPS: f32 = 60.0;
 /// How much more see-through than its window a bar is, so that the line
 /// between them shows (Akusen, 2026-12-18).
 pub(crate) const SHEER: f32 = 0.05;
-/// Light text on the theme's dark glass, and quieter.
-const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
-const QUIET: [f32; 4] = [0.92, 0.95, 0.90, 0.55];
+/// How strong the ink is on a window out of focus, and on the disc's outline.
+const QUIET: f32 = 0.55;
+const OUTLINE: f32 = 0.5;
 
 /// What a point of a bar is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +90,7 @@ const BUTTONS: [(Part, &str); 3] = [(Part::Scratchpad, "scratchpad"), (Part::Ful
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BarNodes {
     pub(crate) bar: NodeId,
+    disc: NodeId,
     icon: NodeId,
     /// The neutral glyph where the program's icon is not found: never
     /// another program's.
@@ -97,6 +98,7 @@ pub(crate) struct BarNodes {
     /// Bioma's loader, while the window says it is working, and its
     /// travelling segment.
     loader: NodeId,
+    track: NodeId,
     segment: NodeId,
     title: NodeId,
     buttons: [NodeId; 3],
@@ -155,7 +157,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     }
     num(s, bar, Prop::Height, BAR, None);
     let _ = s.set(bar, Prop::Present, Value::Bool(false), None);
-    col(s, bar, Prop::Fill, look.ring);
     text(s, bar, Prop::Direction, "row");
     text(s, bar, Prop::Align, "center");
     num(s, bar, Prop::PaddingLeft, INSET, None);
@@ -166,9 +167,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     num(s, disc, Prop::Width, DISC, None);
     num(s, disc, Prop::Height, DISC, None);
     num(s, disc, Prop::Radius, DISC / 2.0, None);
-    col(s, disc, Prop::Fill, [look.ring[0] * 0.85, look.ring[1] * 0.85, look.ring[2] * 0.85, 1.0]);
-    col(s, disc, Prop::RimTop, [TEXT[0], TEXT[1], TEXT[2], 0.5]);
-    col(s, disc, Prop::RimBottom, [TEXT[0], TEXT[1], TEXT[2], 0.5]);
     text(s, disc, Prop::Align, "center");
     text(s, disc, Prop::Justify, "center");
     let icon = s.create(Kind::Image, Role::None);
@@ -180,7 +178,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     text(s, fallback, Prop::Icon, "app-fallback");
     num(s, fallback, Prop::Width, DISC * 0.62, None);
     num(s, fallback, Prop::Height, DISC * 0.62, None);
-    col(s, fallback, Prop::Color, QUIET);
     s.append(disc, fallback);
     s.append(bar, disc);
     // Beside the icon, never in its place: replacing it would make the
@@ -199,8 +196,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     num(s, track, Prop::Radius, 3.5 * u, None);
     num(s, track, Prop::Stroke, 1.5 * u, None);
     col(s, track, Prop::Fill, [0.0; 4]);
-    col(s, track, Prop::RimTop, QUIET);
-    col(s, track, Prop::RimBottom, QUIET);
     text(s, track, Prop::Align, "center");
     text(s, track, Prop::Justify, "start");
     num(s, track, Prop::PaddingX, 1.2 * u, None);
@@ -208,7 +203,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     num(s, segment, Prop::Width, 6.0 * u, None);
     num(s, segment, Prop::Height, 2.6 * u, None);
     num(s, segment, Prop::Radius, 1.3 * u, None);
-    col(s, segment, Prop::Fill, QUIET);
     // Stopped, it holds still at the left end, the file's own rest.
     num(s, segment, Prop::Sway, 0.0, None);
     num(s, segment, Prop::SwayRange, 7.6 * u, None);
@@ -219,7 +213,6 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
     let title = s.create(Kind::Text, Role::None);
     text(s, title, Prop::Font, EXPRESSIVE);
     num(s, title, Prop::FontSize, TITLE, None);
-    col(s, title, Prop::Color, QUIET);
     text(s, title, Prop::Ellipsize, "end");
     num(s, title, Prop::Grow, 1.0, None);
     num(s, title, Prop::MinWidth, 0.0, None);
@@ -242,14 +235,15 @@ pub(crate) fn new_bar(s: &mut Scene, cut: NodeId, look: Look) -> BarNodes {
         text(s, g, Prop::Icon, name);
         num(s, g, Prop::Width, GLYPH, None);
         num(s, g, Prop::Height, GLYPH, None);
-        col(s, g, Prop::Color, QUIET);
         s.append(b, g);
         s.append(row, b);
         (buttons[i], glyphs[i]) = (b, g);
     }
     s.append(bar, row);
     s.append(cut, bar);
-    BarNodes { bar, icon, fallback, loader, segment, title, buttons, glyphs }
+    let nodes = BarNodes { bar, disc, icon, fallback, loader, track, segment, title, buttons, glyphs };
+    light_bar(s, nodes, false, look);
+    nodes
 }
 
 /// What a bar's title may take of a frame `w` wide: the rest is the icon's
@@ -261,14 +255,23 @@ pub(crate) fn fit_bar(s: &mut Scene, b: BarNodes, w: f32) {
 }
 
 /// A bar as its window's focus says: the title and glyphs whole on the
-/// window in focus, quieter on the others.
+/// window in focus, quieter on the others. All its colours are here, so that
+/// a theme changed reaches the bars already drawn.
 pub(crate) fn light_bar(s: &mut Scene, b: BarNodes, lit: bool, look: Look) {
-    let ink = if lit { TEXT } else { QUIET };
+    let quiet = look.ink(QUIET);
+    let ink = if lit { look.ink(1.0) } else { quiet };
     col(s, b.title, Prop::Color, ink);
     for g in b.glyphs {
         col(s, g, Prop::Color, ink);
     }
     col(s, b.bar, Prop::Fill, look.ring);
+    col(s, b.disc, Prop::Fill, [look.ring[0] * 0.85, look.ring[1] * 0.85, look.ring[2] * 0.85, 1.0]);
+    for p in [Prop::RimTop, Prop::RimBottom] {
+        col(s, b.disc, p, look.ink(OUTLINE));
+        col(s, b.track, p, quiet);
+    }
+    col(s, b.fallback, Prop::Color, quiet);
+    col(s, b.segment, Prop::Fill, quiet);
 }
 
 impl App {

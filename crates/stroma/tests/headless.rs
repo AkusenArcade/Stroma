@@ -7693,6 +7693,46 @@ fn a_tab_shows_its_programs_icon() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// On a light theme the title bars' and the tabs' words are dark; those
+/// already drawn follow the theme when it changes, nothing else moving.
+#[test]
+fn a_light_theme_turns_the_bars_and_the_tabs_ink_dark() {
+    let mut s = Stroma::start_config(TITLE_BARS);
+    s.client(&["--decorated"]);
+    // The shell, whose own window is one of the group's.
+    let shell = s.client(&["--decorated", "--look", "12160f", "--then-look", "f4f1ea"]);
+    s.settle();
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    let id = s.focused().expect("a window");
+    let p = window_of(&s, id).rect;
+    // The darkest, the commonest (the ground) and the lightest of the
+    // strip of tabs, then of the bar.
+    let span = |s: &mut Stroma, name: &str| -> [(u8, u8, u8); 2] {
+        let shot = s.dir.join(name);
+        s.ask(Request::Screenshot(shot.to_string_lossy().into_owned()));
+        let img = image::open(&shot).unwrap().to_rgba8();
+        [(p[1] - 32.0, p[1] - 10.0), (p[1] + 6.0, p[1] + 34.0)].map(|(top, bottom)| {
+            let mut all = Vec::new();
+            for y in top as u32..bottom as u32 {
+                for x in (p[0] + 24.0) as u32..(p[0] + p[2] - 24.0) as u32 {
+                    all.push(img.get_pixel(x, y).0[1]);
+                }
+            }
+            all.sort_unstable();
+            (all[0], all[all.len() / 2], all[all.len() - 1])
+        })
+    };
+    for (dark, ground, light) in span(&mut s, "theme-dark.png") {
+        assert!(ground < 90 && light > 170, "light words on a dark ground: {dark} {ground} {light}");
+    }
+    assert!(last_said(&shell, "looked again", Duration::from_secs(6)).is_some(), "the theme never changed");
+    s.settle();
+    for (dark, ground, light) in span(&mut s, "theme-paper.png") {
+        assert!(ground > 170 && dark < 90, "dark words on a pale ground: {dark} {ground} {light}");
+    }
+}
+
 /// In the overview a group's strip is drawn over its window, through the
 /// lens; a click on a tab not shown shows it and leaves onto it.
 #[test]

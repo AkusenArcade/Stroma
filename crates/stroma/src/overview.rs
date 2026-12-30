@@ -1728,7 +1728,7 @@ fn field(s: &mut Scene, r: [f32; 4], query: &str, f: f32, look: crate::app::Look
         let _ = s.set(t, Prop::Text, Value::Text(query.to_owned()), None);
         let _ = s.set(t, Prop::Font, Value::Text(EXPRESSIVE.into()), None);
         let _ = s.set(t, Prop::FontSize, Value::Number(FIELD_TEXT), None);
-        let _ = s.set(t, Prop::Color, Value::Color(TEXT), None);
+        let _ = s.set(t, Prop::Color, Value::Color(look.ink(1.0)), None);
         s.append(n, t);
     }
     n
@@ -1753,9 +1753,6 @@ pub(crate) fn icon_dirs() -> Vec<std::path::PathBuf> {
     .into_iter()
     .collect()
 }
-
-/// Light text on the theme's dark glass.
-const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
 
 /// A node placed at a rectangle of its parent's corner.
 fn set_box(s: &mut Scene, n: genoma_scene::NodeId, r: [f32; 4]) {
@@ -1787,7 +1784,7 @@ fn badge(s: &mut Scene, text: &str, at: [f32; 2], look: crate::app::Look) -> gen
     let t = s.create(Kind::Text, Role::None);
     let _ = s.set(t, Prop::Text, Value::Text(text.to_owned()), None);
     let _ = s.set(t, Prop::FontSize, Value::Number(15.0), None);
-    let _ = s.set(t, Prop::Color, Value::Color(TEXT), None);
+    let _ = s.set(t, Prop::Color, Value::Color(look.ink(1.0)), None);
     s.append(n, t);
     n
 }

@@ -504,9 +504,9 @@ impl App {
         let _ = s.set(words, Prop::Direction, Value::Text("column".into()), None);
         let _ = s.set(words, Prop::Align, Value::Text("start".into()), None);
         let _ = s.set(words, Prop::Gap, Value::Number(8.0), None);
-        let t = text(&mut s, &title, panel[2] - 2.0 * PAD, 17.0, TEXT, true);
+        let t = text(&mut s, &title, panel[2] - 2.0 * PAD, 17.0, look.ink(1.0), true);
         s.append(words, t);
-        let t = text(&mut s, &path, panel[2] - 2.0 * PAD, 13.0, MUTED, false);
+        let t = text(&mut s, &path, panel[2] - 2.0 * PAD, 13.0, look.ink(MUTED), false);
         s.append(words, t);
         nodes.push(words);
         for (i, r) in buttons.iter().enumerate() {
@@ -525,8 +525,8 @@ const PAD: f32 = 22.0;
 const BUTTON: (f32, f32) = (120.0, 34.0);
 const LABELS: [&str; 3] = ["DENY", "ALLOW ONCE", "ALWAYS"];
 const ANSWERS: [PermissionAnswer; 3] = [PermissionAnswer::Deny, PermissionAnswer::Once, PermissionAnswer::Always];
-const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
-const MUTED: [f32; 4] = [0.92, 0.95, 0.90, 0.6];
+/// How strong what the program runs is written.
+const MUTED: f32 = 0.6;
 /// The faces Bioma speaks in.
 const EXPRESSIVE: &str = "IBM Plex Serif";
 const TECHNICAL: &str = "Orbitron";
@@ -584,7 +584,7 @@ fn button(s: &mut Scene, label: &str, r: [f32; 4], primary: bool, hovered: bool,
     let _ = s.set(t, Prop::Font, Value::Text(TECHNICAL.into()), None);
     let _ = s.set(t, Prop::FontSize, Value::Number(11.0), None);
     let _ = s.set(t, Prop::Tracking, Value::Number(0.06), None);
-    let ink = if primary { look.ring } else { TEXT };
+    let ink = if primary { look.ring } else { look.ink(1.0) };
     let _ = s.set(t, Prop::Color, Value::Color([ink[0], ink[1], ink[2], 1.0]), None);
     s.append(n, t);
     n

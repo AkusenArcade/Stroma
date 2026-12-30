@@ -32,8 +32,6 @@ const OUT: f64 = 40.0;
 /// Of a window, the middle that a window dragged over it joins.
 const MIDDLE: f64 = 0.3;
 
-const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
-const MUTED: [f32; 4] = [0.92, 0.95, 0.90, QUIET];
 const EXPRESSIVE: &str = "IBM Plex Serif";
 /// A program's icon in its capsule, and the space after it.
 const ICON: f32 = 16.0;
@@ -67,6 +65,13 @@ pub(crate) struct Tabs {
     asked: HashSet<String>,
     /// Where a lookup's thread gives its answer back to the loop.
     pub(crate) icons_found: Option<calloop::channel::Sender<(String, Option<PathBuf>)>>,
+}
+
+impl Tabs {
+    /// Whether there is a group at all.
+    pub(crate) fn any(&self) -> bool {
+        !self.groups.is_empty()
+    }
 }
 
 impl App {
@@ -412,7 +417,7 @@ impl App {
                 col(s, cell, Prop::RimBottom, [0.0; 4]);
                 let _ = s.set(text, Prop::Text, Value::Text(title.clone()), None);
                 let _ = s.set(text, Prop::MaxWidth, Value::Number((each - 20.0 - beside).max(10.0)), None);
-                let _ = s.set(text, Prop::Color, Value::Color(if i == chosen { TEXT } else { MUTED }), None);
+                let _ = s.set(text, Prop::Color, Value::Color(look.ink(quiet)), None);
             }
         }
     }

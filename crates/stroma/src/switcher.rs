@@ -53,9 +53,8 @@ const TILE: f32 = 180.0;
 const TILE_ICON: f32 = 64.0;
 /// How much of the theme's primary lights the choice.
 const LIT: f32 = 0.24;
-/// Light text on the theme's dark glass, as the overview's.
-const TEXT: [f32; 4] = [0.92, 0.95, 0.90, 1.0];
-const QUIET: [f32; 4] = [0.92, 0.95, 0.90, 0.6];
+/// How strong what says which windows are listed is written.
+const QUIET: f32 = 0.6;
 /// The face Bioma's launcher speaks in.
 const EXPRESSIVE: &str = "IBM Plex Serif";
 /// Bioma's `content_fade`, in seconds at the opening's whole time
@@ -780,12 +779,12 @@ impl App {
             let _ = over.set(line, Prop::Justify, Value::Text("center".into()), None);
             let _ = over.set(line, Prop::Gap, Value::Number(10.0), None);
             if let Some(said) = scope.says().map(str::to_owned).or_else(|| app.then(|| "This program".to_owned())) {
-                line_pill(&mut over, line, None, &said, QUIET, look);
+                line_pill(&mut over, line, None, &said, look.ink(QUIET), look);
             }
             // A working window's spinner glyph left out, as its bar does.
             let words = crate::bars::settled(&title).1;
             let words = if words.is_empty() { app_id } else { words.to_owned() };
-            line_pill(&mut over, line, chosen_icon.as_deref(), &words, TEXT, look);
+            line_pill(&mut over, line, chosen_icon.as_deref(), &words, look.ink(1.0), look);
             nodes.push(line);
         }
         over.set_children(root, &nodes);
