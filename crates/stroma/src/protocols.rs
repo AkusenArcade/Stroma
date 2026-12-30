@@ -413,23 +413,22 @@ impl App {
             }
             InputEvent::Keyboard { event } => {
                 let device = event.device();
-                if self.protocols.typing_with.as_ref() != Some(&device) {
-                    if let Some(keymap) = device.keymap()
-                        && let Err(e) = k.set_keymap_from_keymap_file(self, keymap)
-                    {
-                        log::warn!("a program's keyboard: its keymap refused: {e:?}");
-                        return;
-                    }
-                    self.protocols.typing_with = Some(device.clone());
+                if !self.type_with(&device) {
+                    return;
                 }
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                 k.input_from_source::<(), _>(device.source(), self, event.key_code(), event.state(), serial, event.time(), |_, _, _| {
                     smithay::input::keyboard::FilterResult::Forward
                 });
             }
+            // The Shift of a first capital comes before its key: it takes the
+            // keymap as a key does. Letting go of nothing takes nothing.
             InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers { device, mods_depressed, mods_latched, mods_locked, group })
-                if self.protocols.typing_with.as_ref() == Some(&device) =>
+                if self.protocols.typing_with.as_ref() == Some(&device) || (mods_depressed | mods_latched | mods_locked | group) != 0 =>
             {
+                if !self.type_with(&device) {
+                    return;
+                }
                 k.with_xkb_state(self, |mut c| c.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group));
             }
             _ => {}
@@ -438,6 +437,22 @@ impl App {
 }
 
 impl App {
+    /// The seat's keymap a program's keyboard's, if it is not already.
+    fn type_with(&mut self, device: &VirtualKeyboardDevice) -> bool {
+        if self.protocols.typing_with.as_ref() == Some(device) {
+            return true;
+        }
+        let Some(k) = self.server.seat.get_keyboard() else { return false };
+        if let Some(keymap) = device.keymap()
+            && let Err(e) = k.set_keymap_from_keymap_file(self, keymap)
+        {
+            log::warn!("a program's keyboard: its keymap refused: {e:?}");
+            return false;
+        }
+        self.protocols.typing_with = Some(device.clone());
+        true
+    }
+
     /// A real keyboard's key: Stroma's keymap back if a program's typed last.
     pub fn keymap_back(&mut self) {
         if self.protocols.typing_with.take().is_none() {

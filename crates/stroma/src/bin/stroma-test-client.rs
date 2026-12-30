@@ -93,6 +93,10 @@
 //! units out of focus, at once (a `soften` timing of none), and says
 //! `softened`.
 //!
+//! `--scene-list RRGGBB` has Stroma draw its surface, one shape of that
+//! colour, with no resource sent before or after. `--type MASK KEY` types
+//! one key (evdev's code) on a keyboard of its own, the modifiers told
+//! before anything else it types.
 //! `--scene-resource` sends a picture over stroma-scene-v1, as a shell does
 //! before the lists that name it, and says `resource`.
 //!
@@ -1226,6 +1230,57 @@ fn main() {
         queue.roundtrip(&mut client).expect("sent");
         println!("resource");
         std::mem::forget(manager);
+    }
+    if let Some(colour) = value("--scene-list").and_then(|c| u32::from_str_radix(&c, 16).ok()) {
+        use genoma_scene::{Kind, Prop, Role, Scene, Value};
+        use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;
+        let fonts = std::sync::Arc::new(std::sync::Mutex::new(genoma_render::cosmic_text::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let (root, shape) = (scene.root(), scene.create(Kind::Capsule, Role::None));
+        scene.append(root, shape);
+        let part = |shift: u32| ((colour >> shift) & 0xff) as f32 / 255.0;
+        for (p, v) in [
+            (Prop::Width, Value::Number(300.0)),
+            (Prop::Height, Value::Number(40.0)),
+            (Prop::Radius, Value::Number(0.0)),
+            (Prop::Fill, Value::Color([part(16), part(8), part(0), 1.0])),
+        ] {
+            scene.set(shape, p, v, None).expect("a shape");
+        }
+        scene.layout(None, None);
+        let (list, resources) = genoma_render::wire::Encoder::default().encode(&scene.draw_list(1.0));
+        assert!(resources.is_empty(), "a shape needs no resource");
+        // No glass: no shapes, and its five numbers at nothing.
+        let bytes = [vec![0u8; 24], list].concat();
+        let fd = rustix::fs::memfd_create(c"list", rustix::fs::MemfdFlags::CLOEXEC).expect("a memfd");
+        rustix::io::write(&fd, &bytes).expect("written");
+        let manager: StromaSceneManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("stroma_scene_manager_v1");
+        let surface = client.shell.wl_surface().clone();
+        let drawn = manager.get_scene(&surface, &qh, Ignore);
+        drawn.set_list(std::os::fd::AsFd::as_fd(&fd), bytes.len() as u32, 1.0);
+        surface.commit();
+        queue.roundtrip(&mut client).expect("sent");
+        println!("list");
+        std::mem::forget((manager, drawn));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--type") {
+        use smithay_client_toolkit::reexports::protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
+        let (mods, key): (u32, u32) = (args[i + 1].parse().expect("a mask"), args[i + 2].parse().expect("a key"));
+        queue.roundtrip(&mut client).expect("the seat");
+        let seat = client.seats.seats().next().expect("a seat");
+        let manager: ZwpVirtualKeyboardManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("zwp_virtual_keyboard_manager_v1");
+        let keyboard = manager.create_virtual_keyboard(&seat, &qh, Ignore);
+        let keymap = b"xkb_keymap { xkb_keycodes { include \"evdev\" }; xkb_types { include \"complete\" }; xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us\" }; };\0";
+        let fd = rustix::fs::memfd_create(c"keymap", rustix::fs::MemfdFlags::CLOEXEC).expect("a memfd");
+        rustix::io::write(&fd, keymap).expect("written");
+        keyboard.keymap(1, std::os::fd::AsFd::as_fd(&fd), keymap.len() as u32);
+        keyboard.modifiers(mods, 0, 0, 0);
+        keyboard.key(0, key, 1);
+        keyboard.key(1, key, 0);
+        keyboard.modifiers(0, 0, 0, 0);
+        queue.roundtrip(&mut client).expect("typed");
+        println!("typed");
+        std::mem::forget((manager, keyboard));
     }
     if let Some(i) = args.iter().position(|a| a == "--tissue-look") {
         use scene_protocol::stroma_scene_manager_v1::StromaSceneManagerV1;

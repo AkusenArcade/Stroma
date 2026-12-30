@@ -279,6 +279,8 @@ pub struct App {
     /// edge: its plate and windows go there at once, not across.
     pub(crate) pad_jumps: bool,
     pub exit: bool,
+    /// It ends for something that broke (crate::crash), not asked to.
+    pub failed: bool,
     pub(crate) start: Instant,
     /// How long Stroma's own motion takes: the shell's pace once told.
     pub motion: Motion,
@@ -590,6 +592,7 @@ impl App {
             pad_lens,
             pad_took_pointer: false,
             exit: false,
+            failed: false,
             start: Instant::now(),
             motion,
             opening: HashSet::new(),

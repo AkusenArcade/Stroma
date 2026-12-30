@@ -5,6 +5,18 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- Added: crash reports. A session that ends by a fault leaves one in
+  `~/.local/state/genoma/crashes`: where in the code, the last log lines, the
+  graphics card, the monitors and the windows' programs without their titles.
+  `stroma crash` prints the last one. Nothing is sent anywhere.
+- Fixed: should the thread that draws die, the session ends and says so,
+  instead of staying on a still picture.
+- Fixed: the first letter typed by a program (`wtype`, an on-screen keyboard)
+  lost its Shift.
+- Fixed: a shell's surface made of shapes and texts alone was never drawn.
+
 ## 0.1.0-beta.31 — 2026-12-30
 
 - Fixed: memory grew for as long as the session lasted. Every program drawing

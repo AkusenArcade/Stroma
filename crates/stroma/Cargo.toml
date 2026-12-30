@@ -10,6 +10,7 @@ publish.workspace = true
 stroma-space = { path = "../stroma-space" }
 stroma-config = { path = "../stroma-config" }
 stroma-ipc = { path = "../stroma-ipc" }
+genoma-crash.workspace = true
 genoma-core.workspace = true
 genoma-scene.workspace = true
 genoma-render.workspace = true

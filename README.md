@@ -96,7 +96,12 @@ stroma config binds          # every key, and where it comes from
 stroma config bind mine Mod+B "spawn firefox"   # into mine.toml
 stroma msg windows           # the running compositor, as JSON
 stroma msg action toggle-overview
+stroma crash                 # the last crash report (`stroma crash list`: all)
 ```
+
+A session that ends by a fault leaves a report in
+`~/.local/state/genoma/crashes` (`$XDG_STATE_HOME`), sent nowhere: read it,
+then attach it to an [issue](https://github.com/AkusenArcade/Stroma/issues).
 
 Stroma's own keys lie under what the files bind. The first ones to know:
 

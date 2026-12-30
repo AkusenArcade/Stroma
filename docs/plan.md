@@ -1462,6 +1462,18 @@ Accepted, or left:
   device that says no size is taken as 16:9; `size = [w, h]` overrides
   both. Windows of Steam's and of its games come to that monitor.
 
+### Added 2026-12-30
+
+- [x] **Crash reports** (crate::crash), Genoma's own (genoma-crash, its
+  `docs/1.0-plan.md` 1): a panic, a fatal signal or a broken event loop
+  leaves one in `$XDG_STATE_HOME/genoma/crashes`, with the monitors and the
+  windows' app-ids and places, never their titles. `stroma crash` prints the
+  last. The drawing thread gone ends the session with exit 1; it used to
+  leave a still picture. Bioma says it once at the next start. Tried
+  headless: a panic on the main thread and on the drawing one, SIGSEGV,
+  SIGABRT, SIGTERM, a session at rest. Not tried: on the screens, a driver's
+  own crash.
+
 ## Later, or maybe
 
 - Activity memory: things used together drawn near; "as yesterday at 18"

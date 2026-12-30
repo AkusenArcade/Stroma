@@ -3315,6 +3315,35 @@ fn a_see_through_window_gone_clear_frosts_nothing() {
     assert!(step > 300, "the stripes frosted behind a clear window: a step of only {step}");
 }
 
+/// A surface of shapes and texts alone sends no resource before its list:
+/// Stroma once dropped such a list without a word, and the surface was
+/// never seen (Genoma's `examples/keyboard`, 2026-12-30).
+#[test]
+fn a_list_with_no_resource_is_drawn() {
+    let mut s = Stroma::start();
+    let c = s.client(&["--bar", "40", "--scene-list", "ff0000"]);
+    c.wait_for("list", Duration::from_secs(5));
+    let until = Instant::now() + Duration::from_secs(5);
+    while s.pixel(100.0, 20.0) != [255, 0, 0] {
+        assert!(Instant::now() < until, "the shape is not there: {:?}", s.pixel(100.0, 20.0));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A program's keyboard says Shift before the first letter it types: Stroma
+/// once heard its modifiers only from its first key on, and the capital was
+/// a small letter (2026-12-30).
+#[test]
+fn the_first_letter_a_program_types_keeps_its_shift() {
+    let mut s = Stroma::start();
+    let field = s.client(&["--keys", "on_demand"]);
+    field.wait_for("keys", Duration::from_secs(5));
+    s.client(&["--bar", "10", "--type", "1", "30"]);
+    // Each is looked for after the one before it.
+    field.wait_for("mods 1", Duration::from_secs(5));
+    field.wait_for("key 30 pressed", Duration::from_secs(5));
+}
+
 /// What a shell sent to be drawn (its fonts, its pictures) goes when it
 /// does: started again ten times, it would have left ten copies.
 #[test]
@@ -9358,4 +9387,47 @@ fn an_idle_inhibitor_left_on_a_surface_still_holds() {
     let watcher = s.client(&["--idle", "500"]);
     std::thread::sleep(Duration::from_millis(2000));
     assert!(!watcher.said("idle"), "idle while an inhibitor is left");
+}
+
+/// A fatal signal leaves a report, named and readable, with no window's
+/// title in it; `stroma crash` prints it. A session asked to end leaves none.
+#[test]
+fn a_crash_leaves_a_report() {
+    let mut s = Stroma::start();
+    let _c = s.client(&[]);
+    s.settle();
+    let pid = s.child.id() as i32;
+    // One byte: no core dump in the machine's journal for a crash made on
+    // purpose (a limit of 0 does not stop a handler that is a program).
+    let none = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+    // SAFETY: a limit of, and a signal to, our own child.
+    unsafe {
+        libc::prlimit(pid, libc::RLIMIT_CORE, &none, std::ptr::null_mut());
+        libc::kill(pid, libc::SIGSEGV);
+    }
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(s.child.wait().unwrap().signal(), Some(libc::SIGSEGV));
+    let printed = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_stroma")).arg("crash").env_clear().env("HOME", &s.dir).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // Finished by a process of its own; a debug build's names take it a while.
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut report = printed();
+    while !report.contains("== Backtrace") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        report = printed();
+    }
+    for wanted in ["program     stroma ", "SIGSEGV", "stroma::run", "screens     headless"] {
+        assert!(report.contains(wanted), "no {wanted:?} in\n{report}");
+    }
+    assert!(!report.contains("Stroma test client"), "{report}");
+
+    // The next one's turn.
+    drop(s);
+    let mut s = Stroma::start();
+    // SAFETY: a signal to our own child.
+    unsafe { libc::kill(s.child.id() as i32, libc::SIGTERM) };
+    assert!(s.child.wait().unwrap().success());
+    assert_eq!(std::fs::read_dir(s.dir.join(".local/state/genoma/crashes")).unwrap().count(), 0);
 }

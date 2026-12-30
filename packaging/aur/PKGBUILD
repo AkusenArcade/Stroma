@@ -43,7 +43,9 @@ optdepends=(
 makedepends=('cargo' 'clang' 'git')
 # libspa builds a small C shim that makepkg's LTO turns into bitcode, which
 # Rust's linker cannot resolve (undefined spa_format_parse_libspa_rs).
-options=('!lto')
+# The function names stay in (package() takes out the rest): a crash report
+# without them says nothing.
+options=('!lto' '!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz"
         "genoma-${_genoma#v}.tar.gz::https://github.com/AkusenArcade/Genoma/archive/refs/tags/$_genoma.tar.gz")
 sha256sums=('93da18d287c61c0e9405ca1e6f4f1c316cee4d7251ff8d2bb84096f994b7558d'
@@ -69,6 +71,7 @@ build() {
 package() {
     cd "$srcdir/Stroma"
     install -Dm755 target/release/stroma "$pkgdir/usr/bin/stroma"
+    strip --strip-debug "$pkgdir/usr/bin/stroma"
     install -Dm755 scripts/stroma-session "$pkgdir/usr/bin/stroma-session"
     install -Dm644 dist/stroma.desktop "$pkgdir/usr/share/wayland-sessions/stroma.desktop"
     install -Dm644 dist/stroma.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/stroma.portal"

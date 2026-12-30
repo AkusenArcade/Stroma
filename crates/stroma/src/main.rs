@@ -8,6 +8,7 @@
 //!   stroma --config <file>        another configuration
 //!   stroma msg …                  asks a running Stroma (see `stroma msg`)
 //!   stroma config …               reads and changes the configuration's files
+//!   stroma crash [list]           the last crash report, or all of them
 
 mod access;
 mod app;
@@ -16,6 +17,7 @@ mod bars;
 mod backend;
 mod config_cli;
 mod constraints;
+mod crash;
 mod focus;
 mod frames_watched;
 mod found;
@@ -78,6 +80,7 @@ mod zones;
 mod zoom;
 
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -135,7 +138,17 @@ fn main() {
     if args.first().map(String::as_str) == Some("config") {
         std::process::exit(config_cli::run(&args[1..]));
     }
-    env_logger::Builder::from_env(env_logger::Env::new().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")).init();
+    if args.first().map(String::as_str) == Some("crash") {
+        if let Err(e) = genoma_crash::command(&args[1..], Some("stroma")) {
+            eprintln!("stroma crash: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let logger = env_logger::Builder::from_env(env_logger::Env::new().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")).build();
+    log::set_max_level(logger.filter());
+    // The last lines are kept for a crash report. For as long as the program.
+    let _ = log::set_logger(Box::leak(Box::new(genoma_crash::Tee(logger))));
     let o = match options(&args) {
         Ok(o) => o,
         Err(e) => {
@@ -198,6 +211,7 @@ fn cursor_path() {
 }
 
 fn run(o: Options) -> Result<(), String> {
+    let panics = crash::watch();
     // None where it is looked for: the default one written, the person's
     // from then on. A file named on the command line is never written.
     let path = match o.config {
@@ -228,7 +242,10 @@ fn run(o: Options) -> Result<(), String> {
     let gpu = seat.as_ref().and_then(|s| s.pci.clone()).or_else(|| std::env::var("STROMA_GPU").ok());
     let fonts = Arc::new(Mutex::new(FontSystem::new()));
     let renderer = Renderer::spawn(gpu, fonts.clone()).map_err(|e| format!("renderer: {e}"))?;
-    log::info!("{} ({})", renderer.adapter_info().name, renderer.adapter_info().device_pci_bus_id);
+    let card = renderer.adapter_info();
+    log::info!("{} ({})", card.name, card.device_pci_bus_id);
+    genoma_crash::fact("gpu", &format!("{}, {} {}", card.name, card.driver, card.driver_info));
+    panics.follow(&events.handle())?;
 
     let display: Display<App> = Display::new().map_err(|e| e.to_string())?;
     let headless = o.headless.is_some();
@@ -310,6 +327,7 @@ fn run(o: Options) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         app.portal = portal::Portal::start(calls);
     }
+    genoma_crash::fact("screens", app.backend.name());
     log::info!("{}: WAYLAND_DISPLAY={} {}={}", app.backend.name(), app.server.socket, stroma_ipc::SOCKET_ENV, socket_path.display());
     // A session: what systemd and D-Bus start (portals, the programs a
     // notification or a link opens) finds Stroma, before the startup
@@ -336,25 +354,35 @@ fn run(o: Options) -> Result<(), String> {
 
     // Asleep until a client, the compositor around or a due frame wakes it:
     // at rest, no wake-ups at all.
-    while !app.exit {
-        let timeout = app.backend.timeout(Instant::now());
-        if let Err(e) = events.dispatch(timeout, &mut app) {
-            log::error!("event loop: {e}");
-            break;
-        }
-        // A request on the socket is the asker's wake-up, not Stroma's.
-        if !std::mem::take(&mut app.asked) {
-            app.wakeups += 1;
-        }
-        if app.backend.ready(Instant::now()) {
-            app.frame();
-        }
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        while !app.exit {
+            let timeout = app.backend.timeout(Instant::now());
+            if let Err(e) = events.dispatch(timeout, &mut app) {
+                log::error!("event loop: {e}");
+                genoma_crash::failed(&format!("the event loop broke: {e}"));
+                app.failed = true;
+                break;
+            }
+            // A request on the socket is the asker's wake-up, not Stroma's.
+            if !std::mem::take(&mut app.asked) {
+                app.wakeups += 1;
+            }
+            if app.backend.ready(Instant::now()) {
+                app.frame();
+            }
         app.lock_unseen();
-        app.tell();
-        app.tell_toplevels();
-        app.tell_workspaces();
-        let _ = app.server.handle.flush_clients();
-        app.backend.flush();
+            app.tell();
+            app.tell_toplevels();
+            app.tell_workspaces();
+            let _ = app.server.handle.flush_clients();
+            app.backend.flush();
+        }
+    }));
+    if let Err(panic) = ended {
+        crash::attach(&app);
+        // What unwinds from here on may panic again, and is not news.
+        genoma_crash::close();
+        resume_unwind(panic);
     }
     app.stop_xwayland();
     if o.session {
@@ -362,5 +390,5 @@ fn run(o: Options) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(&socket_path);
     log::info!("{} frames", app.frames);
-    Ok(())
+    if app.failed { Err("ended by a fault, see `stroma crash`".into()) } else { Ok(()) }
 }

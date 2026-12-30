@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 # Genoma is the checkout beside this repository (Genoma/ next to Stroma/);
 # the package puts the tag it names there (packaging/aur/PKGBUILD).
+genoma-crash = { path = "../Genoma/crates/genoma-crash" }
 genoma-core = { path = "../Genoma/crates/genoma-core" }
 genoma-scene = { path = "../Genoma/crates/genoma-scene" }
 genoma-render = { path = "../Genoma/crates/genoma-render" }

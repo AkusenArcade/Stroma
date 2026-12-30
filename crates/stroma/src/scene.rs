@@ -66,7 +66,10 @@ impl SceneState {
     /// True when something changed.
     pub fn commit(&mut self, client: Option<ClientId>, surface: &WlSurface) -> bool {
         let Some((bytes, scale)) = self.pending.remove(&surface.id()) else { return false };
-        let Some(decoder) = client.and_then(|c| self.decoders.get_mut(&c)) else { return false };
+        let Some(client) = client else { return false };
+        // The first list may come before any resource: one of shapes and
+        // texts alone needs none.
+        let decoder = self.decoders.entry(client).or_insert_with(|| Decoder::new(self.fonts.clone()));
         match parse(decoder, &bytes, scale) {
             Ok(shown) => {
                 self.shown.insert(surface.id(), shown);
