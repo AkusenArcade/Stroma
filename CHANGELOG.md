@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.34 — 2026-12-31
 
 - Night lights (`wlr-gamma-control`: Bioma's, gammastep, wlsunset): each
   monitor has its own colours. Only the first was given, and its colours went
