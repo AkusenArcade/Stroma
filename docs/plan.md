@@ -1376,16 +1376,28 @@ cursors and drag icons kept their last picture (`Surfaces::sweep_dead`).
 Eight wallpapers: 263 MB, back to 125 once aged, against 277 before. Five
 mpv: 228 MB of VRAM at the end as after the first, against 305. Overview,
 width and fullscreen toggled 24 to 32 times rise and level off, and fall
-back when the windows rest. How much of the live session's figures this
-accounts for is to be read after some hours on the new binaries
-(`stroma msg stats`: `pictures`, `buffers`).
+back when the windows rest. Read in his session, 2026-12-30, on the new
+binary: nearly six hours idle and 41 minutes of the game, both flat (65 MB
+of anonymous memory and 611 MiB of VRAM in the game, 36 MB in swap).
 
-Leads already known:
-- Bioma holds about 35 MB more PSS on Stroma (129 against 90–98 MB), though
-  it draws less there.
-- Stroma's VRAM grows from about 220 to 770 MB with one animated client:
-  the leaks above are fixed; to be measured again in a session.
-- The glass's GPU cost (frost rebuilt where damage meets it).
+**Closed 2026-12-30** (Akusen). The last readings, in the same game
+(Phantom Blade Zero, ICC profile, 20 s each, Bioma of that day):
+
+| HDMI-A-1 shows | scanout | CPU % | GPU time % | HDMI-A-1 fps |
+|---|---|---|---|---|
+| Steam's window | direct | 15.0 | 0.65 | 84 |
+| an empty room, its organisms | direct | 23.0–23.6 | 2.2 | 84–85 |
+
+Umbriel's, on 2026-12-28: CPU 14.5, GPU 4.2 (another scene, and what
+HDMI-A-1 showed was not written down). HDMI-A-1 is down from 118–120:
+all that Bioma moves there by itself keeps to 60 or 30, and the rest is
+taken to be surfaces committing on either side of a refresh (not proven).
+The game's own fps are not compared: the scene differed and the card was full.
+
+Accepted, or left:
+- Bioma holds about 35 MB more PSS on Stroma (accepted, 2026-12-28).
+- The glass over the desktop's organisms is the difference between the two
+  rows above.
 
 ### Added 2026-12-17
 
