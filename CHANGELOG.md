@@ -5,14 +5,14 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.31 — 2026-12-30
 
 - Fixed: memory grew for as long as the session lasted. Every program drawing
   with Vulkan left its last buffers in video memory when it closed (19 MB for
   a video at 1080p), every part of a window taken away while the window stayed
   (a browser's bubbles, Steam's panels) left its picture, and the pictures a
   shell sent stayed in the heap once freed: over a gigabyte of swap after
-  three hours. The shell's side needs the next Genoma.
+  three hours. The shell's side needs Genoma 0.1.61.
 - Fixed: memory grew with every frame an X11 program drew (games through
   Proton, Steam) until its window closed: about 0.6 MB a minute in a game,
   far more in one drawing without vsync.
