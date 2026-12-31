@@ -9843,3 +9843,128 @@ fn runs_in_place(s: &Stroma, file: &std::path::Path, terminal: u64) -> u64 {
     assert!(!listed(s).contains(&terminal), "{}", s.log());
     film
 }
+
+// Tabs pulled off a browser's strip (crate::tearoff).
+
+/// A browser beside another window, a tab pulled down off its strip: the
+/// test, the browser, its client, and where its window is.
+fn browser(args: &[&str], rules: &str) -> (Stroma, u64, Client, [f64; 4]) {
+    let mut s = Stroma::start_config(&format!("[gestures]\n[input]\nfocus-follows-mouse = true\n{rules}"));
+    s.coloured("c06040");
+    let c = s.client(&[&["--app-id", "browser", "--colour", "4060c0"], args].concat());
+    s.settle();
+    let b = s.focused().unwrap();
+    let p = s.place(b);
+    s.input(Input::Motion { x: p[0] + 100.0, y: p[1] + 10.0 });
+    s.settle();
+    s.input(Input::Button { button: 272, pressed: true });
+    c.wait_for("dragging", Duration::from_secs(5));
+    (s, b, c, p)
+}
+
+fn drag_to(s: &Stroma, from: (f64, f64), to: (f64, f64)) {
+    for i in 1..=8 {
+        let f = f64::from(i) / 8.0;
+        s.input(Input::Motion { x: from.0 + (to.0 - from.0) * f, y: from.1 + (to.1 - from.1) * f });
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+const TORN: [u8; 3] = [0x90, 0x90, 0x90];
+
+/// The tab is a window under the pointer as soon as it is off the strip,
+/// the others still; back over the strip it is the browser's again; let go
+/// over the desktop it is a tile of its own, and its client is told it was
+/// dropped before it is told nothing took it.
+#[test]
+fn a_tab_pulled_off_a_browser_is_a_window_where_it_is_let_go() {
+    let (s, b, c, p) = browser(&["--tabs"], "");
+    let n = s.windows().len();
+    let strip = (p[0] + 100.0, p[1] + 10.0);
+    let page = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    drag_to(&s, strip, page);
+    c.wait_for("torn", Duration::from_secs(5));
+    s.settle();
+    assert_eq!(s.place(b), p, "the browser stays where it is\n{:#?}\n{}", s.windows(), s.log());
+    // Drawn small and see-through under the pointer: neither the page's
+    // colour nor its own.
+    let there = s.pixel(page.0 + 10.0, page.1 + 20.0);
+    assert!(there != VIDEO && there[0] > 0x40, "{there:?}");
+    // Back in the strip.
+    drag_to(&s, page, strip);
+    c.wait_for("docked", Duration::from_secs(5));
+    s.settle();
+    assert_eq!((s.windows().len(), s.place(b)), (n, p), "{}", s.log());
+    assert_eq!(s.pixel(page.0, page.1), VIDEO);
+    // Out again, and let go over the page: beside the browser.
+    drag_to(&s, strip, page);
+    c.wait_for("torn", Duration::from_secs(5));
+    s.settle();
+    s.input(Input::Button { button: 272, pressed: false });
+    c.wait_for("drag dropped", Duration::from_secs(5));
+    c.wait_for("drag cancelled", Duration::from_secs(5));
+    s.settle();
+    let w = s.windows();
+    assert_eq!(w.len(), n + 1, "{}", s.log());
+    let torn = w.iter().find(|w| w.title.as_deref() == Some("Stroma test child")).unwrap();
+    assert!(!torn.floating && torn.focused && torn.column > 0, "{torn:?}");
+    assert_eq!(s.pixel(torn.rect[0] + torn.rect[2] / 2.0, torn.rect[1] + torn.rect[3] / 2.0), TORN);
+    // Nothing left of the drag: the pointer is the windows' again.
+    s.input(Input::Motion { x: torn.rect[0] + 60.0, y: torn.rect[1] + 60.0 });
+    s.settle();
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
+}
+
+/// Escape: the client is told the drag was cancelled and no more, and with
+/// its window gone everything is as before.
+#[test]
+fn escape_gives_a_pulled_tab_back() {
+    let (s, b, c, p) = browser(&["--tabs"], "");
+    drag_to(&s, (p[0] + 100.0, p[1] + 10.0), (p[0] + 200.0, p[1] + 300.0));
+    c.wait_for("torn", Duration::from_secs(5));
+    s.settle();
+    s.key(1, true);
+    s.key(1, false);
+    s.settle();
+    let said = c.wait_for("drag ", Duration::from_secs(5));
+    assert_eq!(said, "drag cancelled");
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    assert_eq!(s.place(b)[2], p[2]);
+}
+
+/// A rule that floats the browser's windows: the tab floats where it is let
+/// go, held where its client said.
+#[test]
+fn a_tab_of_a_floating_browser_floats_where_it_is_let_go() {
+    let (s, _, c, p) = browser(&["--tabs", "--fixed", "600", "400"], "[[rule]]\ntitle = \"^Stroma test child$\"\nfloating = true\n");
+    let to = (p[0] + 300.0, p[1] + 250.0);
+    drag_to(&s, (p[0] + 100.0, p[1] + 10.0), to);
+    c.wait_for("torn", Duration::from_secs(5));
+    s.settle();
+    let to2 = (to.0 + 150.0, to.1 + 80.0);
+    drag_to(&s, to, to2);
+    s.input(Input::Button { button: 272, pressed: false });
+    s.settle();
+    let w = s.windows().into_iter().find(|w| w.title.as_deref() == Some("Stroma test child")).unwrap();
+    assert!(w.floating);
+    assert!((w.rect[0] - (to2.0 - 100.0)).abs() < 2.0 && (w.rect[1] - (to2.1 - 10.0)).abs() < 2.0, "{w:?} {to2:?}");
+}
+
+/// A browser of one tab: its window itself is carried, and lands as one
+/// moved by hand.
+#[test]
+fn a_window_of_one_tab_is_carried_whole() {
+    let (s, b, c, p) = browser(&["--one-tab"], "");
+    let before = window_of(&s, b).column;
+    let other = s.windows().into_iter().find(|w| w.id != b).unwrap().rect;
+    drag_to(&s, (p[0] + 100.0, p[1] + 10.0), (other[0] + 20.0, other[1] + 300.0));
+    s.settle();
+    s.input(Input::Button { button: 272, pressed: false });
+    c.wait_for("drag dropped", Duration::from_secs(5));
+    s.settle();
+    let now = window_of(&s, b);
+    assert!(now.column != before && !now.floating, "{before} {now:?} {}", s.log());
+    assert_eq!(s.windows().len(), 2);
+}

@@ -73,6 +73,7 @@ mod touch;
 mod sync;
 mod tabs;
 mod tearing;
+mod tearoff;
 mod tissues;
 mod watch;
 mod window;

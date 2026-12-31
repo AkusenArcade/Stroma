@@ -36,6 +36,9 @@ pub struct Moving {
     /// Where it was taken, from its corner, at its full size.
     pub grab: (f32, f32),
     pub since: Instant,
+    /// Carried by a drag of data (crate::tearoff), which the windows under
+    /// it hear of.
+    pub torn: bool,
 }
 
 impl App {
@@ -55,7 +58,7 @@ impl App {
             return false;
         }
         log::info!("window {id}: moved by hand");
-        self.moving = Some(Moving { window: id, floating_from: None, grab, since: Instant::now() });
+        self.moving = Some(Moving { window: id, floating_from: None, grab, since: Instant::now(), torn: false });
         self.lifted_look(id, true);
         self.arrange();
         true
@@ -131,7 +134,7 @@ impl App {
         self.tissues.before_lift = rooms;
         log::info!("window {id}: floating, to be tiled by hand");
         self.dragging = None;
-        self.moving = Some(Moving { window: id, floating_from: Some((x, y)), grab, since: Instant::now() });
+        self.moving = Some(Moving { window: id, floating_from: Some((x, y)), grab, since: Instant::now(), torn: false });
         self.lifted_look(id, true);
         self.move_motion(x, y);
         true
@@ -406,6 +409,11 @@ impl App {
         num(s, f.node, Prop::OffsetX, x, g);
         num(s, f.node, Prop::OffsetY, y, g);
         App::size_frame(s, f, w, h, g);
+    }
+
+    /// The window a drag carries, see-through as one moved by hand.
+    pub(crate) fn carried_look(&mut self, id: WindowId) {
+        self.lifted_look(id, true);
     }
 
     /// The window being moved see-through, or as it was.

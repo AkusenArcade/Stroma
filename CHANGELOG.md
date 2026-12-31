@@ -25,6 +25,10 @@ marked **Breaking** with what to change.
   false` for a program that is to open beside it all the same.
   `toggle-swallow`, without a key of its own, has the terminal out beside the
   program or takes it back.
+- Added: a browser's tab pulled off its strip is a window under the pointer
+  as it goes (`xdg-toplevel-drag`), put back when it returns to the strip, or
+  a tile where it is let go. Escape gives it back to the browser. For
+  browsers that ask for it; by a finger the tab opens as any other window.
 
 ## 0.1.0-beta.34 — 2026-12-31
 

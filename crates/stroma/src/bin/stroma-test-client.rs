@@ -372,6 +372,11 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<ExtIdleNotificationV1, Client>
     }
 }
 
+use smithay_client_toolkit::reexports::protocols::xdg::toplevel_drag::v1::client::{xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1};
+
+/// `--tabs`: how high its strip of tabs is.
+const TAB_STRIP: f64 = 40.0;
+
 /// User data for `--drag`'s data device: the offers it is told of are
 /// made and let be.
 struct Drags;
@@ -380,8 +385,25 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WlDataDevice, Client> for Drag
     /// `--accept`: as GTK does, nothing accepted as a drag enters, text
     /// accepted as it moves over the window; dropped, the text read and
     /// said (`dropped TEXT`).
-    fn event(&self, client: &mut Client, _: &WlDataDevice, event: <WlDataDevice as smithay_client_toolkit::reexports::client::Proxy>::Event, conn: &Connection, _: &QueueHandle<Client>) {
+    fn event(&self, client: &mut Client, _: &WlDataDevice, event: <WlDataDevice as smithay_client_toolkit::reexports::client::Proxy>::Event, conn: &Connection, qh: &QueueHandle<Client>) {
         use smithay_client_toolkit::reexports::client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
+        if let Some(tab) = &client.tab {
+            // A browser's window: over its strip, the tab goes back in it;
+            // out of it, it is a window again.
+            if let Event::Motion { y, .. } = event {
+                if y < TAB_STRIP && client.child.is_some() {
+                    client.child = None;
+                    println!("docked");
+                } else if y >= TAB_STRIP && client.child.is_none() {
+                    let tab = tab.clone();
+                    client.open_child(qh);
+                    let child = client.child.as_ref().expect("opened");
+                    tab.attach(child.xdg_toplevel(), 100, 10);
+                    println!("torn");
+                }
+            }
+            return;
+        }
         if !client.accept {
             return;
         }
@@ -430,6 +452,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<smithay_client_toolkit::reexpo
             Event::Send { fd, .. } => {
                 let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), b"stroma");
             }
+            Event::DndDropPerformed => println!("drag dropped"),
             Event::DndFinished => println!("drag finished"),
             Event::Cancelled => println!("drag cancelled"),
             _ => {}
@@ -503,6 +526,11 @@ struct Client {
     /// `--child`: a dialog of its window, once that is drawn.
     child_wanted: bool,
     child: Option<Window>,
+    /// `--tabs`: a browser, whose press pulls a tab off its strip
+    /// (xdg-toplevel-drag); `--one-tab`, the window itself its only one.
+    tabs: Option<XdgToplevelDragManagerV1>,
+    one_tab: bool,
+    tab: Option<XdgToplevelDragV1>,
     /// `--on-press`: that one opened at a press on its window instead;
     /// `--viewer`: naming no parent and fullscreen, as Telegram's picture
     /// viewer.
@@ -1148,6 +1176,9 @@ fn main() {
         child_on_press: args.iter().any(|a| a == "--on-press"),
         viewer: args.iter().any(|a| a == "--viewer"),
         child: None,
+        tabs: args.iter().any(|a| a == "--tabs" || a == "--one-tab").then(|| globals.bind(&qh, 1..=1, Ignore).expect("xdg_toplevel_drag_manager_v1")),
+        one_tab: args.iter().any(|a| a == "--one-tab"),
+        tab: None,
         shm,
         pool,
         shell,
@@ -1193,7 +1224,7 @@ fn main() {
         keyboard: None,
         touch: None,
         presentation: args.iter().any(|a| a == "--presentation").then(|| globals.bind(&qh, 1..=1, Ignore).expect("wp_presentation")),
-        drag: args.iter().any(|a| a == "--drag" || a == "--accept").then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
+        drag: args.iter().any(|a| ["--drag", "--accept", "--tabs", "--one-tab"].contains(&a.as_str())).then(|| globals.bind(&qh, 3..=3, Ignore).expect("wl_data_device_manager")),
         accept: args.iter().any(|a| a == "--accept"),
         offer: None,
         device: None,
@@ -1452,7 +1483,7 @@ impl Client {
         child.set_app_id("stroma.test");
         if self.viewer {
             child.set_fullscreen(None);
-        } else {
+        } else if self.tabs.is_none() {
             child.set_parent(Some(parent));
         }
         child.commit();
@@ -1699,6 +1730,19 @@ impl Client {
         let source = manager.create_data_source(qh, Source);
         source.offer("text/plain".into());
         source.set_actions(smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction::Copy);
+        if let Some(tabs) = &self.tabs {
+            let tab = tabs.get_xdg_toplevel_drag(&source, qh, Ignore);
+            if self.one_tab
+                && let Shell::Window(w) = &self.shell
+            {
+                tab.attach(w.xdg_toplevel(), 100, 10);
+            } else {
+                self.tab = Some(tab);
+            }
+            device.start_drag(Some(&source), self.shell.wl_surface(), None, serial);
+            println!("dragging");
+            return;
+        }
         let icon = self.compositor.create_surface(qh);
         let side = DRAG_ICON as i32;
         let (buffer, canvas) = self.pool.create_buffer(side, side, side * 4, wl_shm::Format::Argb8888).expect("a buffer");

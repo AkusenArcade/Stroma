@@ -1018,3 +1018,29 @@ fn rooms_return_to_their_monitor() {
     assert_eq!(s.monitor(a).unwrap().shown(), Some(one));
     assert!(s.monitors().iter().all(|m| s.room(*m.rooms.last().unwrap()).unwrap().is_empty()), "an empty room at each end");
 }
+
+#[test]
+fn a_new_tile_that_is_to_float_leaves_its_room_as_it_was() {
+    let (mut s, m) = space();
+    for w in 1..=4 {
+        s.open(w);
+    }
+    s.focus(2);
+    let room = s.active_room(m).unwrap();
+    let was = s.arrange();
+    let before = s.room(room).cloned();
+    let size = Size { w: 400.0, h: 300.0 };
+    s.open(9);
+    assert_ne!(s.arrange().iter().filter(|p| p.window != 9).copied().collect::<Vec<_>>(), was, "opening it moved the others");
+    assert!(s.untile_new(9, before.clone(), size));
+    assert!(s.is_floating(9));
+    assert_eq!(s.arrange().iter().filter(|p| p.window != 9).copied().collect::<Vec<_>>(), was);
+    // Another window gone since: it does not come back.
+    s.close(9);
+    let before = s.room(room).cloned();
+    s.open(9);
+    s.close(4);
+    assert!(s.untile_new(9, before, size));
+    assert!(s.room_of(4).is_none() && s.is_floating(9));
+    assert!(!s.untile_new(9, None, size), "floating already");
+}

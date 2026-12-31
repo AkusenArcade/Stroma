@@ -4,7 +4,7 @@
 //! others make room for it; let go, the window takes its place, and the move
 //! is one change in the log. Put back, it goes where it was.
 
-use crate::{Axis, Layout, Place, Point, Rect, RoomId, Space, WindowId, log::Change, scrolling::Spot};
+use crate::{Room, Size, Axis, Layout, Place, Point, Rect, RoomId, Space, WindowId, log::Change, scrolling::Spot};
 
 /// The window id the placeholder has in a strip: never a real window's.
 pub const HOLDER: WindowId = WindowId::MAX;
@@ -214,6 +214,29 @@ impl Space {
         let selected = self.selection.contains(&w);
         self.selection.retain(|x| *x != w);
         self.lifted = Some(Lifted { window: w, from, width: self.settings.column, held: None, floating: Some((room, rect)), selected });
+        true
+    }
+
+    /// A window just opened as a tile that is to be floating after all (a
+    /// browser's tab, carried by a drag): its room as `before`, scrolled as
+    /// it was, or if other windows came or went since, closed up behind it.
+    pub fn untile_new(&mut self, w: WindowId, before: Option<Room>, size: Size) -> bool {
+        let Some(from) = self.take(w) else { return false };
+        let all = |r: &Room| {
+            let mut all: Vec<WindowId> = r.zones.iter().flat_map(|z| z.strip.windows()).chain(r.floating.iter().map(|(x, _)| *x)).collect();
+            all.sort_unstable();
+            all
+        };
+        match before.filter(|b| b.id == from.room && self.rooms.get(&b.id).is_some_and(|r| all(r) == all(b))) {
+            Some(b) => {
+                self.rooms.insert(b.id, b);
+            }
+            None => self.pull_back_zone(from.room, from.zone),
+        }
+        let rect = self.centred(from.room, size);
+        self.rooms.get_mut(&from.room).expect("its room").floating.push((w, rect));
+        self.focus(w);
+        self.tidy();
         true
     }
 

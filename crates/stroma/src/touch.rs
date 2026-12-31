@@ -524,6 +524,7 @@ impl App {
     fn tell_up(&mut self, slot: u32, time: u32) {
         if let Some(touch) = self.server.seat.get_touch() {
             self.fingers.told = true;
+            self.drag_let_go(true);
             touch.up(self, &UpEvent { slot: Some(slot).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) });
         }
     }

@@ -393,6 +393,8 @@ pub struct App {
     pub cursor_on_planes: bool,
     /// The picture a drag of data carries (crate::dnd).
     pub(crate) drag_icon: crate::dnd::DragIcon,
+    /// A window a drag carries (crate::tearoff).
+    pub(crate) tear_off: crate::tearoff::TearOff,
     /// Programs' shortcuts (crate::shortcuts).
     pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     /// The fingers on a touch screen (crate::touch).
@@ -555,6 +557,7 @@ impl App {
         crate::output_management::global(&server.handle);
         crate::gamma::global(&server.handle);
         crate::tearing::global(&server.handle);
+        crate::tearoff::global(&server.handle);
         crate::virtual_pointer::global(&server.handle);
         crate::foreign_toplevel::global(&server.handle);
         crate::workspaces::global(&server.handle);
@@ -664,6 +667,7 @@ impl App {
             syncobj,
             cursor_on_planes: false,
             drag_icon: Default::default(),
+            tear_off: Default::default(),
             fingers: Default::default(),
             gesture: None,
             swiping: false,
@@ -1199,9 +1203,18 @@ impl App {
         {
             self.give_preset(r, &p);
         }
+        // A tab pulled off its strip: floating while the drag carries it,
+        // from the room under the pointer, whatever the rules say.
+        let torn = self.opens_torn(id);
+        if torn && !floating {
+            self.tile_torn();
+        }
+        let floating = floating || torn;
+        let (room, fullscreen, pinned) = if torn { (None, None, false) } else { (room, fullscreen, pinned) };
         // A new window opens on the head the pointer is on.
         let head = self.pointer_head();
         self.space.set_active_monitor(self.heads[head].monitor);
+        self.opening_in(id, room);
         let screen = self.heads[head].size;
         // A dialog a rule racks: beside its program's window.
         let beside = if rack == Some(true) { self.windows[&id].toplevel.parent().and_then(|p| self.parent_window(p)) } else { None };
@@ -1722,6 +1735,7 @@ impl App {
     pub fn window_closed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
         self.reshaped(id);
+        self.carried_gone(id);
         let w = self.windows.remove(&id).expect("found above");
         self.server_side.remove(surface);
         self.window_cast_gone(id);
@@ -1752,6 +1766,7 @@ impl App {
     /// be shown again.
     fn window_unmapped(&mut self, id: WindowId, root: &WlSurface) {
         self.reshaped(id);
+        self.carried_gone(id);
         let frame = self.new_frame();
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.shape = None;
@@ -2051,6 +2066,8 @@ impl App {
             self.tab_wanted(id);
             // And the tissue its program is declared in (crate::tissues).
             self.tissue_wanted(id);
+            // And a drag it opened from (crate::tearoff).
+            self.torn_shown(id);
         }
         self.backend.redraw();
     }
@@ -2458,8 +2475,9 @@ impl App {
             }
             let Some(sym) = h.raw_latin_sym_or_raw_current_sym() else { return FilterResult::Forward };
             typed = App::switcher_takes(sym);
-            // A window moved by hand: Escape puts it back.
-            if sym == Keysym::Escape && app.moving.is_some() {
+            // A window moved by hand: Escape puts it back. One a drag
+            // carries goes with the drag, below.
+            if sym == Keysym::Escape && app.moving.is_some() && !app.is_carrying() {
                 return FilterResult::Intercept(Took::PutBack);
             }
             // A drag of data (a file): Escape lets it go, dropped nowhere.
@@ -2631,7 +2649,10 @@ impl App {
         self.tab_pulled(x, y);
         // Moving by hand: the window follows, the placeholder goes where
         // it would land, no client hears the motion.
-        if self.moving.is_some() {
+        let carrying = self.is_carrying();
+        if carrying {
+            self.carry_motion(x, y);
+        } else if self.moving.is_some() {
             // A floating window held over the tiles without Shift any more:
             // floating again, under the pointer.
             if self.space.lifted_floating() && !self.shift_held() {
@@ -2665,7 +2686,7 @@ impl App {
         }
         // Only a pointer that moved there opens the overview from a corner:
         // one told again where it is (at 0,0 at the start) does not.
-        if from != (x, y) {
+        if from != (x, y) && !carrying {
             let (lx, ly) = self.heads[head].local(x, y);
             self.hot_corner(lx, ly);
         }
@@ -2692,7 +2713,7 @@ impl App {
             return;
         }
         // Over a window's edge, the resize shape.
-        if from != (x, y) {
+        if from != (x, y) && !carrying {
             self.edge_hover(x, y);
         }
         let (target, window) = self.pointer_target(x, y);
@@ -2704,6 +2725,7 @@ impl App {
         // dialog that loses the focus (Akusen, 2026-12-15). A press does.
         if self.config.config().input.focus_follows_mouse
             && from != (x, y)
+            && !carrying
             && let Some(id) = window
             && self.space.focused().is_none_or(|f| f != id && !self.space.is_dialog_of(f, id))
         {
@@ -2817,6 +2839,12 @@ impl App {
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
         use smithay::wayland::shell::wlr_layer::Layer;
+        if !pressed && self.overview.dragging_data {
+            self.drag_let_go(true);
+        }
+        if pressed {
+            self.drag_may_begin(self.next_window);
+        }
         // A bound button is Stroma's, its press and its release: the
         // client under the pointer hears neither.
         if pressed && let Some(a) = self.pointer_bound(Trigger::Button(button)) {
@@ -2940,7 +2968,7 @@ impl App {
                 self.repoint();
                 return;
             }
-            if !pressed && self.moving.is_some() {
+            if !pressed && self.moving.is_some() && !self.is_carrying() {
                 self.move_end();
                 self.repoint();
                 return;

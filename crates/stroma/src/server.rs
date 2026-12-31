@@ -441,6 +441,13 @@ impl WaylandDndGrabHandler for App {
                 let Some(start) = pointer.grab_start_data() else { return source.cancel() };
                 self.overview.dragging_data = true;
                 self.drag_began(icon, false);
+                // One that may carry a window (crate::tearoff).
+                if self.may_carry(&source) {
+                    let source = self.carrying(source);
+                    pointer.set_grab(self, DnDGrab::new_pointer(&dh, start, source, seat.clone()), serial, PointerFocusKeep::Keep);
+                    self.carry_attached();
+                    return;
+                }
                 pointer.set_grab(self, DnDGrab::new_pointer(&dh, start, source, seat.clone()), serial, PointerFocusKeep::Keep);
             }
             GrabType::Touch => {
@@ -448,6 +455,11 @@ impl WaylandDndGrabHandler for App {
                 let Some(start) = touch.grab_start_data() else { return source.cancel() };
                 self.overview.dragging_data = true;
                 self.drag_began(icon, true);
+                if self.may_carry(&source) {
+                    let source = self.carrying(source);
+                    touch.set_grab(self, DnDGrab::new_touch(&dh, start, source, seat.clone()), serial);
+                    return;
+                }
                 touch.set_grab(self, DnDGrab::new_touch(&dh, start, source, seat.clone()), serial);
             }
         }
@@ -456,10 +468,12 @@ impl WaylandDndGrabHandler for App {
 impl DndGrabHandler for App {
     fn dropped(&mut self, _: Option<DndTarget<'_, App>>, _: bool, _: Seat<App>, _: Point<f64, Logical>) {
         self.overview.dragging_data = false;
+        self.carry_end(true);
         self.drag_ended();
     }
     fn cancelled(&mut self, _: Seat<App>, _: Point<f64, Logical>) {
         self.overview.dragging_data = false;
+        self.carry_end(false);
         self.drag_ended();
     }
 }

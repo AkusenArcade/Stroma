@@ -24,6 +24,10 @@ pub struct DragIcon {
 }
 
 impl DragIcon {
+    pub fn by_touch(&self) -> bool {
+        self.touch
+    }
+
     pub fn surface(&self) -> Option<&WlSurface> {
         self.surface.as_ref()
     }
@@ -55,6 +59,7 @@ impl App {
             return;
         }
         log::info!("drag cancelled");
+        self.drag_let_go(false);
         if self.drag_icon.touch {
             if let Some(t) = self.server.seat.get_touch() {
                 t.unset_grab(self);
@@ -65,6 +70,7 @@ impl App {
         }
         // Whatever the grab said, it is over.
         self.overview.dragging_data = false;
+        self.carry_end(false);
         self.drag_ended();
     }
 
