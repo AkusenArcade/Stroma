@@ -20,6 +20,7 @@ pub const PICKABLE: &[&str] = &[
     "close-window",
     "toggle-floating",
     "toggle-pinned",
+    "toggle-swallow",
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
@@ -172,6 +173,9 @@ pub enum Action {
     GroupWith(i32),
     /// The focused window out of its group, a window of its own beside it.
     Ungroup,
+    /// The terminal whose place the focused window took out beside it, or
+    /// the one it was opened from taken in (a rule's `swallow`).
+    ToggleSwallow,
     /// The windows selected bound into a tissue, moved, sent and resized
     /// as one.
     Bind,
@@ -274,6 +278,7 @@ impl Action {
             Action::LeaveColumn(_) => "leave-column",
             Action::GroupWith(_) => "group-with",
             Action::Ungroup => "ungroup",
+            Action::ToggleSwallow => "toggle-swallow",
             Action::Bind => "bind",
             Action::Unbind => "unbind",
             Action::ToggleGroup => "toggle-group",
@@ -405,6 +410,7 @@ impl FromStr for Action {
             "leave-column" => Ok(Action::LeaveColumn(side()?)),
             "group-with" => Ok(Action::GroupWith(side()?)),
             "ungroup" => none(Action::Ungroup),
+            "toggle-swallow" => none(Action::ToggleSwallow),
             "bind" => none(Action::Bind),
             "unbind" => none(Action::Unbind),
             "toggle-group" => none(Action::ToggleGroup),
@@ -982,6 +988,7 @@ mod tests {
             Action::LeaveColumn(1),
             Action::GroupWith(-1),
             Action::Ungroup,
+            Action::ToggleSwallow,
             Action::Bind,
             Action::Unbind,
             Action::Tab(2),

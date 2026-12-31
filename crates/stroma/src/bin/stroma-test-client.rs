@@ -1025,6 +1025,22 @@ fn main() {
         return;
     }
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    // A terminal: each line written to the file is a client of its own
+    // started from here, through a shell.
+    if let Some(file) = value("--runs") {
+        std::thread::spawn(move || {
+            let exe = std::env::current_exe().expect("this program");
+            let mut done = 0;
+            loop {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                for line in text.lines().skip(done) {
+                    let _ = std::process::Command::new("/bin/sh").args(["-c", &format!("{} {line}; true", exe.display())]).spawn();
+                    done += 1;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    }
     let app_id = value("--app-id").unwrap_or_else(|| "stroma.test".into());
     let colour = value("--colour")
         .and_then(|c| u32::from_str_radix(&c, 16).ok())

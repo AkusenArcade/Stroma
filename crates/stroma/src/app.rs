@@ -303,6 +303,9 @@ pub struct App {
     pub motion: Motion,
     /// Windows mapped and not arranged yet: they grow over `motion.open`.
     opening: HashSet<WindowId>,
+    /// The terminals out of sight, each with the window that took its
+    /// place (crate::swallow).
+    pub(crate) swallowed: HashMap<WindowId, WindowId>,
     /// Windows leaving the screen: their frame, the pictures it still
     /// shows (kept until then) and when they go.
     closing: Vec<(NodeId, crate::surfaces::Kept, Instant)>,
@@ -614,6 +617,7 @@ impl App {
             start: Instant::now(),
             motion,
             opening: HashSet::new(),
+            swallowed: HashMap::new(),
             reshaping: HashMap::new(),
             closing: Vec::new(),
             look: Look::default(),
@@ -1206,8 +1210,11 @@ impl App {
             let length = fixed.then(|| self.space.rack_length(parent, Size { w: max.0 as f64, h: max.1 as f64 })).flatten();
             self.space.open_in_rack(id, parent, length).is_some()
         });
+        // One a terminal's program opened: in the terminal's place.
+        let terminal = if racked || floating || room.is_some() || back.is_some() { None } else { self.terminal_of(id) };
         if racked {
             log::debug!("window {id}: racked");
+        } else if terminal.is_some_and(|t| self.swallow(id, t)) {
         } else if floating {
             let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.0 as f64, h: max.1 as f64 }));
             // Without a size of the rule's, the client chooses: told none.
@@ -1501,7 +1508,7 @@ impl App {
             log::debug!("window {id}: a video put aside, not brought forward");
             return;
         }
-        self.space.focus(id);
+        self.space.focus(self.in_place_of(id));
         self.layer_keys = None;
         self.focus_keyboard();
         self.arrange();
@@ -1720,6 +1727,7 @@ impl App {
         self.window_cast_gone(id);
         self.unlist_window(surface);
         self.opening.remove(&id);
+        self.swallow_gone(id);
         self.tab_gone(id);
         self.tissue_gone(id);
         self.space.close(id);
@@ -1756,6 +1764,7 @@ impl App {
         w.fullscreen = false;
         self.unlist_window(root);
         self.opening.remove(&id);
+        self.swallow_gone(id);
         self.tab_gone(id);
         self.tissue_gone(id);
         self.space.close(id);
@@ -2021,16 +2030,19 @@ impl App {
             self.list_window(root, &title, &app_id);
             self.shade(id);
             let win = self.windows.get_mut(&id).expect("found above");
-            self.opening.insert(id);
-            // Nothing appears from nowhere: it grows from the pointer.
             let f = win.frame;
-            let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
-            let (x, y) = (x as f32, y as f32);
-            let s = &mut self.scene;
-            num(s, f.node, Prop::OffsetX, x - 20.0, None);
-            num(s, f.node, Prop::OffsetY, y - 14.0, None);
-            App::size_frame(s, f, 40.0, 28.0, None);
-            let _ = s.set(f.node, Prop::Present, Value::Bool(true), None);
+            // Where its terminal was, as a tab takes another's place.
+            if !self.swallow_shown(id) {
+                self.opening.insert(id);
+                // Nothing appears from nowhere: it grows from the pointer.
+                let (x, y) = self.to_scene(self.pointer.0, self.pointer.1);
+                let (x, y) = (x as f32, y as f32);
+                let s = &mut self.scene;
+                num(s, f.node, Prop::OffsetX, x - 20.0, None);
+                num(s, f.node, Prop::OffsetY, y - 14.0, None);
+                App::size_frame(s, f, 40.0, 28.0, None);
+                let _ = s.set(f.node, Prop::Present, Value::Bool(true), None);
+            }
             self.arrange();
             // A window that opens is where the keys go.
             self.layer_keys = None;
@@ -3241,6 +3253,7 @@ impl App {
                 | Action::LeaveColumn(_)
                 | Action::GroupWith(_)
                 | Action::Ungroup
+                | Action::ToggleSwallow
                 | Action::Bind
                 | Action::Unbind
                 | Action::ToggleGroup
@@ -3266,7 +3279,7 @@ impl App {
             }
             Action::FocusWindow(id) => {
                 if self.windows.contains_key(&id) {
-                    self.space.focus(id);
+                    self.space.focus(self.in_place_of(id));
                 }
             }
             Action::SwitchWindow(step, app) => self.switch_window(step, app),
@@ -3384,6 +3397,7 @@ impl App {
                 }
             }
             Action::Tab(by) => self.tab_step(by),
+            Action::ToggleSwallow => self.toggle_swallow(),
             Action::Bind => self.bind(),
             Action::Unbind => self.unbind(),
             // One key, both ways (Akusen 2026-12-14: Mod and a letter are
@@ -4098,7 +4112,7 @@ impl App {
         self.draw_pinned(list, head, 1.0);
         // Its windows' popups over every window, under the top layers.
         let moved: Vec<WindowId> = self.moving.as_ref().map(|m| std::iter::once(m.window).chain(self.carried.iter().map(|(w, _)| *w)).collect()).unwrap_or_default();
-        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
+        let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !self.out_of_sight(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();
         for (root, frame) in &roots {
             if let Some(e) = self.scene.extent(*frame) {
                 self.draw_popups(list, root, (f64::from(e[0] - o.0), f64::from(e[1] - o.1)), head);

@@ -171,10 +171,17 @@ impl App {
     /// The windows as they are, for `session.toml`.
     fn saved_now(&self) -> Saved {
         let monitors = self.space.monitors();
-        let windows = self
-            .window_records()
+        let mut records: Vec<(stroma_space::WindowId, stroma_ipc::Window)> = self.window_records().into_iter().map(|w| (w.id, w)).collect();
+        // A terminal out of sight, where the window that took its place is.
+        for (t, by) in &self.swallowed {
+            let Some((_, over)) = records.iter().find(|(id, _)| id == by) else { continue };
+            let (title, app_id) = self.windows[t].toplevel.title_and_app();
+            let w = stroma_ipc::Window { id: *t, title: Some(title), app_id: Some(app_id), pid: self.pid_of(*t), floating: false, pinned: false, fullscreen: false, ..over.clone() };
+            records.push((*by, w));
+        }
+        let windows = records
             .into_iter()
-            .filter_map(|w| {
+            .filter_map(|(at, w)| {
                 let app_id = w.app_id.clone().unwrap_or_default();
                 if skipped(&app_id) {
                     return None;
@@ -212,12 +219,12 @@ impl App {
                     size: [w.place[2], w.place[3]],
                     width: match self.space.room(room) {
                         // In a zone, its column's share of it.
-                        Some(r) if r.zone_count() > 1 => self.space.column_width(*id),
+                        Some(r) if r.zone_count() > 1 => self.space.column_width(at),
                         _ => (!w.floating && monitor.size.w > 0.0).then(|| w.place[2] / monitor.size.w),
                     },
-                    spot: if w.floating { None } else { self.space.place(*id).map(|p| [p.zone, p.spot.column, p.spot.row]) },
-                    height: if w.floating { None } else { self.space.window_height(*id) },
-                    split: if w.floating { None } else { self.space.window_split(*id) },
+                    spot: if w.floating { None } else { self.space.place(at).map(|p| [p.zone, p.spot.column, p.spot.row]) },
+                    height: if w.floating { None } else { self.space.window_height(at) },
+                    split: if w.floating { None } else { self.space.window_split(at) },
                     layout: if w.floating { None } else { self.space.room(room).map(|r| r.layout().name().to_owned()) },
                     preset: self.space.room(room).and_then(|r| r.preset().map(str::to_owned)),
                     fullscreen: w.fullscreen,

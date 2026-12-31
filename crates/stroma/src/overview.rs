@@ -1497,7 +1497,7 @@ impl App {
         // overview).
         let pads = self.all_pad_nodes();
         for (id, win) in &self.windows {
-            if !win.mapped || self.head_of_window(*id) != head || self.tab_hidden(*id) || pads.contains(&win.frame.node) || pinned.contains(&win.frame.node) || lifted.contains(&win.frame.node) {
+            if !win.mapped || self.head_of_window(*id) != head || self.out_of_sight(*id) || pads.contains(&win.frame.node) || pinned.contains(&win.frame.node) || lifted.contains(&win.frame.node) {
                 continue;
             }
             let root = win.toplevel.wl_surface();

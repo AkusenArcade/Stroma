@@ -147,6 +147,11 @@ pub struct Rule {
     /// browser's picture-in-picture is pinned unless a rule says no.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// True for a terminal: a tiled window that a program started from it
+    /// opens takes its place, and the terminal is back there when that
+    /// closes. False for a program that is to open beside it all the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swallow: Option<bool>,
     /// Fullscreen on a monitor with `tearing`: torn though it does not ask,
     /// or never though it does.
     #[serde(skip_serializing_if = "Option::is_none")]

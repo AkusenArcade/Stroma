@@ -9677,3 +9677,169 @@ fn a_rule_keeps_a_video_a_window() {
     s.settle();
     assert!(s.windows().iter().all(|w| !w.pinned && !w.floating), "{:?}", s.windows());
 }
+
+// Swallowing (crate::swallow).
+
+const TERMINAL: [u8; 3] = [0x20, 0x40, 0x20];
+const FILM: [u8; 3] = [0x40, 0x60, 0xc0];
+
+/// A terminal a rule names, in the middle of two other windows, and the
+/// file whose lines it runs.
+fn terminal(rules: &str) -> (Stroma, u64, std::path::PathBuf) {
+    let mut s = Stroma::start_config(&format!("[[rule]]\napp-id = \"^term$\"\nswallow = true\n{rules}"));
+    let runs = s.dir.join("runs");
+    std::fs::write(&runs, "").unwrap();
+    s.coloured("c06040");
+    s.client(&["--app-id", "term", "--colour", "204020", "--runs", runs.to_str().unwrap()]);
+    s.settle();
+    let t = s.focused().unwrap();
+    s.coloured("806080");
+    s.act(Action::FocusWindow(t));
+    s.settle();
+    (s, t, runs)
+}
+
+/// A line for the terminal to run: the window it opens.
+fn runs(s: &Stroma, file: &std::path::Path, line: &str) -> u64 {
+    use std::io::Write as _;
+    let had: Vec<u64> = s.windows().iter().map(|w| w.id).collect();
+    writeln!(std::fs::OpenOptions::new().append(true).open(file).unwrap(), "{line}").unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(w) = s.windows().iter().find(|w| !had.contains(&w.id)) {
+            s.settle();
+            return w.id;
+        }
+        assert!(Instant::now() < end, "nothing opened: {}", s.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn middle_of(s: &Stroma, id: u64) -> [u8; 3] {
+    let p = s.place(id);
+    s.pixel(p[0] + p[2] / 2.0, p[1] + p[3] / 2.0)
+}
+
+fn listed(s: &Stroma) -> Vec<u64> {
+    s.windows().iter().map(|w| w.id).collect()
+}
+
+/// A program started from a terminal takes its place, and gives it back as
+/// it closes, wherever it has gone meanwhile; the terminal asked for
+/// meanwhile is the program.
+#[test]
+fn a_program_takes_its_terminals_place_and_gives_it_back() {
+    let (s, t, file) = terminal("");
+    let (before, n) = (s.place(t), s.windows().len());
+    let film = runs(&s, &file, "--app-id film --colour 4060c0");
+    assert_eq!(s.windows().len(), n, "in the terminal's place: {}", s.log());
+    assert!(!listed(&s).contains(&t));
+    assert_eq!(s.place(film), before);
+    assert_eq!(s.focused(), Some(film));
+    assert_eq!(middle_of(&s, film), FILM);
+    s.act(Action::FocusWindow(t));
+    assert_eq!(s.focused(), Some(film));
+    // Moved: the terminal is back where it went.
+    s.act(Action::MoveColumn(1));
+    s.settle();
+    let moved = s.windows().iter().find(|w| w.id == film).unwrap().column;
+    assert_eq!(moved, 3);
+    s.act(Action::CloseWindow(Some(film)));
+    s.settle();
+    let back = window_of(&s, t);
+    assert_eq!((back.column, back.focused), (3, true), "{back:?}");
+    assert_eq!(s.windows().len(), n);
+    assert_eq!(middle_of(&s, t), TERMINAL);
+    // Floating when it closes: the terminal is a tile again.
+    let film = runs(&s, &file, "--app-id film --colour 4060c0");
+    s.act(Action::ToggleFloating);
+    s.settle();
+    s.act(Action::CloseWindow(Some(film)));
+    s.settle();
+    assert!(!window_of(&s, t).floating);
+    assert_eq!(middle_of(&s, t), TERMINAL);
+    // Fullscreen too.
+    let film = runs(&s, &file, "--app-id film --colour 4060c0");
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    assert!(window_of(&s, film).fullscreen);
+    s.act(Action::CloseWindow(Some(film)));
+    s.settle();
+    let back = window_of(&s, t);
+    assert!(!back.fullscreen && back.place[2] < 1920.0, "{back:?}");
+    assert_eq!(middle_of(&s, t), TERMINAL);
+}
+
+/// What opens beside a terminal: a program a rule refuses, one that floats,
+/// one not started from it, one that let go of it; and by `toggle-swallow`,
+/// both ways.
+#[test]
+fn a_program_that_is_not_the_terminals_opens_beside_it() {
+    let (mut s, t, file) = terminal("[[rule]]\napp-id = \"^apart$\"\nswallow = false\n");
+    for line in ["--app-id apart", "--app-id small --fixed 300 200"] {
+        let w = runs(&s, &file, line);
+        assert!(listed(&s).contains(&t), "{line}: {}", s.log());
+        s.act(Action::CloseWindow(Some(w)));
+        s.act(Action::FocusWindow(t));
+        s.settle();
+    }
+    s.client(&["--app-id", "film"]);
+    s.settle();
+    assert!(listed(&s).contains(&t), "not its own");
+    s.act(Action::FocusWindow(t));
+    let film = runs(&s, &file, "--app-id film --colour 4060c0");
+    assert!(!listed(&s).contains(&t));
+    s.act(Action::ToggleSwallow);
+    s.settle();
+    assert!(listed(&s).contains(&t) && s.focused() == Some(film));
+    assert_eq!((middle_of(&s, t), middle_of(&s, film)), (TERMINAL, FILM));
+    s.act(Action::ToggleSwallow);
+    s.settle();
+    assert!(!listed(&s).contains(&t) && s.focused() == Some(film), "{}", s.log());
+    assert_eq!(middle_of(&s, film), FILM);
+    // The terminal gone while out of sight: the program stays, and leaves
+    // nothing as it closes.
+    let n = s.windows().len();
+    s.act(Action::CloseWindow(Some(t)));
+    s.settle();
+    assert_eq!(s.windows().len(), n);
+    s.act(Action::CloseWindow(Some(film)));
+    s.settle();
+    assert_eq!(s.windows().len(), n - 1);
+}
+
+/// A terminal that is a tab: its program is that tab, shown or not when it
+/// closes.
+#[test]
+fn a_terminal_in_a_group_is_swallowed_in_its_tab() {
+    let (s, t, file) = terminal("");
+    s.act(Action::GroupWith(-1));
+    s.settle();
+    let n = s.windows().len();
+    for hidden in [false, true] {
+        let film = runs_in_place(&s, &file, t);
+        assert_eq!(s.windows().len(), n);
+        if hidden {
+            s.act(Action::Tab(1));
+            s.settle();
+            assert!(!listed(&s).contains(&film));
+        }
+        s.act(Action::CloseWindow(Some(film)));
+        s.settle();
+        if hidden {
+            assert!(!listed(&s).contains(&t), "still the tab not shown");
+            s.act(Action::Tab(1));
+            s.settle();
+        }
+        assert_eq!(s.focused(), Some(t));
+        assert_eq!(s.windows().len(), n);
+        assert_eq!(middle_of(&s, t), TERMINAL);
+    }
+}
+
+fn runs_in_place(s: &Stroma, file: &std::path::Path, terminal: u64) -> u64 {
+    s.act(Action::FocusWindow(terminal));
+    let film = runs(s, file, "--app-id film --colour 4060c0");
+    assert!(!listed(s).contains(&terminal), "{}", s.log());
+    film
+}

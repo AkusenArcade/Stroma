@@ -1497,6 +1497,10 @@ Accepted, or left:
   (Smithay has none). Only a buffer shown straight tears, by the legacy
   flip ioctl with its async flag; refused, the flip is an ordinary one. The
   choice is tested headless; the flip itself only on a real monitor.
+- **Swallowing** (built 2026-12-31, crate::swallow): a rule's `swallow` on
+  the terminal, never by itself. The program's process must descend from
+  the terminal's (`/proc`); it stands in the terminal's place in the space as
+  a tab does, and the terminal comes back wherever it has gone.
 - Low priority (Akusen, 2026-12-17): an **IME** tried with a real
   input method (fcitx5, IBus): text-input-v3 and input-method-v2 are in,
   never seen with one.

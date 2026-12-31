@@ -84,6 +84,21 @@ impl App {
         self.group_of(w).is_some()
     }
 
+    /// A window kept out of the space: in a group that shows another, or a
+    /// terminal swallowed (crate::swallow).
+    pub(crate) fn out_of_sight(&self, w: WindowId) -> bool {
+        self.swallowed.contains_key(&w) || self.tab_hidden(w)
+    }
+
+    /// `new` in its group where `old` was, if it was in one.
+    pub(crate) fn tab_renamed(&mut self, old: WindowId, new: WindowId) {
+        if let Some(g) = self.group_of(old) {
+            for m in self.tabs.groups[g].members.iter_mut().filter(|m| **m == old) {
+                *m = new;
+            }
+        }
+    }
+
     /// A window kept in a group, not the one it shows.
     pub(crate) fn tab_hidden(&self, w: WindowId) -> bool {
         self.group_of(w).is_some_and(|g| self.tabs.groups[g].members[self.tabs.groups[g].shown] != w)
@@ -131,7 +146,7 @@ impl App {
         self.tabs.groups.iter().map(|g| g.track).collect()
     }
 
-    fn present(&mut self, w: WindowId, on: bool) {
+    pub(crate) fn present(&mut self, w: WindowId, on: bool) {
         if let Some(win) = self.windows.get(&w) {
             let _ = self.scene.set(win.frame.node, Prop::Present, Value::Bool(on), None);
         }
@@ -146,6 +161,13 @@ impl App {
         if !self.space.stand_in(old, new) {
             return;
         }
+        self.drawn_where(old, new);
+        self.present(old, false);
+        self.present(new, true);
+    }
+
+    /// `new`'s frame put where `old`'s is drawn, at its size.
+    pub(crate) fn drawn_where(&mut self, old: WindowId, new: WindowId) {
         if let (Some(o), Some(n)) = (self.windows.get(&old), self.windows.get(&new)) {
             let (from, to, origin, shape) = (o.frame, n.frame, o.origin, o.shape);
             let s = &mut self.scene;
@@ -161,8 +183,6 @@ impl App {
             n.origin = origin;
             n.shape = shape;
         }
-        self.present(old, false);
-        self.present(new, true);
     }
 
     fn new_strip(&mut self) -> (NodeId, NodeId) {

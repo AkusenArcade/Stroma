@@ -20,6 +20,11 @@ marked **Breaking** with what to change.
   moment it is ready, without waiting for the monitor: a frame sooner, and a
   line where two pictures meet. A rule's `tearing` says yes or no for one
   program. `stroma msg monitors` tells `tearing`.
+- Added: a program started from a terminal can take its place, and give it
+  back when it closes: `swallow = true` in a rule for the terminal, `swallow =
+  false` for a program that is to open beside it all the same.
+  `toggle-swallow`, without a key of its own, has the terminal out beside the
+  program or takes it back.
 
 ## 0.1.0-beta.34 — 2026-12-31
 

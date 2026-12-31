@@ -67,6 +67,7 @@ mod soften;
 mod steam;
 mod streaming;
 mod surfaces;
+mod swallow;
 mod switcher;
 mod touch;
 mod sync;
