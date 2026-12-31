@@ -5,7 +5,7 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
-## Unreleased
+## 0.1.0-beta.35 — 2026-12-31
 
 - Added: pinned windows, for a video put aside. A pinned window is over every
   window, a fullscreen game and the scratchpad too, and stays where it is in
