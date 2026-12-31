@@ -249,14 +249,15 @@ impl App {
         // Outside the scratchpad shown it hides it, and on its glass
         // reaches nothing under it, as a press.
         if self.space.pad_shown().is_some() && self.layer_over(x, y).is_none() {
-            if !self.on_pad_plate(head, lx, ly) {
+            let pinned = self.under(x, y).is_some_and(|(id, _)| self.space.is_pinned(id));
+            if !pinned && !self.on_pad_plate(head, lx, ly) {
                 self.fingers.taken = Taken::Nothing;
                 self.hide_scratchpad();
                 self.focus_keyboard();
                 self.arrange();
                 return true;
             }
-            if !self.under(x, y).is_some_and(|(id, _)| self.space.in_pad(id)) {
+            if !pinned && !self.under(x, y).is_some_and(|(id, _)| self.space.in_pad(id)) {
                 self.fingers.taken = Taken::Nothing;
                 return true;
             }

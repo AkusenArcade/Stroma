@@ -114,6 +114,7 @@ Stroma's own keys lie under what the files bind. The first ones to know:
 | Mod+arrows | focus the column or row beside |
 | Mod+F / Mod+Shift+F | maximise / fullscreen |
 | Mod+Shift+V | floating |
+| Mod+Shift+O | pinned: over everything, in every room (a browser's picture-in-picture is by itself) |
 | Mod+1…9 | go to a room |
 | Mod+Ctrl+Space | the room's next layout |
 | Mod+middle button, Mod+` | the scratchpad (with Ctrl: the window into it) |

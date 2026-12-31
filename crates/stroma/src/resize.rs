@@ -83,7 +83,8 @@ impl App {
             return None;
         }
         let head = self.head_at(x, y);
-        if self.fullscreen_on(head) {
+        let full = self.fullscreen_on(head);
+        if full && !self.space.any_pinned() {
             return None;
         }
         let (lx, ly) = self.heads[head].local(x, y);
@@ -98,6 +99,10 @@ impl App {
         for w in order {
             if self.head_of_window(w.window) != head || self.windows.get(&w.window).is_none_or(|x| !x.mapped || x.fullscreen) {
                 continue;
+            }
+            // Over a fullscreen window, only the pinned ones are there.
+            if full && !w.pinned {
+                return None;
             }
             if w.over && self.space.pad_shown().is_none() {
                 continue;

@@ -47,6 +47,7 @@ mod notice;
 mod output_management;
 mod overview;
 mod permissions;
+mod pins;
 mod probe;
 mod popups;
 mod portal;

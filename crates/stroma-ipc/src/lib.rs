@@ -19,6 +19,7 @@ pub const CONFIG_ENV: &str = "STROMA_CONFIG";
 pub const PICKABLE: &[&str] = &[
     "close-window",
     "toggle-floating",
+    "toggle-pinned",
     "toggle-maximized",
     "toggle-fullscreen",
     "toggle-overview",
@@ -126,6 +127,9 @@ pub enum Action {
     CenterColumn,
     /// The targets out of the tiles to float over them, or back.
     ToggleFloating,
+    /// The targets over every window and in every room of their monitor (a
+    /// video put aside), or back in the room shown.
+    TogglePinned,
     /// The focused window over its whole monitor, or back.
     ToggleFullscreen,
     /// The monitors' power: off blanks them, the session still running.
@@ -248,6 +252,7 @@ impl Action {
             Action::SendToZone(_) => "send-to-zone",
             Action::CenterColumn => "center-column",
             Action::ToggleFloating => "toggle-floating",
+            Action::TogglePinned => "toggle-pinned",
             Action::ToggleFullscreen => "toggle-fullscreen",
             Action::PowerMonitors(_) => "power-monitors",
             Action::MirrorMonitors(_) => "mirror-monitors",
@@ -357,6 +362,7 @@ impl FromStr for Action {
             "show-room" => Ok(Action::ShowRoom(id()?)),
             "center-column" => none(Action::CenterColumn),
             "toggle-floating" => none(Action::ToggleFloating),
+            "toggle-pinned" => none(Action::TogglePinned),
             "toggle-fullscreen" => none(Action::ToggleFullscreen),
             "power-monitors" => match rest {
                 "on" => Ok(Action::PowerMonitors(true)),
@@ -712,6 +718,10 @@ pub struct Window {
     /// Over its whole monitor.
     #[serde(default)]
     pub fullscreen: bool,
+    /// Over every window, in every room of its monitor: `room` is none of
+    /// the rooms listed.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// A room as the event stream and `rooms` tell it.

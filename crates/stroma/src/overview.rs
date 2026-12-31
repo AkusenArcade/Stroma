@@ -554,7 +554,7 @@ impl App {
         let (px, py) = (lx + o.0, ly + o.1);
         let mut best: Option<(usize, WindowId)> = None;
         for (id, w) in &self.windows {
-            if !w.mapped || self.space.in_pad(*id) || self.head_of_window(*id) != head {
+            if !w.mapped || self.space.in_pad(*id) || self.space.is_pinned(*id) || self.head_of_window(*id) != head {
                 continue;
             }
             let Some(e) = self.scene.extent(w.frame.node) else { continue };
@@ -1424,6 +1424,10 @@ impl App {
         // them; the scratchpads drawn apart, the other heads' windows left
         // to them.
         let mut apart = self.all_pad_nodes();
+        // The pinned windows go as the map comes: it is of the rooms, and
+        // they would stand over it.
+        let pinned = self.pinned_nodes();
+        apart.extend(pinned.iter().copied());
         apart.extend(self.windows.iter().filter(|(id, _)| self.head_of_window(**id) != head).map(|(_, w)| w.frame.node));
         // A window dragged goes over all, the scratchpad too: drawn last,
         // on the head the pointer is on. Its tissue's windows and tray with
@@ -1493,7 +1497,7 @@ impl App {
         // overview).
         let pads = self.all_pad_nodes();
         for (id, win) in &self.windows {
-            if !win.mapped || self.head_of_window(*id) != head || self.tab_hidden(*id) || pads.contains(&win.frame.node) || lifted.contains(&win.frame.node) {
+            if !win.mapped || self.head_of_window(*id) != head || self.tab_hidden(*id) || pads.contains(&win.frame.node) || pinned.contains(&win.frame.node) || lifted.contains(&win.frame.node) {
                 continue;
             }
             let root = win.toplevel.wl_surface();
@@ -1537,6 +1541,7 @@ impl App {
             list.split();
             list.append(self.scene.draw_list_without(lens.z, &others).shifted(shift.0, shift.1));
         }
+        self.draw_pinned(list, head, 1.0 - s);
         // The numbers, and the field of what is typed.
         let mut over = Scene::new(self.fonts.clone());
         let root = over.root();

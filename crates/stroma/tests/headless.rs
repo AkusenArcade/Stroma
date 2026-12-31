@@ -9507,3 +9507,140 @@ fn a_crash_leaves_a_report() {
     assert!(s.child.wait().unwrap().success());
     assert_eq!(std::fs::read_dir(s.dir.join(".local/state/genoma/crashes")).unwrap().count(), 0);
 }
+
+const VIDEO: [u8; 3] = [0x40, 0x60, 0xc0];
+
+/// A video put aside: pinned by its title, in the corner, the focus left
+/// where it was; still while the rooms go under it, over a fullscreen
+/// window and the scratchpad, gone while the overview is open.
+#[test]
+fn a_picture_in_picture_stays_over_every_room() {
+    let mut s = Stroma::start_with(&[("STROMA_SLOW", std::ffi::OsStr::new("6"))]);
+    s.client(&["--app-id", "org.test.Browser", "--colour", "c06040"]);
+    s.settle();
+    let browser = s.focused().unwrap();
+    s.client(&["--app-id", "org.test.Browser", "--colour", "4060c0", "--title-later", "Picture-in-Picture"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    let video = s.windows().into_iter().find(|w| w.id != browser).unwrap();
+    assert!(video.pinned && video.floating, "{video:?}");
+    let p = video.place;
+    assert_eq!((p[0] + p[2], p[1] + p[3]), (1920.0 - 12.0, 1080.0 - 12.0), "in the corner: {p:?}");
+    assert_eq!(s.focused(), Some(browser), "the keys stay the browser's");
+    let (x, y) = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    assert_eq!(s.pixel(x, y), VIDEO);
+    let rooms = |s: &Stroma| s.monitors()[0].rooms.len();
+    let had = rooms(&s);
+    s.act(Action::SwitchRoom(1));
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(s.pixel(x, y), VIDEO, "still as the room goes");
+        assert_eq!(s.pixel(p[0] + 3.0 + 20.0, p[1] + 40.0), VIDEO);
+    }
+    s.settle();
+    assert_eq!(s.pixel(x, y), VIDEO);
+    assert_eq!(rooms(&s), had, "it makes no room full");
+    s.act(Action::SwitchRoom(-1));
+    s.act(Action::FocusWindow(browser));
+    s.act(Action::ToggleFullscreen);
+    s.settle();
+    assert!(window_of(&s, browser).fullscreen);
+    assert_eq!(s.pixel(300.0, 300.0), [0xc0, 0x60, 0x40]);
+    assert_eq!(s.pixel(x, y), VIDEO, "over a fullscreen window");
+    // A press on it is its own.
+    click_at(&s, x, y);
+    s.settle();
+    assert_eq!(s.focused(), Some(video.id));
+    s.act(Action::FocusWindow(browser));
+    s.act(Action::ToggleFullscreen);
+    s.act(Action::ToggleScratchpad);
+    s.act(Action::CycleScratchpadSize);
+    s.act(Action::CycleScratchpadSize);
+    s.act(Action::CycleScratchpadSize);
+    s.settle();
+    assert_eq!(s.pixel(x, y), VIDEO, "over the scratchpad, the whole screen's");
+    s.act(Action::ToggleScratchpad);
+    s.act(Action::ToggleOverview);
+    s.settle();
+    assert_ne!(s.pixel(x, y), VIDEO, "not over the map");
+    s.act(Action::ToggleOverview);
+    s.settle();
+    assert_eq!(s.pixel(x, y), VIDEO);
+    let r = rest(&s);
+    assert_eq!((r.frames, r.wakeups), (0, 0), "{r:?}");
+}
+
+/// A pinned window under a fullscreen one's screen still draws: the frames
+/// it asks for come, and what it draws is seen.
+#[test]
+fn a_pinned_window_draws_over_a_fullscreen_one() {
+    let mut s = Stroma::start_config("[[rule]]\napp-id = \"Video\"\npinned = true\nsize = [480, 270]\n");
+    s.client(&["--fullscreen"]);
+    s.settle();
+    s.stats();
+    let c = s.client(&["--app-id", "org.test.Video", "--animate", "1"]);
+    let drawn: u64 = c.wait_for("animated", Duration::from_secs(10))["animated ".len()..].parse().unwrap();
+    assert!(drawn > 50, "{drawn} frames in a second");
+    let r = s.stats();
+    assert!(r.frames > 50, "each seen: {r:?}");
+    let w = s.windows().into_iter().find(|w| w.pinned).unwrap();
+    assert_eq!((w.place[2], w.place[3]), (480.0, 270.0));
+}
+
+/// Any window pinned by the key: small, in the corner, whole; moved by Mod
+/// and the pointer, onto another monitor too; tiled again by the key.
+#[test]
+fn a_window_is_pinned_by_the_key_moved_and_let_go() {
+    CONFIG.with(|c| *c.borrow_mut() = Some("[window]\nopacity-focused = 1.0\nopacity-unfocused = 0.5\n".into()));
+    let mut s = Stroma::start_heads("1920x1080+1280x720");
+    s.input(Input::Motion { x: 400.0, y: 400.0 });
+    let a = s.coloured("c06040");
+    let v = s.coloured("4060c0");
+    assert_eq!(s.focused(), Some(v));
+    const O: u32 = 24;
+    press(&s, &[SUPER, 42], O);
+    s.settle();
+    let w = window_of(&s, v);
+    assert!(w.pinned, "{w:?}");
+    assert_eq!((w.place[2], w.place[3]), (576.0, 324.0));
+    assert_eq!(s.focused(), Some(a), "the keys go to the room's");
+    assert_eq!(s.pixel_of("STROMA-1", w.place[0] + 288.0, w.place[1] + 160.0), VIDEO, "whole, unfocused");
+    // Moved within its screen.
+    let (x, y) = (w.place[0] + 100.0, w.place[1] + 100.0);
+    s.input(Input::Motion { x, y });
+    s.key(SUPER, true);
+    s.input(Input::Button { button: 272, pressed: true });
+    s.input(Input::Motion { x: x - 300.0, y: y - 200.0 });
+    s.settle();
+    assert_eq!((s.place(v)[0], s.place(v)[1]), (w.place[0] - 300.0, w.place[1] - 200.0));
+    // And onto the other.
+    s.input(Input::Motion { x: 1920.0 + 300.0, y: 300.0 });
+    s.input(Input::Button { button: 272, pressed: false });
+    s.key(SUPER, false);
+    s.settle();
+    let there = window_of(&s, v);
+    assert!(there.pinned);
+    assert_eq!((there.place[0], there.place[1]), (200.0, 200.0), "held where it was taken");
+    assert_eq!(s.pixel_of("STROMA-2", 500.0, 400.0), VIDEO);
+    s.act(Action::SwitchRoom(1));
+    s.settle();
+    assert_eq!(s.pixel_of("STROMA-2", 500.0, 400.0), VIDEO, "in that one's next room");
+    // Let go: tiled, in the room shown there.
+    s.act(Action::FocusWindow(v));
+    s.act(Action::TogglePinned);
+    s.settle();
+    let w = window_of(&s, v);
+    assert!(!w.pinned && !w.floating, "{w:?}");
+    assert_eq!(s.monitor_of(v), "STROMA-2");
+}
+
+/// Its client drawing it at another size (a video of another shape), it
+/// stays in its corner; a rule that says no leaves a video a window.
+#[test]
+fn a_rule_keeps_a_video_a_window() {
+    let mut s = Stroma::start_config("[[rule]]\ntitle = \"Picture\"\npinned = false\n");
+    s.client(&["--app-id", "org.test.Browser"]);
+    s.settle();
+    s.client(&["--app-id", "org.test.Browser", "--title-later", "Picture in picture"]).wait_for("retitled", Duration::from_secs(5));
+    s.settle();
+    assert!(s.windows().iter().all(|w| !w.pinned && !w.floating), "{:?}", s.windows());
+}

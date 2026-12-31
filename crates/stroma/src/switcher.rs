@@ -242,7 +242,7 @@ impl App {
                 let Some(r) = self.space.room_of(*id) else { return false };
                 match scope {
                     Scope::All => true,
-                    Scope::Room => Some(r) == room,
+                    Scope::Room => Some(r) == room || (self.space.is_pinned(*id) && self.space.monitor_of_room(r) == active),
                     Scope::Monitor => self.space.monitor_of_room(r) == active,
                 }
             })

@@ -142,6 +142,11 @@ pub struct Rule {
     /// browser names a window a page opened (a sign-in) only once it shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floating: Option<bool>,
+    /// Pinned: small in the corner, over every window and in every room of
+    /// its monitor. Matched again on a late title, as `floating`. A
+    /// browser's picture-in-picture is pinned unless a rule says no.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     /// A declared room's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
@@ -176,6 +181,13 @@ pub struct Rule {
     /// press of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub long_press: Option<bool>,
+}
+
+/// Whether a window is a browser's video put aside, by the title they all
+/// give it (Firefox's and Chrome's, English in most of their languages):
+/// pinned without a rule.
+pub fn is_picture_in_picture(title: &str) -> bool {
+    title.trim().to_lowercase().replace('-', " ") == "picture in picture"
 }
 
 /// What a rule's `kind` matches.
@@ -652,6 +664,9 @@ pub struct SavedWindow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room_name: Option<String>,
     pub floating: bool,
+    /// Pinned over its monitor, in every room.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     /// Logical units.
     pub size: [f64; 2],
     /// A tiled window's column width, as a share of its screen.
@@ -1286,6 +1301,7 @@ pub const DEFAULT_KEYBINDS: &str = r#"
 "Mod+F" = "toggle-maximized"
 "Mod+Shift+F" = "toggle-fullscreen"
 "Mod+Shift+V" = "toggle-floating"
+"Mod+Shift+O" = "toggle-pinned"
 "Mod+R" = "cycle-width"
 "Mod+Minus" = "resize-column -10"
 "Mod+Equal" = "resize-column 10"

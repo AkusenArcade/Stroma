@@ -16,6 +16,7 @@ mod geometry;
 mod hold;
 mod log;
 mod pads;
+mod pins;
 pub mod scrolling;
 mod selection;
 mod slide;
@@ -208,6 +209,8 @@ pub struct Placed {
     pub floating: bool,
     /// Over the rooms: a scratchpad's window.
     pub over: bool,
+    /// Pinned: over everything, in every room (pins.rs).
+    pub pinned: bool,
     /// The zone it is in, in a divided room: what it shows of itself past
     /// that is not seen.
     pub zone: Option<Rect>,
@@ -236,6 +239,8 @@ pub struct Space {
     log: Log,
     next: u64,
     pads: pads::Pads,
+    /// The windows in every room (pins.rs).
+    pins: pins::Pins,
     /// Windows in a rack, each with the one it is beside (zones.rs).
     racked: HashMap<WindowId, WindowId>,
     /// A window being moved by hand (hold.rs).
@@ -389,6 +394,9 @@ impl Space {
         if self.is_pad(room) {
             return self.pad_monitor();
         }
+        if self.is_pin_room(room) {
+            return self.pin_monitor(room);
+        }
         self.room_home(room).map(|(m, _)| self.monitors[m].id)
     }
 
@@ -398,6 +406,10 @@ impl Space {
     /// left to right; a line runs down when its rooms scroll sideways, and
     /// sideways when they scroll down.
     pub fn room_rect(&self, room: RoomId) -> Option<Rect> {
+        // The pinned windows' is laid over the one shown.
+        if self.is_pin_room(room) {
+            return self.active_room(self.pin_monitor(room)?).and_then(|r| self.room_rect(r));
+        }
         let (m, i) = self.room_home(room)?;
         let g = self.settings.room_gap;
         let mut x = 0.0;
@@ -471,10 +483,10 @@ impl Space {
                     out.extend(placed.into_iter().map(|(window, r)| {
                         let rect = whole(window, r);
                         let zone = (divided && laid.is_none() && rect == r).then_some(area);
-                        Placed { window, rect, room: *id, floating: false, over: false, zone }
+                        Placed { window, rect, room: *id, floating: false, over: false, pinned: false, zone }
                     }));
                 }
-                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, zone: None }));
+                out.extend(room.floating.iter().map(|(window, r)| Placed { window: *window, rect: r.moved(Point { x: rect.x, y: rect.y }), room: *id, floating: true, over: false, pinned: false, zone: None }));
             }
         }
         // The scratchpad over the room its monitor shows, in its place;
@@ -487,13 +499,21 @@ impl Space {
             for zone in &room.zones {
                 out.extend(zone.strip.arrange_single(area, Axis::Horizontal, gap, single).into_iter().map(|(window, rect)| {
                     let rect = if self.fullscreen.contains(&window) { Self::pad_filled(rect) } else { rect };
-                    Placed { window, rect, room: id, floating: false, over: true, zone: None }
+                    Placed { window, rect, room: id, floating: false, over: true, pinned: false, zone: None }
                 }));
             }
             // Its dialogs over them; one fullscreen is all of it.
             out.extend(room.floating.iter().map(|(window, r)| {
                 let rect = if self.fullscreen.contains(window) { Self::pad_filled(area) } else { r.moved(Point { x: area.x, y: area.y }) };
-                Placed { window: *window, rect, room: id, floating: true, over: true, zone: None }
+                Placed { window: *window, rect, room: id, floating: true, over: true, pinned: false, zone: None }
+            }));
+        }
+        // The pinned windows last: over everything.
+        for id in self.pin_rooms() {
+            let (Some(room), Some(m), Some(rect)) = (self.rooms.get(&id), self.pin_monitor(id), self.room_rect(id)) else { continue };
+            out.extend(room.floating.iter().map(|(window, r)| {
+                let rect = if self.fullscreen.contains(window) { rect } else { self.pinned_at(id, m, *r).moved(Point { x: rect.x, y: rect.y }) };
+                Placed { window: *window, rect, room: id, floating: true, over: false, pinned: true, zone: None }
             }));
         }
         // A group's window under its tabs' band, unless fullscreen.
@@ -542,8 +562,8 @@ impl Space {
         placed
             .iter()
             .rev()
-            .filter(|w| w.floating)
-            .find(on_pad)
+            .find(|w| w.pinned && w.rect.contains(p))
+            .or_else(|| placed.iter().rev().filter(|w| w.floating).find(on_pad))
             .or_else(|| placed.iter().find(on_pad))
             .or_else(|| placed.iter().rev().find(|w| !w.over && w.floating && w.rect.contains(p))).or_else(|| placed.iter().find(|w| !w.over && !w.floating && w.rect.contains(p) && w.zone.is_none_or(|z| z.contains(p))))
             .map(|w| w.window)
@@ -577,6 +597,9 @@ impl Space {
     /// shown.
     pub fn in_sight(&self, w: WindowId) -> bool {
         let Some(room) = self.room_of(w) else { return false };
+        if self.is_pin_room(room) {
+            return true;
+        }
         if self.is_pad(room) {
             return self.pads.on.is_some() && self.pad() == Some(room);
         }
@@ -646,6 +669,13 @@ impl Space {
     /// A tiled window made floating in its room, in the middle, at `size`;
     /// a floating one tiled again where the room's focus is.
     pub fn toggle_floating(&mut self, w: WindowId, size: Size) {
+        // Pinned, it is let go first: tiled in the room shown.
+        if self.is_pinned(w) {
+            self.toggle_pinned(w);
+            if !self.is_floating(w) {
+                return;
+            }
+        }
         let before = self.room_of(w).and_then(|r| self.rooms.get(&r)).cloned();
         if let Some(room) = self.floating_room(w) {
             let r = self.rooms.get_mut(&room).expect("found above");
@@ -669,7 +699,10 @@ impl Space {
     /// room: what its first picture does, the size being its client's.
     pub fn recentre_floating(&mut self, w: WindowId, size: Size) {
         let Some(room) = self.floating_room(w) else { return };
-        let rect = self.centred(room, size);
+        let rect = match self.pin_monitor(room) {
+            Some(m) => self.corner(m, size),
+            None => self.centred(room, size),
+        };
         if let Some((_, r)) = self.rooms.get_mut(&room).and_then(|r| r.floating.iter_mut().find(|(x, _)| *x == w)) {
             *r = rect;
         }
@@ -834,7 +867,9 @@ impl Space {
             self.selection.retain(|x| *x != w);
             self.leave_tissue(w);
             if self.focused == Some(w) {
-                self.focused = self.rooms.get(&room).and_then(Room::focus_here);
+                // A pinned one's: the room under it.
+                let room = if self.is_pin_room(room) { self.pin_monitor(room).and_then(|m| self.active_room(m)) } else { Some(room) };
+                self.focused = room.and_then(|r| self.rooms.get(&r)).and_then(Room::focus_here);
             }
             self.tidy();
             return;
@@ -1176,7 +1211,14 @@ impl Space {
 
     /// The room the focus is in, or the active monitor shows.
     pub fn current_room(&self) -> Option<RoomId> {
-        self.focused.and_then(|w| self.room_of(w)).or_else(|| self.active.and_then(|m| self.active_room(m)))
+        {
+            let own = self.focused.and_then(|w| self.room_of(w));
+            match own.filter(|r| self.is_pin_room(*r)) {
+                Some(pins) => self.pin_monitor(pins).and_then(|m| self.active_room(m)),
+                None => own,
+            }
+        }
+        .or_else(|| self.active.and_then(|m| self.active_room(m)))
     }
 
     /// A monitor's rooms laid out as `layout`, its new ones too. Only when
@@ -1415,6 +1457,16 @@ impl Space {
             // A floating window keeps its rectangle in the new room; into
             // a scratchpad or out of it, its size, in the middle.
             if let Some(from) = self.floating_room(*w) {
+                // Pinned, it is in every room of a monitor already: sent to
+                // another's, it is pinned there.
+                let room = if self.is_pin_room(from) && !pad {
+                    match self.monitor_of_room(room).and_then(|m| self.pin_room(m)) {
+                        Some(r) if r != from => r,
+                        _ => continue,
+                    }
+                } else {
+                    room
+                };
                 let r = self.rooms.get_mut(&from).expect("found above");
                 let Some(i) = r.floating.iter().position(|(x, _)| x == w) else { continue };
                 let mut f = r.floating.remove(i);
@@ -1615,9 +1667,11 @@ impl Space {
             mon.active = active.and_then(|a| mon.rooms.iter().position(|r| *r == a)).unwrap_or(0);
         }
         self.tidy_pads();
+        self.tidy_pins();
         self.dialogs_over();
         let mut used: Vec<RoomId> = self.monitors.iter().flat_map(|m| m.rooms.iter().copied()).collect();
         used.extend(self.pads.room);
+        used.extend(self.pin_rooms());
         self.rooms.retain(|id, _| used.contains(id));
         self.away.retain(|id, _| used.contains(id));
     }

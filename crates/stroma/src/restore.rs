@@ -64,6 +64,7 @@ pub struct Back {
     pub monitor: String,
     pub room: Option<RoomId>,
     pub floating: bool,
+    pub pinned: bool,
     pub size: Option<Size>,
     pub width: Option<f64>,
     /// A tiled window's saved zone, column and row.
@@ -182,7 +183,14 @@ impl App {
                 if self.windows[id].toplevel.is_dialog() {
                     return None;
                 }
+                // A browser's video put aside is not a window to bring back:
+                // the browser's own would take its place.
+                if stroma_config::is_picture_in_picture(w.title.as_deref().unwrap_or("")) {
+                    return None;
+                }
+                // Pinned, it is in no room of the line: the one shown.
                 let room = RoomId(w.room);
+                let room = if w.pinned { self.space.monitor_of_room(room).and_then(|m| self.space.active_room(m))? } else { room };
                 let (index, _) = self.space.room_index(room)?;
                 let m = self.space.monitor_of_room(room)?;
                 let monitor = monitors.iter().find(|x| x.id == m)?;
@@ -200,6 +208,7 @@ impl App {
                     room: index,
                     room_name: self.space.room(room).and_then(|r| r.name.clone()),
                     floating: w.floating,
+                    pinned: w.pinned,
                     size: [w.place[2], w.place[3]],
                     width: match self.space.room(room) {
                         // In a zone, its column's share of it.
@@ -309,6 +318,7 @@ impl App {
             monitor: w.monitor.clone(),
             room,
             floating: w.floating,
+            pinned: w.pinned,
             size: w.floating.then_some(Size { w: w.size[0], h: w.size[1] }),
             width: w.width,
             spot: if w.floating { None } else { w.spot },

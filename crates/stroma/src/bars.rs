@@ -278,7 +278,8 @@ impl App {
     /// Whether a window has a bar: it may have one, and it is not
     /// fullscreen.
     fn wants_bar(&self, id: WindowId) -> bool {
-        self.may_have_bar(id) && self.windows.get(&id).is_some_and(|w| !w.fullscreen)
+        // A video put aside is all picture.
+        self.may_have_bar(id) && !self.space.is_pinned(id) && self.windows.get(&id).is_some_and(|w| !w.fullscreen)
     }
 
     /// Whether a window may have a bar: the config asks for them, and it

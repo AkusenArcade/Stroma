@@ -130,6 +130,12 @@ Progress (2026-12-01):
   client cursors) and warped; floating windows (rules, dialogs, fixed
   sizes, Mod+drag, `toggle-floating`); `[[rule]]` by app-id and title
   (float, room, size; the later rule wins), `[[room]]` declared rooms.
+- Pinned windows (2026-12-31): a video put aside is over every window, a
+  fullscreen game and the scratchpad, in every room of its monitor, still as
+  the rooms go under it (`toggle-pinned`, `pinned` in a rule; a browser's
+  picture-in-picture without one). It lives in a room of its own on no line
+  (stroma-space's `pins`), so it fills no room; it goes while the overview
+  is open.
 - Bioma's Settings write Stroma's config (2026-12-01): `stroma config`
   (check, get, write, binds, bind, unbind, rebind, actions) edits the
   files as text (toml_edit: comments and order kept), writes nothing the

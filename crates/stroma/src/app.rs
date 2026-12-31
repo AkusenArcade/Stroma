@@ -137,7 +137,7 @@ pub(crate) struct Win {
     centre_after: Option<smithay::utils::Serial>,
     /// When it first showed, while a title it is given late may still
     /// place it (App::placed_by_title); none once placed by hand.
-    shown: Option<Instant>,
+    pub(crate) shown: Option<Instant>,
 }
 
 /// A bind with its key resolved to a keysym for this keymap.
@@ -148,7 +148,7 @@ const DROP_AFTER_MS: u64 = 150;
 /// or tiles it by the rules: a browser names a window a page opened (a
 /// sign-in's) once the page has loaded, after it has shown (Zen: 60 ms
 /// after, from a file; later over the network).
-const LATE_TITLE: Duration = Duration::from_secs(5);
+pub(crate) const LATE_TITLE: Duration = Duration::from_secs(5);
 /// A touchpad's scroll distance that counts as one notch of a bound wheel.
 const WHEEL_FINGER: f64 = 50.0;
 
@@ -998,7 +998,8 @@ impl App {
         let (f, full) = (win.frame, win.fullscreen);
         let lit = self.lit == Some(id);
         let c = self.config.config();
-        let opacity = if full {
+        // Nor is a video put aside see-through.
+        let opacity = if full || self.space.is_pinned(id) {
             1.0
         } else if lit {
             let (title, app_id) = win.toplevel.title_and_app();
@@ -1151,9 +1152,11 @@ impl App {
         let (title, app_id) = self.title_of(root);
         let parent = self.windows[&id].toplevel.is_dialog();
         let (mut floating, mut room, mut size, mut monitor, mut width, mut fullscreen, mut rack) = (None, None, None, None, None, None, None);
+        let mut pinned = None;
         // The last rule that says a thing wins it.
         for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title, parent)) {
             floating = floating.or(r.floating);
+            pinned = pinned.or(r.pinned);
             room = room.or(r.room.clone());
             size = size.or(r.size);
             monitor = monitor.or(r.monitor.clone());
@@ -1169,13 +1172,15 @@ impl App {
         let back = if parent { None } else { self.coming_back(&app_id) };
         if let Some(b) = &back {
             floating = Some(b.floating);
+            pinned = Some(b.pinned);
             size = b.size.map(|s| [s.w, s.h]).or(size);
             width = b.width.or(width);
             fullscreen = if b.fullscreen { Some(true) } else { fullscreen };
         }
         let (min, max) = self.windows[&id].toplevel.limits();
         let fixed = max.0 > 0 && max.1 > 0 && min == max;
-        let floating = floating.unwrap_or(parent || fixed);
+        let pinned = pinned.unwrap_or_else(|| stroma_config::is_picture_in_picture(&title));
+        let floating = pinned || floating.unwrap_or(parent || fixed);
         // A room by name, else the room a named monitor shows.
         let room = room.and_then(|n| self.space.room_named(&n)).or_else(|| {
             let name = monitor?;
@@ -1206,7 +1211,10 @@ impl App {
             let size = size.map(|[w, h]| Size { w, h }).or(fixed.then_some(Size { w: max.0 as f64, h: max.1 as f64 }));
             // Without a size of the rule's, the client chooses: told none.
             let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
+            // Pinned over the monitor of its room, else the pointer's.
+            let over = room.and_then(|r| self.space.monitor_of_room(r)).unwrap_or(self.heads[head].monitor);
             match room {
+                _ if pinned => self.space.open_pinned(id, over, placeholder),
                 Some(r) => self.space.open_floating_in(id, r, placeholder),
                 None => self.space.open_floating(id, placeholder),
             };
@@ -1416,10 +1424,21 @@ impl App {
         if !self.windows.iter().any(|(o, w)| *o != id && w.mapped && w.toplevel.title_and_app().1 == app_id) {
             return;
         }
-        let (mut floating, mut size) = (None, None);
+        let (mut floating, mut size, mut pinned) = (None, None, None);
         for r in self.config.config().rules.iter().rev().filter(|r| r.matches(&app_id, &title, dialog)) {
             floating = floating.or(r.floating);
             size = size.or(r.size);
+            pinned = pinned.or(r.pinned);
+        }
+        // A video put aside, named so only now.
+        let pin = pinned.unwrap_or_else(|| stroma_config::is_picture_in_picture(&title)) && !self.space.is_pinned(id);
+        let floating = if pin { Some(true) } else { floating };
+        if pin && self.space.is_floating(id) {
+            self.toggle_pinned(id);
+            self.space.recentre_floating(id, self.space.arrange().iter().find(|p| p.window == id).map_or(Size::default(), |p| Size { w: p.rect.w, h: p.rect.h }));
+            self.focus_keyboard();
+            self.arrange();
+            return;
         }
         let Some(floating) = floating.filter(|f| *f != self.space.is_floating(id)) else { return };
         log::debug!("window {id}: named \"{title}\" after it showed, {}", if floating { "floating" } else { "tiled" });
@@ -1429,6 +1448,11 @@ impl App {
         // window: the size the page asked for).
         let placeholder = size.unwrap_or(Size { w: screen.0 as f64 * 0.5, h: screen.1 as f64 * 0.5 });
         self.space.toggle_floating(id, placeholder);
+        if pin {
+            self.toggle_pinned(id);
+            self.space.recentre_floating(id, placeholder);
+            self.focus_keyboard();
+        }
         let win = self.windows.get_mut(&id).expect("found above");
         win.asked = None;
         win.asked_place = None;
@@ -1461,7 +1485,7 @@ impl App {
     /// the shell to tell, until it has the focus.
     pub fn mark_urgent(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
-        if self.space.focused() == Some(id) {
+        if self.space.focused() == Some(id) || self.put_aside(id) {
             return;
         }
         if let Some(w) = self.windows.get_mut(&id) {
@@ -1472,6 +1496,10 @@ impl App {
     /// A window brought forward (activation): focused, its room shown.
     pub fn activate(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else { return };
+        if self.put_aside(id) {
+            log::debug!("window {id}: a video put aside, not brought forward");
+            return;
+        }
         self.space.focus(id);
         self.layer_keys = None;
         self.focus_keyboard();
@@ -1563,9 +1591,10 @@ impl App {
         let room = self.space.active_room(self.heads.get(head)?.monitor)?;
         self.windows
             .iter()
-            .filter(|(id, w)| w.fullscreen && w.mapped && self.space.room_of(**id) == Some(room) && self.space.covers(**id))
+            .filter(|(id, w)| w.fullscreen && w.mapped && self.space.covers(**id))
+            .filter(|(id, _)| self.space.room_of(**id).is_some_and(|r| r == room || (self.space.is_pin_room(r) && self.space.monitor_of_room(r) == Some(self.heads[head].monitor))))
             .map(|(id, _)| *id)
-            .max()
+            .max_by_key(|id| (self.space.is_pinned(*id), *id))
     }
 
     pub fn fullscreen_on(&self, head: usize) -> bool {
@@ -1667,7 +1696,7 @@ impl App {
         use smithay::wayland::shell::wlr_layer::Layer;
         if let Some(id) = self.window_of(root) {
             let head = self.head_of_window(id);
-            if self.fullscreen_window(head).is_none_or(|f| f == id || self.space.is_dialog_of(id, f)) {
+            if self.fullscreen_window(head).is_none_or(|f| f == id || self.space.is_dialog_of(id, f) || self.space.is_pinned(id)) {
                 self.touched.insert(head);
             }
         } else if let Some(head) = self.head_of_layer(root) {
@@ -1838,6 +1867,8 @@ impl App {
         // The scratchpads over everything, a fullscreen game too, on their
         // plate.
         ids.sort_by_key(|id| self.space.in_pad(*id));
+        // The pinned ones over those too.
+        ids.sort_by_key(|id| self.space.is_pinned(*id));
         // The heads' cameras first: nothing drawn, moved as the windows are.
         let mut all: Vec<NodeId> = self.heads.iter().map(|h| h.camera).collect();
         all.extend(self.divider_nodes());
@@ -1845,7 +1876,7 @@ impl App {
         // Trays drawing back under all the tiles; each other just under
         // its windows (crate::tissues).
         all.extend(self.tissues_dying_nodes());
-        for id in ids.iter().filter(|id| !self.space.in_pad(**id)) {
+        for id in ids.iter().filter(|id| !self.space.in_pad(**id) && !self.space.is_pinned(**id)) {
             if let Some((tray, run)) = self.tray_run(*id)
                 && run.iter().filter(|w| self.windows.contains_key(w)).min_by_key(|w| ids.iter().position(|x| x == *w)) == Some(id)
             {
@@ -1857,6 +1888,7 @@ impl App {
         all.extend(self.tab_nodes());
         all.push(self.pad_plate);
         all.extend(ids.iter().filter(|id| self.space.in_pad(**id)).map(|id| self.windows[id].frame.node));
+        all.extend(ids.iter().filter(|id| self.space.is_pinned(**id)).map(|id| self.windows[id].frame.node));
         all.extend(self.closing.iter().map(|(f, _, _)| *f));
         if all != self.stacked {
             self.scene.set_children(root, &all);
@@ -1970,6 +2002,8 @@ impl App {
             let moved = if !win.mapped || answered {
                 self.space.recentre_floating(id, size);
                 true
+            } else if self.space.is_pinned(id) && self.resizing.is_none() {
+                self.space.resize_pinned(id, size)
             } else {
                 self.space.resize_floating(id, size)
             };
@@ -2075,7 +2109,7 @@ impl App {
             // longer so and asks to leave it (a Proton game came back
             // windowed from another room, Akusen 2026-12-15).
             let at = ((r.x - view.x).round() as i32 + corner.0, (r.y - view.y).round() as i32 + corner.1 + bar);
-            let shown = monitor.and_then(|m| self.space.active_room(m)) == Some(p.room);
+            let shown = p.pinned || monitor.and_then(|m| self.space.active_room(m)) == Some(p.room);
             let at = if shown || win.toplevel.x11().is_none() { at } else { win.asked_place.unwrap_or(at) };
             // A floating window's size is its client's. What the fingers
             // move is told where it is once they lift.
@@ -2127,6 +2161,13 @@ impl App {
                     timing
                 };
                 let g = if self.pad_jumps && self.space.in_pad(p.window) { None } else { g };
+                // A pinned one is drawn apart: onto another head at once.
+                let g = if p.pinned && win.origin.is_some_and(|o| o != origin) {
+                    self.crossing.remove(&p.window);
+                    None
+                } else {
+                    g
+                };
                 win.origin = Some(origin);
                 let f = win.frame;
                 let s = &mut self.scene;
@@ -2922,13 +2963,14 @@ impl App {
             // its alone; one on its glass between its windows reaches
             // nothing under it. The bars answer as they do.
             if layer.is_none() && self.space.pad_shown().is_some() {
-                if !self.on_pad_plate(head, lx, ly) {
+                let pinned = self.under(x, y).is_some_and(|(id, _)| self.space.is_pinned(id));
+                if !pinned && !self.on_pad_plate(head, lx, ly) {
                     self.suppressed_buttons.insert(button);
                     self.hide_scratchpad();
                     self.arrange();
                     return;
                 }
-                if !self.under(x, y).is_some_and(|(id, _)| self.space.in_pad(id)) {
+                if !pinned && !self.under(x, y).is_some_and(|(id, _)| self.space.in_pad(id)) {
                     self.suppressed_buttons.insert(button);
                     return;
                 }
@@ -3144,8 +3186,10 @@ impl App {
         let view = self.view(head);
         let (lx, ly) = self.heads[head].local(x, y);
         // A fullscreen window takes the whole screen, but for the
-        // scratchpad over it.
-        let pad = self.space.pad_shown() == Some(self.heads[head].monitor) && self.space.window_at_on(Point { x: lx + view.x, y: ly + view.y }, Some(self.heads[head].monitor)).is_some_and(|w| self.space.in_pad(w));
+        // scratchpad and the pinned windows over it.
+        let monitor = self.heads[head].monitor;
+        let pad = (self.space.pad_shown() == Some(monitor) || self.space.any_pinned())
+            && self.space.window_at_on(Point { x: lx + view.x, y: ly + view.y }, Some(monitor)).is_some_and(|w| self.space.in_pad(w) || self.space.is_pinned(w));
         if !pad && let Some(id) = self.fullscreen_window(head) {
             // Its dialogs over it have the point they cover.
             let p = Point { x: lx + view.x, y: ly + view.y };
@@ -3248,6 +3292,11 @@ impl App {
                         // Placed by hand: a title it is given late leaves it.
                         w.shown = None;
                     }
+                }
+            }
+            Action::TogglePinned => {
+                for id in self.space.targets() {
+                    self.toggle_pinned(id);
                 }
             }
             Action::PowerMonitors(on) => self.backend.power(on, &self.renderer),
@@ -3723,6 +3772,7 @@ impl App {
                     floating: p.floating,
                     urgent: w.urgent,
                     fullscreen: w.fullscreen,
+                    pinned: p.pinned,
                 })
             })
             .collect()
@@ -3892,6 +3942,9 @@ impl App {
         // Windows past their zone's edge (crate::zones): those out of it
         // not at all, those across it apart, cut there; what stands over
         // the tiles then over them.
+        // The pinned windows apart, over all of it (stroma-space's pins).
+        let pinned = self.pinned_nodes();
+        left_out.extend(pinned.iter().copied());
         let cuts = self.zone_cuts(head);
         left_out.extend(cuts.hidden.iter().copied());
         let mut top: Option<genoma_render::DrawList> = None;
@@ -4040,6 +4093,7 @@ impl App {
                 list.append(part);
             }
         }
+        self.draw_pinned(list, head, 1.0);
         // Its windows' popups over every window, under the top layers.
         let moved: Vec<WindowId> = self.moving.as_ref().map(|m| std::iter::once(m.window).chain(self.carried.iter().map(|(w, _)| *w)).collect()).unwrap_or_default();
         let roots: Vec<(WlSurface, NodeId)> = self.windows.iter().filter(|(id, w)| w.mapped && !moved.contains(id) && !self.tab_hidden(**id) && self.head_of_window(**id) == head).map(|(_, w)| (w.toplevel.wl_surface().clone(), w.frame.node)).collect();

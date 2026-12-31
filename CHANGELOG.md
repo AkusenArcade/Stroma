@@ -5,6 +5,17 @@ What each release of Stroma changed for the person using it. Versions follow
 `stroma msg` interface may still change before 1.0, and each such change is
 marked **Breaking** with what to change.
 
+## Unreleased
+
+- Added: pinned windows, for a video put aside. A pinned window is over every
+  window, a fullscreen game and the scratchpad too, and stays where it is in
+  every room of its monitor. A browser's picture-in-picture is pinned by
+  itself, in the bottom right corner, and leaves the keys where they were.
+  Mod+Shift+O (`toggle-pinned`) pins the focused window or lets it go; a rule
+  says `pinned = true`, or `pinned = false` to leave a video a window like
+  the others. It is moved and resized as a floating one, onto another monitor
+  too.
+
 ## 0.1.0-beta.34 — 2026-12-31
 
 - Night lights (`wlr-gamma-control`: Bioma's, gammastep, wlsunset): each
