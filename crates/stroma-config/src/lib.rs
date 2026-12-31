@@ -147,6 +147,10 @@ pub struct Rule {
     /// browser's picture-in-picture is pinned unless a rule says no.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Fullscreen on a monitor with `tearing`: torn though it does not ask,
+    /// or never though it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tearing: Option<bool>,
     /// A declared room's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
@@ -941,6 +945,12 @@ pub struct MonitorConfig {
     /// `direct_scanout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_scanout: Option<bool>,
+    /// A fullscreen window that asks for it (a game with its vertical sync
+    /// off) shown the moment each frame is ready, over the one the monitor
+    /// is still drawing: a frame sooner, and a line where the two meet.
+    /// Only while its buffer is shown straight. Off unless set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tearing: bool,
     /// How its rooms lay out their windows, over `[layout] mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<RoomLayout>,

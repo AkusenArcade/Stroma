@@ -6036,6 +6036,39 @@ fn direct_scanout_is_chosen_from_the_frame() {
     }
 }
 
+/// A fullscreen window tears where its monitor's config lets it and it
+/// asks, or a rule asks for it; a rule's no is the last word, and nothing
+/// but a fullscreen window does.
+#[test]
+fn tearing_is_the_monitors_leave_and_the_windows_wish() {
+    let mut s = Stroma::start();
+    let config = |s: &Stroma, text: &str| std::fs::write(s.dir.join("config.toml"), text).unwrap();
+    let until = |s: &Stroma, what: &str, tears: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.monitors()[0].tearing != tears {
+            assert!(Instant::now() < end, "{what}: {:?}\n{}", s.monitors()[0], s.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    const ON: &str = "[[monitor]]\nname = \"STROMA-1\"\ntearing = true\n";
+    s.client(&["--fullscreen", "--opaque", "--tear", "--app-id", "game"]);
+    s.settle();
+    assert!(!s.monitors()[0].tearing, "off unless set");
+    config(&s, ON);
+    until(&s, "asked and let", true);
+    config(&s, &format!("{ON}[[rule]]\napp-id = \"game\"\ntearing = false\n"));
+    until(&s, "a rule's no", false);
+    config(&s, ON);
+    until(&s, "asked again", true);
+    s.act(Action::ToggleFullscreen);
+    until(&s, "in its tile", false);
+    s.client(&["--fullscreen", "--opaque", "--app-id", "film"]);
+    s.settle();
+    assert!(!s.monitors()[0].tearing, "it does not ask");
+    config(&s, &format!("{ON}[[rule]]\napp-id = \"film\"\ntearing = true\n"));
+    until(&s, "a rule's yes", true);
+}
+
 /// A monitor's ICC profile is read when the configuration is: its name is
 /// told, a file that is no profile is said, and none named is none.
 #[test]

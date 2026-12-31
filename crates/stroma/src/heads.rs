@@ -125,6 +125,10 @@ pub struct Head {
     /// Its last frame shown straight from a client's buffer ("direct"), or
     /// why not (crate::scanout): told by `stroma msg monitors`.
     pub scanout: Option<String>,
+    /// Whether its fullscreen window may tear, and whether its last frame
+    /// did (crate::tearing).
+    pub tearing: crate::tearing::Tearing,
+    pub torn: bool,
     /// How far its picture is zoomed (crate::zoom).
     pub zoom: crate::zoom::Zoom,
     /// How many rooms along its line the fingers have its camera, from
@@ -472,6 +476,8 @@ impl App {
             hdr_waking: false,
             icc: Default::default(),
             scanout: None,
+            tearing: Default::default(),
+            torn: false,
             zoom: crate::zoom::Zoom::default(),
             drift: 0.0,
             target,
@@ -824,6 +830,7 @@ impl App {
                 t.want_vrr(&name, on);
             }
         }
+        self.apply_tearing();
         // HDR follows a fullscreen window too, where it is asked to.
         self.apply_hdr();
     }

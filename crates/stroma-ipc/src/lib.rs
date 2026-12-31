@@ -905,6 +905,10 @@ pub struct Monitor {
     /// found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scanout: Option<String>,
+    /// Its fullscreen window is to tear (`[[monitor]] tearing`, and the
+    /// window asks or a rule says so): it does while `scanout` is "direct".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tearing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

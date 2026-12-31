@@ -26,7 +26,8 @@ include = []
 #
 # A rule gives a program's windows (`app-id`), or those of some title
 # (`title`), both regular expressions, a place of their own: `floating`,
-# `pinned`, `size`, `room`, `monitor`, `width`, `opacity`, `fullscreen`, `group`.
+# `pinned`, `size`, `room`, `monitor`, `width`, `opacity`, `fullscreen`, `group`,
+# `tearing`.
 # The last rule that says a thing wins it.
 
 # A browser's window a page opens to sign in or to pay (Google, PayPal, an

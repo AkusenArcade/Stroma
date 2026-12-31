@@ -551,6 +551,7 @@ impl App {
         crate::screencopy::global(&server.handle);
         crate::output_management::global(&server.handle);
         crate::gamma::global(&server.handle);
+        crate::tearing::global(&server.handle);
         crate::virtual_pointer::global(&server.handle);
         crate::foreign_toplevel::global(&server.handle);
         crate::workspaces::global(&server.handle);
@@ -3669,6 +3670,7 @@ impl App {
                         mirrored_on: self.mirrored_on(&m.name),
                         streamed: self.heads.iter().find(|h| h.monitor == m.id).and_then(|h| h.matched).map(|(w, h)| [w, h]),
                         scanout: self.heads.iter().position(|h| h.monitor == m.id).filter(|i| self.fullscreen_on(*i)).and_then(|i| self.heads[i].scanout.clone()),
+                        tearing: self.heads.iter().position(|h| h.monitor == m.id).is_some_and(|i| self.tears(i)),
                     })
                     .collect(),
             )),

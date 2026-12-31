@@ -105,6 +105,7 @@ impl App {
     /// (direct scanout), when it can be: true when it was, and the frame
     /// need not be drawn. Why not, or "direct", kept for `monitors`.
     pub fn scan_out(&mut self, head: usize, list: &DrawList) -> bool {
+        self.heads[head].torn = false;
         let tried = self.try_scan_out(head, list);
         let said = match &tried {
             Ok(true) => "direct".to_owned(),
@@ -161,9 +162,10 @@ impl App {
         if buffer.size() != (w as i32, h as i32).into() {
             return Err("its buffer is not the screen's size".into());
         }
+        let tear = self.tears(head);
         let crate::backend::Backend::Tty(t) = &mut self.backend else { return Ok(false) };
         t.may_scan_out(&name)?;
-        t.scan_out(&name, &buffer, import)?;
+        self.heads[head].torn = t.scan_out(&name, &buffer, import, tear)?;
         self.surfaces.hold_on_screen(import);
         Ok(true)
     }

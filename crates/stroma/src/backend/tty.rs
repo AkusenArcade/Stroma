@@ -214,6 +214,9 @@ struct Out {
     /// Its plane's colour pipeline (crate::backend::pipeline), or why it
     /// has none of use.
     pipeline: Result<Pipeline, String>,
+    /// Flips that tear refused one after the other: past `TEARS_REFUSED`
+    /// none is asked until Stroma has drawn a frame of its own.
+    tears_refused: u8,
     /// The encoding the pipeline does now, on a client's buffer shown
     /// straight: None while it does nothing.
     in_hardware: Option<Encoding>,
@@ -319,6 +322,7 @@ struct Direct {
     /// Held while it is flipping or shown: dropped, its framebuffer goes.
     _fb: Arc<smithay::backend::drm::gbm::GbmFramebuffer>,
     import: u64,
+    format: (u32, u64),
 }
 
 /// A frame's end as the GPU will signal it: a sync_file Genoma exported.
@@ -817,6 +821,7 @@ impl Tty {
             took: HashSet::new(),
             refused: HashSet::new(),
             pipeline,
+            tears_refused: 0,
             in_hardware: None,
             leaving: None,
         })
@@ -1185,6 +1190,7 @@ impl Tty {
         if o.vrr_capable && o.vrr_on != o.vrr_wanted {
             set_vrr(o);
         }
+        o.tears_refused = 0;
         let owner = 0x01_0000 | (u32::from(o.crtc) & 0xffff);
         if o.told.as_ref() != Some(&o.encoding) {
             renderer.encode(owner, o.encoding.clone());
@@ -1248,7 +1254,12 @@ impl Tty {
     /// asked first whether it takes that format (asked once a format; one
     /// refused, at the test or at the flip, is drawn for good). Its buffer
     /// is held by `import` until another frame replaces it on screen.
-    pub fn scan_out(&mut self, name: &str, buffer: &Dmabuf, import: u64) -> Result<(), String> {
+    ///
+    /// `tear`: now, over the frame the monitor is drawing (crate::tearing),
+    /// where the last was a client's buffer of the same format: the kernel
+    /// lets such a flip change nothing but the buffer. Refused, it waits
+    /// for the vertical blank as any other. Ok: whether it tore.
+    pub fn scan_out(&mut self, name: &str, buffer: &Dmabuf, import: u64, tear: bool) -> Result<bool, String> {
         use smithay::backend::drm::{PlaneConfig, PlaneState};
         use smithay::utils::{Rectangle, Transform};
         let drm_fd = self.drm.device_fd().clone();
@@ -1297,12 +1308,14 @@ impl Tty {
             log::info!("{name}: direct scanout of {:?} {:#x} buffers", buffer.format().code, format.1);
         }
         // Its last flip is done: a change of refresh goes in now.
-        if o.vrr_capable && o.vrr_on != o.vrr_wanted {
+        let refreshed = o.vrr_capable && o.vrr_on != o.vrr_wanted;
+        if refreshed {
             set_vrr(o);
         }
         // Its ICC profile, as the frames Stroma draws have it, done by the
         // plane: started (or changed, or stopped) in the flip that needs
         // it, and carried on by the kernel through those that follow.
+        let mut tore = false;
         let wanted = match &o.encoding {
             e @ Encoding::Profile { .. } => Some(e.clone()),
             _ => None,
@@ -1322,13 +1335,15 @@ impl Tty {
             }
             log::info!("{name}: ICC profile {}", if wanted.is_some() { "applied by its plane" } else { "no longer applied by its plane" });
             o.in_hardware = wanted;
+        } else if tear && !refreshed && o.tears_refused < TEARS_REFUSED && o.direct.as_ref().is_some_and(|d| d.format == format) && torn(&self.drm, o, *(*fb).as_ref()) {
+            tore = true;
         } else if let Err(e) = o.surface.surface().page_flip([plane], true) {
             o.refused.insert(format);
             return Err(format!("flip refused: {e}"));
         }
-        o.flip = Some(Direct { _fb: fb, import });
+        o.flip = Some(Direct { _fb: fb, import, format });
         o.waiting = true;
-        Ok(())
+        Ok(tore)
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -1555,6 +1570,30 @@ fn set_vrr(o: &mut Out) {
             log::warn!("{}: variable refresh left {} ({e})", o.screen.name, if o.vrr_on { "on" } else { "off" });
             o.vrr_capable = false;
             o.vrr_wanted = o.vrr_on;
+        }
+    }
+}
+
+/// How many flips that tear are refused in a row before no more are asked.
+const TEARS_REFUSED: u8 = 8;
+
+/// `fb` on the monitor now, not at its vertical blank: the legacy ioctl,
+/// which asks for this alone of every driver that can tear (the atomic one
+/// does since Linux 6.8). It waits for the buffer's own fences, and its end
+/// is told as any other flip's.
+fn torn(drm: &DrmDevice, o: &mut Out, fb: smithay::reexports::drm::control::framebuffer::Handle) -> bool {
+    use smithay::reexports::drm::control::PageFlipFlags;
+    match drm.page_flip(o.crtc, fb, PageFlipFlags::EVENT | PageFlipFlags::ASYNC, None) {
+        Ok(()) => {
+            o.tears_refused = 0;
+            true
+        }
+        Err(e) => {
+            o.tears_refused += 1;
+            if o.tears_refused == TEARS_REFUSED {
+                log::info!("{}: no tearing, its flips are refused ({e})", o.screen.name);
+            }
+            false
         }
     }
 }

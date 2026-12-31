@@ -29,8 +29,10 @@ impl App {
         self.frames_drawn(head, roots);
         let output = self.heads[head].output.clone();
         let mut feedback = OutputPresentationFeedback::new(&output);
+        // A frame that tore was in no vertical blank.
+        let kind = if self.heads[head].torn { Kind::empty() } else { Kind::Vsync };
         for root in roots {
-            take_presentation_feedback_surface_tree(root, &mut feedback, |_, _| Some(output.clone()), |_, _| Kind::Vsync);
+            take_presentation_feedback_surface_tree(root, &mut feedback, |_, _| Some(output.clone()), |_, _| kind);
         }
         if let Some(mut old) = self.heads[head].feedback.replace(feedback) {
             old.discarded();
@@ -55,7 +57,8 @@ impl App {
         let Some(mut feedback) = head.feedback.take() else { return };
         let time: Time<Monotonic> = time.map_or_else(|| Clock::<Monotonic>::new().now(), Time::from);
         let refresh = if variable { Refresh::variable(refresh) } else { Refresh::fixed(refresh) };
-        let flags = if hardware { Kind::Vsync | Kind::HwClock | Kind::HwCompletion } else { Kind::Vsync };
+        let flags = if hardware { Kind::HwClock | Kind::HwCompletion } else { Kind::empty() };
+        let flags = if head.torn { flags } else { flags | Kind::Vsync };
         feedback.presented(time, refresh, seq, flags);
         self.fifo_presented(&shown);
     }

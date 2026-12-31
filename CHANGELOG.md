@@ -15,6 +15,11 @@ marked **Breaking** with what to change.
   says `pinned = true`, or `pinned = false` to leave a video a window like
   the others. It is moved and resized as a floating one, onto another monitor
   too.
+- Added: tearing for fullscreen games, off unless set. With `tearing = true`
+  in a `[[monitor]]`, a game with its vertical sync off shows each frame the
+  moment it is ready, without waiting for the monitor: a frame sooner, and a
+  line where two pictures meet. A rule's `tearing` says yes or no for one
+  program. `stroma msg monitors` tells `tearing`.
 
 ## 0.1.0-beta.34 — 2026-12-31
 

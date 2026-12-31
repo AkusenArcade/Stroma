@@ -1384,6 +1384,12 @@ fn main() {
         let _ = creator.create(&qh, IccTold);
         client.pq = Some(manager.get_surface(client.shell.wl_surface(), &qh, Ignore));
     }
+    if args.iter().any(|a| a == "--tear") {
+        // A game with its vertical sync off.
+        use smithay_client_toolkit::reexports::protocols::wp::tearing_control::v1::client::{wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::PresentationHint};
+        let manager: WpTearingControlManagerV1 = globals.bind(&qh, 1..=1, Ignore).expect("wp_tearing_control_manager_v1");
+        manager.get_tearing_control(client.shell.wl_surface(), &qh, Ignore).set_presentation_hint(PresentationHint::Async);
+    }
     if args.iter().any(|a| a == "--describe") && !matches!(client.shell, Shell::Lock(..)) {
         // What a terminal asks first: what its screen is, field by field.
         use smithay_client_toolkit::reexports::protocols::wp::color_management::v1::client::wp_color_manager_v1::WpColorManagerV1;

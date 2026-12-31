@@ -1492,10 +1492,12 @@ Accepted, or left:
 - Exclusion from capture. Pen, gamepad, MIDI and macro pads beyond what
   applications already do.
 - Windows contracted into capsules: dropped unless users ask.
-- Low priority (Akusen, 2026-12-17): **allow tearing** for fullscreen games,
-  an option off by default as Hyprland, KWin and Sway have it (he noticed
-  nothing missing in long play; it needs the frame scheduling changed and
-  Smithay 0.7 has no `tearing-control`); and an **IME** tried with a real
+- **Tearing** (built 2026-12-31, crate::tearing): `[[monitor]] tearing`, off
+  by default, and a rule's `tearing`; `wp-tearing-control-v1` written here
+  (Smithay has none). Only a buffer shown straight tears, by the legacy
+  flip ioctl with its async flag; refused, the flip is an ordinary one. The
+  choice is tested headless; the flip itself only on a real monitor.
+- Low priority (Akusen, 2026-12-17): an **IME** tried with a real
   input method (fcitx5, IBus): text-input-v3 and input-method-v2 are in,
   never seen with one.
 - **InputCapture portal** (Akusen, 2026-12-18), so that this machine can be
